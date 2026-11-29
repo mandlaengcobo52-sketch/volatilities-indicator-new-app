@@ -1574,28 +1574,23 @@ indexStatusViews[symbol]?.apply {
         return "TRADE RUNNING · " + directions.joinToString(" + ")
     }
 
-    private fun masterDecisionText(symbol: String): String {
+        private fun masterDecisionText(symbol: String): String {
         runningDirectionText(symbol)?.let { return "$it. Contract is active on Deriv." }
         val ob = orderBlocks[symbol]
-        if (ob == null || ob.invalidated) {
+        if (ob == null) {
             val structure = h1MarketStructure[symbol]
             return if (structure.isNullOrBlank()) "WAITING FOR H1 MARKET STRUCTURE"
-            else "H1 $structure CONFIRMED · WAITING FOR H1 ORDER BLOCK + FVG"
+            else "H1 $structure CONFIRMED · WAITING FOR H1 ORDER BLOCK"
         }
-        if (ob.consumed) return "ENTRY EXECUTED · WAITING FOR A FRESH H1 SETUP"
-        if (ob.h1FvgEpoch <= 0L || ob.h1FvgHigh <= ob.h1FvgLow)
-            return "H1 ORDER BLOCK CONFIRMED · WAITING FOR H1 FVG CONFIRMATION"
-        if (!ob.touched) return "H1 ORDER BLOCK + FVG CONFIRMED · WAITING FOR H1 RETEST"
-        if (ob.m15SwingEpoch <= 0L) return "H1 ORDER BLOCK TOUCHED · WAITING FOR M15 STRUCTURAL SWING"
-        if (ob.chochEpoch <= 0L) return "M15 STRUCTURAL SWING CONFIRMED · WAITING FOR M15 CHoCH"
-        if (ob.entryObEpoch <= 0L || ob.entryObHigh <= ob.entryObLow)
-            return "M15 CHoCH CONFIRMED · WAITING FOR M15 ENTRY ORDER BLOCK"
-        if (ob.fvgEpoch <= 0L || ob.fvgHigh <= ob.fvgLow)
-            return "M15 ENTRY ORDER BLOCK CONFIRMED · WAITING FOR FVG CONFIRMATION"
-        if (ob.entryPrice <= 0.0)
-            return "FVG CONFIRMED · WAITING FOR LIMIT ENTRY LEVEL"
-        return "ALL 8 STAGES CONFIRMED · WAITING FOR PRICE ${formatPrice(symbol, ob.entryPrice)}"
-    }
+        return when {
+            ob.consumed -> "ENTRY EXECUTED · WAITING FOR A FRESH H1 SETUP"
+            ob.entryPrice > 0.0 -> "ALL 8 STAGES CONFIRMED · WAITING FOR PRICE ${formatPrice(symbol, ob.entryPrice)}"
+            ob.chochEpoch > 0L -> "M15 CHOCH CONFIRMED · BUILDING ENTRY ORDER BLOCK / FVG"
+            ob.touched -> "H1 ORDER BLOCK TOUCHED · WAITING FOR M15 STRUCTURE"
+            else -> "H1 ${ob.marketStructure} · WAITING FOR ORDER BLOCK TOUCH"
+        }
+        }
+        
 
     private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         val now = System.currentTimeMillis() / 1000L
@@ -2455,10 +2450,11 @@ indexStatusViews[symbol]?.apply {
             for (idx in closed.lastIndex downTo scanStart) {
                 val prev = closed[idx - 1]
                 val curr = closed[idx]
-                val broke = if (h1Direction == "RISE")
-                    prev.close <= level && curr.close > level
+                                val broke = if (h1Direction == "RISE")
+                    (prev.close <= level && curr.close > level) || (prev.high <= level && curr.high > level && curr.close > curr.open)
                 else
-                    prev.close >= level && curr.close < level
+                    (prev.close >= level && curr.close < level) || (prev.low >= level && curr.low < level && curr.close < curr.open)
+                    
                 if (broke) {
                     breakIndex = idx
                     break
