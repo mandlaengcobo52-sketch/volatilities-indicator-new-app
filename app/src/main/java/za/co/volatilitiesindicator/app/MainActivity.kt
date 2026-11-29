@@ -186,7 +186,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             if (!raw.isNullOrBlank()) try {
                 val j = JSONObject(raw)
                 val savedStructure = j.optString("marketStructure")
-Use code with caution.
 if (savedStructure.isBlank()) {
 tradePrefs.edit().remove("ob_state_$symbol").apply()
 return@forEach
@@ -217,7 +216,7 @@ chochClosePrice = j.optDouble("chochClosePrice"),
 entryEpoch = j.optLong("entryEpoch"),
 consumed = j.optBoolean("consumed"), invalidated = j.optBoolean("invalidated")
 )
-} catch (: Exception) { tradePrefs.edit().remove("ob_state$symbol").apply() }
+} catch (_: Exception) { tradePrefs.edit().remove("ob_state$symbol").apply() }
 tradePrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
 tradePrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
 tradePrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
@@ -385,7 +384,6 @@ marketFeedConnected = false
 runOnUiThread { updateConnectionLabels("Market feed disconnected") }
 }
 }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -746,7 +744,6 @@ runOnUiThread { updateConnectionLabels("Market feed disconnected") }
     private fun showDerivRequiredScreen() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(24), dp(24), dp(24), dp(24)); setBackgroundColor(pageColor) }
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(24)); background = GradientDrawable().apply { setColor(cardColor); setCornerRadius(dp(16).toFloat()); setStroke(dp(1), lineColor) } }
-Use code with caution.
 panel.addView(TextView(this).apply { text = "PLATFORM ACCOUNT APPROVED"; textSize = 19f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setTextColor(gold) })
 panel.addView(TextView(this).apply { text = "Welcome${if (platformUserName.isNotBlank()) ", $platformUserName" else ""}. Connect your Deriv account to unlock the application."; textSize = 14f; gravity = Gravity.CENTER; setTextColor(ink); setPadding(0, dp(16), 0, dp(16)) })
 panel.addView(Button(this).apply { text = "CONNECT DERIV ACCOUNT"; setTextColor(Color.BLACK); backgroundTintList = android.content.res.ColorStateList.valueOf(green); setOnClickListener { startMarketFeedService(); showAccountModeDialog() } }, LinearLayout.LayoutParams(-1, dp(52)))
@@ -1139,7 +1136,6 @@ updateMasterDecisionViews(symbol)
                     updateAccountProfitLossViews()
                 }
             }
-Use code with caution.
 "proposal_open_contract" -> handleOpenContract(json.optJSONObject("proposal_open_contract") ?: return)
 "portfolio" -> {
 if (!accountConnected ||
@@ -1448,7 +1444,8 @@ updateNotificationBadge()
 private fun cancelAndroidNotification(item: AppNotification) {
 val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 manager.cancel(item.id.hashCode())
-    private fun referenceLevelsText(symbol: String): String {
+}
+private fun referenceLevelsText(symbol: String): String {
         val levels = dailyLevels[symbol] ?: return "REFERENCE HIGH: --\nREFERENCE LOW: --"
         return "PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}\nPREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}"
     }
@@ -1615,7 +1612,6 @@ manager.cancel(item.id.hashCode())
         val levels = dailyLevels[symbol]
         highLevelViews[symbol]?.text = "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
         lowLevelViews[symbol]?.text = "PREVIOUS DAY LOW: ${levels?.second?.let { formatPrice(symbol, it) } ?: "--"}"
-Use code with caution.
 val running = runningDirectionText(symbol)
 masterDecisionViews[symbol]?.apply {
 val decision = masterDecisionText(symbol)
@@ -2273,7 +2269,6 @@ setTextColor(if (pl.third >= 0.0) green else red)
             freshChochPrice[symbol] = swingPrice
             changed = true
 
-Use code with caution.
 val impulseStart = afterTouch.indexOfLast { it.epoch == chochCandle.epoch }
 val origin = if (impulseStart > 0) {
 afterTouch.subList(0, impulseStart).asReversed().firstOrNull {
@@ -2425,11 +2420,11 @@ return item
 }
 val dialog = AlertDialog.Builder(this)
 .setTitle("Connect Deriv account")
-.setAdapter(modeAdapter) { , which ->
+.setAdapter(modeAdapter) { _, which ->
 val selectedMode = if (which == 1) "REAL" else "DEMO"
 if (selectedMode != executionMode) {
 accountConnected = false
-try { derivService?.client?.disconnectAccount() } catch (: Exception) {}
+try { derivService?.client?.disconnectAccount() } catch (_: Exception) {}
 activateAccountMode(selectedMode)
 }
 prefs.edit().putString("oauth_mode", executionMode).apply()
@@ -2954,7 +2949,6 @@ content.addView(space(9))
         tradeCountdownViews.forEach { (localId, view) ->
             val position = positions[localId]
             if (position == null || position.status != "OPEN") {
-Use code with caution.
 view.text = "TIME REMAINING: --"
 } else {
 view.text = "TIME REMAINING: ${formatContractCountdown(position.expiryEpoch)}"
@@ -3362,7 +3356,6 @@ showInvestorProfile()
             item.addView(statusRow)
             item.addView(space(8))
             item.addView(actionButton("OPEN USER PROFILE", false) { showAdminUserProfile(user) })
-Use code with caution.
 body.addView(item)
 body.addView(space(9))
 }
@@ -3961,16 +3954,15 @@ String.format(Locale.US, "%,.${priceDecimals(symbol)}f", value)
 private fun formatPrice(value: Double): String =
 String.format(Locale.US, "%,.2f", value)
 private fun h1ChartAuditText(symbol: String): String {
-    val candle: DerivApiClient.Candle = candlesByIndex[symbol]?.lastOrNull()
-        ?: return "H1 CHART DATA: WAITING FOR DERIV CANDLES"
-    val livePrice: Double? = latestPrices[symbol]
-    val delta: Double? = livePrice?.let { price: Double -> price - candle.close }
-    val liveText: String = livePrice?.let { price: Double -> formatPrice(symbol, price) } ?: "--"
-    val deltaText: String = delta?.let { change: Double -> " · Δ ${formatPrice(symbol, change)}" } ?: ""
-    return "H1 CANDLE · OPENED ${formatAuditDateTime(candle.epoch)}\n" +
-        "O ${formatPrice(symbol, candle.open)}  H ${formatPrice(symbol, candle.high)}  " +
-        "L ${formatPrice(symbol, candle.low)}  C ${formatPrice(symbol, candle.close)}\n" +
-        "LIVE vs H1 CLOSE: $liveText vs ${formatPrice(symbol, candle.close)}$deltaText"
+val candle = candlesByIndex[symbol]?.lastOrNull()
+?: return "H1 CHART DATA: WAITING FOR DERIV CANDLES"
+val live = latestPrices[symbol]
+val delta = live?.minus(candle.close)
+return "H1 CANDLE · OPENED ${formatAuditDateTime(candle.epoch)}\n" +
+"O ${formatPrice(symbol, candle.open)}  H ${formatPrice(symbol, candle.high)}  " +
+"L ${formatPrice(symbol, candle.low)}  C ${formatPrice(symbol, candle.close)}\n" +
+"LIVE vs H1 CLOSE: ${live?.let { formatPrice(symbol, it) } ?: "--"} vs ${formatPrice(symbol, candle.close)}" +
+(delta?.let { " · Δ ${formatPrice(symbol, it)}" } ?: "")
 }
 private fun dp(value: Int): Int =
 (value * resources.displayMetrics.density).toInt()
