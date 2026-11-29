@@ -521,61 +521,6 @@ runOnUiThread { updateConnectionLabels("Market feed disconnected") }
             }
         })
     }
-
-private fun submitPlatformAuth(isRegister: Boolean, fields: List, status: TextView, submit: Button, selectedRole: String = "user") {
-if (platformAuthBusy) return
-val values = fields.map { it.text.toString().trim() }
-val body = FormBody.Builder().add("action", if (isRegister) "register" else "login")
-if (isRegister) {
-if (values.size != 6 || values.any { it.isBlank() }) { status.text = "Please complete every field."; return }
-body.add("first_name", values[0]).add("surname", values[1]).add("email", values[2])
-.add("phone", values[3]).add("password", values[4]).add("password_confirm", values[5])
-.add("role", selectedRole)
-} else {
-if (values.size != 2 || values.any { it.isBlank() }) { status.text = "Enter your email and password."; return }
-body.add("email", values[0]).add("password", values[1])
-}
-platformAuthBusy = true
-submit.isEnabled = false
-status.text = if (isRegister) "Submitting registration…" else "Signing in…"
-val request = Request.Builder().url(platformAuthUrl).post(body.build()).build()
-httpClient.newCall(request).enqueue(object : Callback {
-override fun onFailure(call: Call, e: IOException) {
-runOnUiThread { platformAuthBusy = false; submit.isEnabled = true; status.text = "Connection failed. Please try again." }
-}
-override fun onResponse(call: Call, response: Response) {
-response.use { res ->
-val raw = res.body?.string().orEmpty()
-val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
-runOnUiThread {
-platformAuthBusy = false
-submit.isEnabled = true
-val message = json.optString("message", "The request could not be completed.")
-if (res.isSuccessful && json.optBoolean("ok")) {
-if (isRegister) {
-status.text = message
-fields.forEach { it.text.clear() }
-} else {
-platformAuthToken = json.optString("token")
-platformPrefs.edit().putString("token", platformAuthToken).apply()
-platformAuthenticated = platformAuthToken.isNotBlank()
-platformUser = json.optJSONObject("user") ?: JSONObject()
-platformUserName = platformUser.optString("full_name")
-platformUserRole = platformUser.optString("role", "user").lowercase(Locale.US)
-if (platformAuthenticated) {
-when (platformUserRole) {
-"admin" -> showDerivRequiredScreen()
-"investor" -> showInvestorDerivScreen()
-else -> openUserProfile()
-}
-} else status.text = "Login did not return a valid session."
-}
-} else status.text = message
-}
-}
-}
-})
-}
     private fun showPlatformAuthScreen(register: Boolean, message: String = "") {
         platformAuthenticated = false
 
