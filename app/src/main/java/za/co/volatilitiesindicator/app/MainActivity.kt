@@ -2553,7 +2553,7 @@ indexStatusViews[symbol]?.apply {
             val originIndex = if (impulseStart > 0) {
                 (impulseStart - 1 downTo 0).firstOrNull { idx ->
                     val c = afterTouch[idx]
-                    if (ob.direction == "RISE") c.close <= c.open else c.close >=no c.open
+                    if (ob.direction == "RISE") c.close <= c.open else c.close >= c.open
                 } ?: -1
             } else -1
 
