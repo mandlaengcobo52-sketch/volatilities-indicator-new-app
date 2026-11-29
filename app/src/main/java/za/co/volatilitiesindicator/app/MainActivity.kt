@@ -2567,7 +2567,7 @@ indexStatusViews[symbol]?.apply {
             }
         }
 
-        // Stage 5: CHoCH requires a candle BODY close beyond the structural swing
+                // Stage 5: CHoCH requires a candle BODY close beyond the structural swing
         val swingPrice = ob.m15SwingPrice
         val chochCandle = if (swingPrice > 0.0) recentAfterTouch.firstOrNull {
             it.epoch > ob.m15SwingEpoch &&
@@ -2582,7 +2582,7 @@ indexStatusViews[symbol]?.apply {
             freshChochPrice[symbol] = swingPrice
             changed = true
 
-            // Stage 6: origin candle of the impulse which produced the CHoCH
+            // Stage 6: origin candle of the impulse which produced the CHoCH.
             val impulseStart = recentAfterTouch.indexOfLast { it.epoch == chochCandle.epoch }
             val originIndex = if (impulseStart > 0) {
                 (impulseStart - 1 downTo 0).firstOrNull { idx ->
@@ -2597,21 +2597,9 @@ indexStatusViews[symbol]?.apply {
                 ob.entryObHigh = origin.high
                 ob.entryObEpoch = origin.epoch
 
-                // Stage 7: 3-candle FVG starting from the origin candle through the CHoCH impulse
+                // Stage 7: 3-candle FVG starting from the origin candle through the CHoCH impulse.
                 val endIdx = (impulseStart + 1).coerceAtMost(recentAfterTouch.lastIndex)
                 val impulse = recentAfterTouch.subList(originIndex, endIdx + 1)
-                var fvgPair: Pair<Double, Double>? = null
-                
-
-            if (originIndex >= 0) {
-                val origin = afterTouch[originIndex]
-                ob.entryObLow = origin.low
-                ob.entryObHigh = origin.high
-                ob.entryObEpoch = origin.epoch
-
-                // Stage 7: 3-candle FVG starting from the origin candle through the CHoCH impulse.
-                val endIdx = (impulseStart + 1).coerceAtMost(afterTouch.lastIndex)
-                val impulse = afterTouch.subList(originIndex, endIdx + 1)
                 var fvgPair: Pair<Double, Double>? = null
                 if (impulse.size >= 3) {
                     for (w in impulse.windowed(3, 1, partialWindows = false)) {
@@ -2629,8 +2617,6 @@ indexStatusViews[symbol]?.apply {
                     ob.fvgLow = fvgPair.first
                     ob.fvgHigh = fvgPair.second
                     ob.fvgEpoch = chochCandle.epoch
-                    // Stage 8: proximal edge of the M15 entry OB. Price monitoring
-                    // triggers the existing Deriv market proposal at this level.
                     ob.entryPrice = if (ob.direction == "RISE") ob.entryObHigh else ob.entryObLow
                     ob.entryEpoch = chochCandle.epoch
                 }
@@ -2639,7 +2625,8 @@ indexStatusViews[symbol]?.apply {
         if (changed) saveOrderBlockState(symbol)
         evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
         runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-    }
+        }
+        
 
     private fun activateAccountMode(mode: String) {
         val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
