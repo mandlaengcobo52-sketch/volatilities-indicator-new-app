@@ -1632,7 +1632,7 @@ indexStatusViews[symbol]?.apply {
                     ?: (first.expiryEpoch - 5L * 24L * 60L * 60L).coerceAtLeast(0L)
                 val pairId = "RESTORED|$symbol|${first.expiryEpoch}|$pairOpened"
                 val historicalDirection = originalSignalAt(symbol, pairOpened)
-                listOf(first, partner).forEach { leg ->
+                listOf(first, partner) up.forEach { leg ->
                     leg.role = "ORIGINAL"
                     leg.originalId = pairId
                     leg.openedAtEpoch = pairOpened
@@ -2462,7 +2462,8 @@ indexStatusViews[symbol]?.apply {
         if (breakIndex < 2) return
 
         val breakCandle = closed[breakIndex]
-        if (existing != null && breakCandle.epoch <= existing.identifiedEpoch) return
+                if (existing != null && !existing.invalidated && !existing.consumed) return
+            
 
         val originIndex = (breakIndex - 1 downTo (breakIndex - 6).coerceAtLeast(0)).firstOrNull { i ->
             val c = closed[i]
