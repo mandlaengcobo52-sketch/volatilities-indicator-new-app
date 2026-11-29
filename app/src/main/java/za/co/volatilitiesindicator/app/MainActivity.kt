@@ -2542,15 +2542,14 @@ indexStatusViews[symbol]?.apply {
             return
         }
 
-        val afterTouch = closed.filter { it.epoch > ob.touchedEpoch }
-        if (afterTouch.size < 5) {
+                val postTouch = closed.filter { it.epoch >= ob.touchedEpoch }
+        val recentAfterTouch = if (postTouch.size >= 4) postTouch.takeLast(32) else closed.takeLast(20)
+        if (recentAfterTouch.size < 4) {
             if (changed) saveOrderBlockState(symbol)
             return
         }
 
-                // Stage 4: find the latest confirmed M15 pullback swing high (for RISE) or swing low (for FALL)
-        // Use the most recent 24 M15 candles after touch so old history doesn't mask the current move
-        val recentAfterTouch = afterTouch.takeLast(32)
+        // Stage 4: find the latest confirmed M15 pullback swing high (for RISE) or swing low (for FALL)
         val (m15Highs, m15Lows) = confirmedSwings(recentAfterTouch)
         val structuralSwing = if (ob.direction == "RISE") {
             m15Highs.zipWithNext().lastOrNull { (a, b) -> b.second < a.second }?.second
@@ -2561,18 +2560,16 @@ indexStatusViews[symbol]?.apply {
         }
         if (structuralSwing != null) {
             val swingEpoch = recentAfterTouch[structuralSwing.first].epoch
-            // Update Stage 4 if not yet recorded, OR if no CHoCH has occurred yet and a fresher swing formed
             if (ob.m15SwingEpoch == 0L || (ob.chochEpoch == 0L && swingEpoch > ob.m15SwingEpoch)) {
                 ob.m15SwingPrice = structuralSwing.second
                 ob.m15SwingEpoch = swingEpoch
                 changed = true
             }
         }
-        
 
-        // Stage 5: CHoCH requires a candle BODY close beyond the relevant swing.
+        // Stage 5: CHoCH requires a candle BODY close beyond the structural swing
         val swingPrice = ob.m15SwingPrice
-        val chochCandle = if (swingPrice > 0.0) afterTouch.lastOrNull {
+        val chochCandle = if (swingPrice > 0.0) recentAfterTouch.firstOrNull {
             it.epoch > ob.m15SwingEpoch &&
                 if (ob.direction == "RISE") it.close > swingPrice else it.close < swingPrice
         } else null
@@ -2585,14 +2582,26 @@ indexStatusViews[symbol]?.apply {
             freshChochPrice[symbol] = swingPrice
             changed = true
 
-            // Stage 6: origin candle of the impulse which produced the CHoCH.
-            val impulseStart = afterTouch.indexOfLast { it.epoch == chochCandle.epoch }
+            // Stage 6: origin candle of the impulse which produced the CHoCH
+            val impulseStart = recentAfterTouch.indexOfLast { it.epoch == chochCandle.epoch }
             val originIndex = if (impulseStart > 0) {
                 (impulseStart - 1 downTo 0).firstOrNull { idx ->
-                    val c = afterTouch[idx]
+                    val c = recentAfterTouch[idx]
                     if (ob.direction == "RISE") c.close <= c.open else c.close >= c.open
                 } ?: -1
             } else -1
+
+            if (originIndex >= 0) {
+                val origin = recentAfterTouch[originIndex]
+                ob.entryObLow = origin.low
+                ob.entryObHigh = origin.high
+                ob.entryObEpoch = origin.epoch
+
+                // Stage 7: 3-candle FVG starting from the origin candle through the CHoCH impulse
+                val endIdx = (impulseStart + 1).coerceAtMost(recentAfterTouch.lastIndex)
+                val impulse = recentAfterTouch.subList(originIndex, endIdx + 1)
+                var fvgPair: Pair<Double, Double>? = null
+                
 
             if (originIndex >= 0) {
                 val origin = afterTouch[originIndex]
