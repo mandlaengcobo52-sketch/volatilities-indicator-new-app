@@ -2273,20 +2273,22 @@ indexStatusViews[symbol]?.apply {
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
     }
         private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
-        val ob = orderBlocks[symbol] ?: return
-        if (ob.invalidated || ob.consumed || ob.touched) return
-        if (!quote.isFinite() || quote < ob.low || quote > ob.high) return
+        synchronized(orderBlocks) {
+            val ob = orderBlocks[symbol] ?: return
+            if (ob.invalidated || ob.consumed || ob.touched) return
+            if (!quote.isFinite() || quote < ob.low || quote > ob.high) return
 
-        val liveM15 = m15CandlesByIndex[symbol]?.lastOrNull()
-        val liveH1 = candlesByIndex[symbol]?.lastOrNull()
-        val touchEpoch = (liveM15?.epoch ?: liveH1?.epoch ?: epoch).takeIf { it > 0L }
-            ?: (System.currentTimeMillis() / 1000L)
+            val liveM15 = m15CandlesByIndex[symbol]?.lastOrNull()
+            val liveH1 = candlesByIndex[symbol]?.lastOrNull()
+            val touchEpoch = (liveM15?.epoch ?: liveH1?.epoch ?: epoch).takeIf { it > 0L }
+                ?: (System.currentTimeMillis() / 1000L)
 
-        ob.touched = true
-        ob.touchedEpoch = touchEpoch
-        ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
-        ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
-        saveOrderBlockState(symbol)
+            ob.touched = true
+            ob.touchedEpoch = touchEpoch
+            ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
+            ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
+            saveOrderBlockState(symbol)
+        }
 
         m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         runOnUiThread {
@@ -2295,8 +2297,8 @@ indexStatusViews[symbol]?.apply {
         }
         }
         
-
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+        synchronized(orderBlocks){
         if (candles.size < 8) return
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 7) return
@@ -2433,7 +2435,7 @@ indexStatusViews[symbol]?.apply {
             .apply()
 
         val existing = orderBlocks[symbol]
-        if (existing != null && !existing.invalidated && !existing.consumed) return
+                if (existing != null && !existing.invalidated && !existing.consumed) return
 
         val candidateLevels = if (h1Direction == "RISE") {
             listOf(highs.last().second, highs[highs.lastIndex - 1].second).distinct()
@@ -2520,6 +2522,7 @@ indexStatusViews[symbol]?.apply {
         freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
         saveOrderBlockState(symbol)
         runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+    }
     }
 
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
