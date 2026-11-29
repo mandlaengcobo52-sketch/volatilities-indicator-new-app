@@ -168,6 +168,9 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     }
 
         private fun loadOrderBlockStates() {
+                    if (obPrefs.getInt("ob_logic_version", 0) < 2) {
+            obPrefs.edit().clear().putInt("ob_logic_version", 2).commit()
+                    }
         orderBlocks.clear(); h1MarketStructure.clear(); obStatus.clear()
         h1SwingHighPrice.clear(); h1SwingHighEpoch.clear()
         h1SwingLowPrice.clear(); h1SwingLowEpoch.clear(); h1StructureEpoch.clear()
@@ -2447,7 +2450,14 @@ indexStatusViews[symbol]?.apply {
         )
         val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
         val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
-
+        val brokenLevel = candidateLevels.firstOrNull { level ->
+        val prev = closed[breakIndex - 1]
+            if (h1Direction == "RISE") prev.close <= level && breakCandle.close > level
+            else prev.close >= level && breakCandle.close < level
+        } ?: return
+        if (h1Direction == "RISE" && obHigh >= brokenLevel) return
+        if (h1Direction == "FALL" && obLow <= brokenLevel) return
+        
         var fvg: Pair<Double, Double>? = null
         var fvgEpoch = 0L
         val impulseEnd = (breakIndex + 1).coerceAtMost(closed.lastIndex)
