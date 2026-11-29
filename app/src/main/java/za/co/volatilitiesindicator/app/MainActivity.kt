@@ -2463,7 +2463,12 @@ indexStatusViews[symbol]?.apply {
             if (breakIndex >= 2) break
         }
         
+                if (breakIndex < 2) {
+            // Fallback: use the confirmed HH/LL swing candle itself as the displacement peak
+            breakIndex = if (h1Direction == "RISE") latestHigh.first else latestLow.first
+        }
         if (breakIndex < 2) return
+        
 
         val breakCandle = closed[breakIndex]
         if (existing != null && breakCandle.epoch <= existing.identifiedEpoch) return
