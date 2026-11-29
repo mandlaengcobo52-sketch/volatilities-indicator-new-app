@@ -2477,7 +2477,9 @@ indexStatusViews[symbol]?.apply {
                 if (fvg != null) break
             }
         }
-        if (fvg == null) return
+                val h1FvgLowVal = fvg?.first ?: 0.0
+        val h1FvgHighVal = fvg?.second ?: 0.0
+        val h1FvgEpochVal = if (fvg != null) breakCandle.epoch else 0L
 
         val created = OrderBlockState(
             direction = h1Direction, low = origin.low, high = origin.high,
@@ -2487,8 +2489,9 @@ indexStatusViews[symbol]?.apply {
             marketStructureEpoch = maxOf(highConfirmEpoch, lowConfirmEpoch),
             swingHighPrice = latestHigh.second, swingHighEpoch = closed[latestHigh.first].epoch,
             swingLowPrice = latestLow.second, swingLowEpoch = closed[latestLow.first].epoch,
-            h1FvgLow = fvg.first, h1FvgHigh = fvg.second, h1FvgEpoch = breakCandle.epoch
+            h1FvgLow = h1FvgLowVal, h1FvgHigh = h1FvgHighVal, h1FvgEpoch = h1FvgEpochVal
         )
+        
         orderBlocks[symbol] = created
         obStatus[symbol] = "H1 MARKET STRUCTURE + ORDER BLOCK + FVG CONFIRMED"
         freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
