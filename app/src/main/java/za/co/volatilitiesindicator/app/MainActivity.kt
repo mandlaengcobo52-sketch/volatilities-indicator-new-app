@@ -1684,6 +1684,11 @@ indexStatusViews[symbol]?.apply {
         if (ob != null && !ob.touched && lockedTouchEpoch > 0L) {
             ob.touched = true
             ob.touchedEpoch = lockedTouchEpoch
+            touchedOrderBlockRange["$symbol|${ob.identifiedEpoch}"]?.let { (h, l) ->
+                ob.touchedCandleHigh = h
+                ob.touchedCandleLow = l
+                        }
+                        
         }
         val s3 = s2 && (ob?.touched == true || lockedTouchEpoch > 0L)
         
@@ -2278,7 +2283,7 @@ indexStatusViews[symbol]?.apply {
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
     }
         private val touchedOrderBlockEpochs = mutableMapOf<String, Long>()
-        
+        private val touchedOrderBlockRange = mutableMapOf<String, Pair<Double, Double>>()  
         private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         synchronized(orderBlocks) {
             val ob = orderBlocks[symbol] ?: return
@@ -2292,6 +2297,7 @@ indexStatusViews[symbol]?.apply {
 
             ob.touched = true
             touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = touchEpoch
+            touchedOrderBlockRange["$symbol|${ob.identifiedEpoch}"] = ob.touchedCandleHigh to ob.touchedCandleLow
             ob.touchedEpoch = touchEpoch
             ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
             ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
