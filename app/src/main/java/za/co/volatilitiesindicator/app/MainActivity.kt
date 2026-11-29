@@ -1670,19 +1670,19 @@ indexStatusViews[symbol]?.apply {
         }
         return mss.takeIf { it == choch }
     }
-
     private fun recoveryStatusText(symbol: String): CharSequence {
-        val ob = orderBlocks[symbol]
+        val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
         val s1 = structure.isNotBlank()
-        val s2 = ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
-        val s3 = ob?.touched == true
-        val s4 = (ob?.m15SwingEpoch ?: 0L) > 0L
-        val s5 = (ob?.chochEpoch ?: 0L) > 0L
-        val s6 = (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
-        val s7 = (ob?.fvgEpoch ?: 0L) > 0L && (ob?.fvgHigh ?: 0.0) > (ob?.fvgLow ?: 0.0)
-        val s8 = (ob?.entryPrice ?: 0.0) > 0.0
+        val s2 = ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low &&
+            ob.h1FvgEpoch > 0L && ob.h1FvgHigh > ob.h1FvgLow
+        val s3 = s2 && ob?.touched == true
+        val s4 = s3 && (ob?.m15SwingEpoch ?: 0L) > 0L
+        val s5 = s4 && (ob?.chochEpoch ?: 0L) > 0L
+        val s6 = s5 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
+        val s7 = s6 && (ob?.fvgEpoch ?: 0L) > 0L && (ob?.fvgHigh ?: 0.0) > (ob?.fvgLow ?: 0.0)
+        val s8 = s7 && (ob?.entryPrice ?: 0.0) > 0.0
 
         fun eventTime(epoch: Long): String =
             if (epoch > 0L) formatAuditDateTime(epoch) else "TIME NOT RECORDED"
@@ -1747,15 +1747,15 @@ indexStatusViews[symbol]?.apply {
         val status = recoveryStatusText(symbol)
         recoveryStatusViews[symbol]?.text = status
         tradeRecoveryStatusViews[symbol]?.text = status
-        val ob = orderBlocks[symbol]
+        val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         mssStatusViews[symbol]?.apply {
             text = if (ob == null) "WAITING FOR H1 MARKET STRUCTURE" else
-                "${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} H1 OB · ${formatPrice(symbol, ob.low)} – ${formatPrice(symbol, ob.high)}\\nIDENTIFIED: ${formatAuditDateTime(ob.identifiedEpoch)}"
+                "${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} H1 OB · ${formatPrice(symbol, ob.low)} – ${formatPrice(symbol, ob.high)}\nIDENTIFIED: ${formatAuditDateTime(ob.identifiedEpoch)}"
             setTextColor(if (ob == null) amber else green)
         }
         chochStatusViews[symbol]?.apply {
             text = if ((ob?.chochEpoch ?: 0L) > 0L)
-                "CONFIRMED · ${ob?.direction}\\nCONFIRMED: ${formatAuditDateTime(ob?.chochEpoch ?: 0L)}"
+                "CONFIRMED · ${ob?.direction}\nCONFIRMED: ${formatAuditDateTime(ob?.chochEpoch ?: 0L)}"
             else "WAITING FOR M15 CHoCH"
             setTextColor(if ((ob?.chochEpoch ?: 0L) > 0L) green else amber)
         }
@@ -1802,9 +1802,6 @@ indexStatusViews[symbol]?.apply {
             val previous = dailyLevels[symbol]
             dailyLevels[symbol] = high to low
             if (previous == null || previous.first != high || previous.second != low) {
-                // Keep an in-progress setup across the 00:00 South African rollover.
-                // Its captured reference price remains in the setup maps; only a
-                // genuinely new level event can replace it.
                 addNotification(
                     "Home",
                     "${displayIndexName(symbol)} reference levels updated",
@@ -1814,7 +1811,6 @@ indexStatusViews[symbol]?.apply {
         }
     }
 
-    // Original paired contracts retain their shared lifecycle identifier.
     private fun tradeGroupId(position: Position): String =
         position.originalId.ifBlank { position.localId }
 
@@ -1836,8 +1832,6 @@ indexStatusViews[symbol]?.apply {
         if (ob.consumed || ob.invalidated || ob.entryPrice <= 0.0 ||
             ob.chochEpoch <= 0L || ob.entryObEpoch <= 0L || ob.fvgEpoch <= 0L) return
 
-        // Stage 8 is price-triggered: wait for the quote to reach the proximal
-        // M15 OB edge, then submit the supported Deriv market proposal.
         val entryReached = if (ob.direction == "RISE") quote <= ob.entryPrice else quote >= ob.entryPrice
         if (!entryReached) {
             obStatus[symbol] = "ALL 8 STAGES CONFIRMED · WAITING FOR ENTRY PRICE"
@@ -1886,10 +1880,8 @@ indexStatusViews[symbol]?.apply {
             "All eight strategy stages confirmed. Price reached the M15 OB proximal edge ${formatPrice(symbol, ob.entryPrice)}; the existing Deriv market proposal was submitted.")
     }
 
-    // Round Deriv stake values to the account's two-decimal currency precision.
     private fun roundStake(value: Double): Double =
         BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
-
 
     private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
@@ -1901,7 +1893,7 @@ indexStatusViews[symbol]?.apply {
         entryLastCandleCloseEpoch: Long = 0L,
         engineType: String = ""
     ): Boolean {
-                if (platformAuthenticated && platformUserRole == "investor") {
+        if (platformAuthenticated && platformUserRole == "investor") {
             val today = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
             val subscriptionActive = platformUser.optString("subscription_status") == "approved" &&
                 platformUser.optString("subscription_expiry_date") >= today
@@ -1913,7 +1905,7 @@ indexStatusViews[symbol]?.apply {
                 runOnUiThread { toast("Trading requires an approved active subscription and Investor plan.") }
                 return false
             }
-                }
+        }
         val roundedStake = roundStake(stake)
         if (!accountConnected || !roundedStake.isFinite() || roundedStake <= 0.0) return false
         val localId = UUID.randomUUID().toString()
@@ -1926,9 +1918,6 @@ indexStatusViews[symbol]?.apply {
         p.entryChochPrice = entryChochPrice
         p.entryLastCandleClosePrice = entryLastCandleClosePrice
         p.entryLastCandleCloseEpoch = entryLastCandleCloseEpoch
-        // Atomic per-index execution gate. The reservation is inserted before
-        // any proposal is sent, so concurrent signal callbacks cannot both pass.
-        // Every role and direction shares this same index slot.
         val indexReserved = synchronized(positions) {
             val alreadyOccupied = positions.values.any {
                 it.symbol == symbol &&
@@ -1978,6 +1967,7 @@ indexStatusViews[symbol]?.apply {
         runOnUiThread { if (selectedTab == "Trade") render() }
         return true
     }
+
     private fun subscribePosition(contractId: Long) {
         val req = JSONObject().put("proposal_open_contract", 1).put("contract_id", contractId).put("subscribe", 1)
         derivService?.client?.send(req)
@@ -1987,8 +1977,6 @@ indexStatusViews[symbol]?.apply {
         val contractId = contract.optLong("contract_id", 0L)
         if (contractId <= 0L) return
 
-        // Deriv can stream an open contract before the portfolio response has
-        // populated the local list. Restore that contract instead of discarding it.
         var foundPosition = positions.values.firstOrNull { it.contractId == contractId }
         var wasRestored = false
 
@@ -2017,8 +2005,6 @@ indexStatusViews[symbol]?.apply {
             )
             restored.contractId = contractId
             restored.expiryEpoch = contract.optLong("date_expiry", 0L)
-            // Deriv open-contract updates may contain the original purchase time.
-            // Store it in both fields used by the trade audit and persistence ledger.
             val actualPurchaseTime = contract.optLong("purchase_time", 0L)
                 .takeIf { it > 0L }
                 ?: contract.optLong("date_start", 0L).takeIf { it > 0L }
@@ -2033,12 +2019,8 @@ indexStatusViews[symbol]?.apply {
 
         val position = foundPosition ?: return
         val wasAlreadyClosed = position.status == "CLOSED"
-        // Ignore delayed open-contract snapshots after a confirmed sell receipt.
-        // They must never move a locally confirmed CLOSED trade back to OPEN.
         if (wasAlreadyClosed) return
         position.expiryEpoch = contract.optLong("date_expiry", position.expiryEpoch)
-        // Backfill missing opening/execution time from Deriv's real contract fields,
-        // while preserving any previously saved local timestamp and signal audit.
         val actualPurchaseTime = contract.optLong("purchase_time", 0L)
             .takeIf { it > 0L }
             ?: contract.optLong("date_start", 0L).takeIf { it > 0L }
@@ -2047,7 +2029,6 @@ indexStatusViews[symbol]?.apply {
             if (position.openedAtEpoch <= 0L) position.openedAtEpoch = actualPurchaseTime
             if (position.executionEpoch <= 0L) position.executionEpoch = actualPurchaseTime
         }
-        // Use this exact Deriv contract's confirmed purchase price as its P/L denominator.
         val confirmedContractStake = contract.optDouble("buy_price", position.stake)
         if (confirmedContractStake.isFinite() && confirmedContractStake > 0.0) {
             position.stake = confirmedContractStake
@@ -2095,8 +2076,6 @@ indexStatusViews[symbol]?.apply {
             position.status = "OPEN"
         }
 
-        // Evaluate only this contract, after its latest sellability and sold state
-        // have been read from the same Deriv update.
         if (position.status == "OPEN" && !isSold) {
             evaluateContractTrailingStop(position)
         }
@@ -2116,14 +2095,8 @@ indexStatusViews[symbol]?.apply {
             }
             updateAccountProfitLossViews()
         }
-
     }
 
-    /**
-     * Contract-specific stepped protection:
-     * +10% peak protects 0%; +20% protects +10%; +30% protects +20%, etc.
-     * Every percentage is measured against this contract's own stake.
-     */
     private fun trailingProtectionPercent(peakPercent: Double): Double {
         if (!peakPercent.isFinite() || peakPercent < 10.0) return 0.0
         val completedSteps = kotlin.math.floor((peakPercent - 10.0) / 10.0)
@@ -2131,7 +2104,6 @@ indexStatusViews[symbol]?.apply {
         return completedSteps * 10.0
     }
 
-    /** Display values are calculated from this individual contract's own stake. */
     private fun trailingStopDisplayText(position: Position): String {
         val currentPercent = if (position.stake > 0.0 && position.stake.isFinite())
             (position.profit / position.stake) * 100.0 else 0.0
@@ -2145,25 +2117,15 @@ indexStatusViews[symbol]?.apply {
         return "TRAILING STOP: ${if (position.trailingClosePending) "CLOSING" else "ACTIVE"} · CURRENT: $currentText · PEAK: $peakText · PROTECTED: $protectedText"
     }
 
-    /**
-     * Contract-specific trailing stop. This function is called only with the
-     * Position matched by the incoming Deriv contract_id, so another index or
-     * another contract cannot change this contract's trailing state.
-     * P/L percentage = live Deriv P/L / this contract's confirmed buy_price.
-     * Activate at +10%, initially protect 0%, then advance protection by
-     * +10 percentage points at each further +10 peak milestone.
-     */
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
             position.trailingClosePending) return
 
-        // Always calculate against this exact contract's current confirmed stake.
         val currentPercent = (position.profit / position.stake) * 100.0
         if (!currentPercent.isFinite()) return
 
         if (!position.trailingActivated) {
-            // Negative and sub-threshold values are monitored but never trigger a sale.
             if (currentPercent < 10.0) return
             position.trailingActivated = true
             position.trailingPeakPercent = currentPercent
@@ -2175,18 +2137,12 @@ indexStatusViews[symbol]?.apply {
             )
         }
 
-        // Preserve the highest P/L reached by this contract only.
         if (currentPercent > position.trailingPeakPercent) {
             position.trailingPeakPercent = currentPercent
         }
 
-        // Stepped protection agreed for this strategy:
-        // +10 peak protects 0; +20 protects +10; +30 protects +20, etc.
         position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
 
-        // A rejected sale remains blocked while P/L is at/below the protected
-        // threshold. Re-arm only after a genuine recovery above that threshold;
-        // the next downward crossing may then make one fresh sale attempt.
         if (position.trailingCloseRejected) {
             if (currentPercent <= position.trailingStopPercent) {
                 savePositions()
@@ -2196,7 +2152,6 @@ indexStatusViews[symbol]?.apply {
         }
         savePositions()
 
-        // A reversal to the protected threshold triggers a close of this contract_id only.
         if (currentPercent <= position.trailingStopPercent &&
             currentPercent < position.trailingPeakPercent) {
             if (!position.canSell) return
@@ -2206,9 +2161,6 @@ indexStatusViews[symbol]?.apply {
             savePositions()
             val req = nextRequestId()
             pendingRequests[req] = position.localId
-            // Deriv "sell.price" is the MINIMUM acceptable sale price.
-            // Never send 0 here: 0 explicitly requests an unrestricted market sale
-            // and can realize a loss even after the trailing threshold was reached.
             val minimumSalePrice = position.stake *
                 (1.0 + position.trailingStopPercent / 100.0)
             if (!minimumSalePrice.isFinite() || minimumSalePrice < position.stake) {
@@ -2273,7 +2225,6 @@ indexStatusViews[symbol]?.apply {
         return Triple(open, closed, open + closed)
     }
 
-
     private fun updateAccountProfitLossViews() {
         val pl = accountProfitLoss()
         accountOpenPlView?.apply {
@@ -2300,7 +2251,8 @@ indexStatusViews[symbol]?.apply {
         }
         return highs to lows
     }
-        private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
+
+    private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
         val highs = mutableListOf<Pair<Int, Double>>()
         val lows = mutableListOf<Pair<Int, Double>>()
         if (candles.size < radius * 2 + 3) return confirmedSwings(candles)
@@ -2315,18 +2267,21 @@ indexStatusViews[symbol]?.apply {
             if (isLow) lows.add(i to candles[i].low)
         }
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
-        }
-        
+    }
 
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         if (candles.size < 8) return
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 7) return
-        val (highs, lows) = structuralSwings(closed.dropLast(1), radius = 2)      
+        val (highs, lows) = structuralSwings(closed.dropLast(1), radius = 2)
         val latestClosed = closed.last()
 
-        // Invalidate stale H1 direction only on a completed candle close beyond
-        // its protected swing: bearish above swing high, bullish below swing low.
+        val staleOb = orderBlocks[symbol]
+        if (staleOb != null && (staleOb.invalidated || staleOb.h1FvgEpoch <= 0L || staleOb.h1FvgHigh <= staleOb.h1FvgLow)) {
+            orderBlocks.remove(symbol)
+            saveOrderBlockState(symbol)
+        }
+
         val previousStructure = h1MarketStructure[symbol].orEmpty()
         val structureBreaksOpposite = when {
             previousStructure.startsWith("BEARISH") ->
@@ -2348,63 +2303,71 @@ indexStatusViews[symbol]?.apply {
                 .remove("h1_structure_epoch_$symbol")
                 .putLong("h1_structure_invalidated_after_$symbol", latestClosed.epoch)
                 .apply()
-            val oldOb = orderBlocks[symbol]
-            if (oldOb != null && !oldOb.consumed && !oldOb.invalidated) {
-                oldOb.invalidated = true
+            if (orderBlocks.remove(symbol) != null) {
                 obStatus[symbol] = "H1 STRUCTURE BROKEN · OLD ORDER BLOCK INVALIDATED"
+                freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
                 saveOrderBlockState(symbol)
             }
             runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
         }
 
         val active = orderBlocks[symbol]
-        if (active != null && !active.invalidated && !active.consumed) {
-            val broken = if (active.direction == "RISE")
-                latestClosed.close < active.low else latestClosed.close > active.high
-            if (latestClosed.epoch > active.identifiedEpoch && broken) {
-                active.invalidated = true
-                obStatus[symbol] = "H1 ORDER BLOCK INVALIDATED · WAITING FOR NEW STRUCTURE"
-                saveOrderBlockState(symbol)
-            } else if (!active.touched) {
-                // Stage 3 must be confirmed from a completed H1 candle's OHLC,
-                // never from a single live tick or an M15 candle.
-                val touchCandle = closed.firstOrNull { candle ->
-                    candle.epoch > active.identifiedEpoch &&
-                        candle.high >= active.low && candle.low <= active.high
+        if (active != null && !active.consumed) {
+            val subsequentCandles = closed.filter { it.epoch > active.identifiedEpoch }
+            var invalidatedNow = false
+            for (candle in subsequentCandles) {
+                val broken = if (active.direction == "RISE")
+                    candle.close < active.low else candle.close > active.high
+                if (broken) {
+                    invalidatedNow = true
+                    break
                 }
-                if (touchCandle != null) {
+                if (!active.touched && candle.high >= active.low && candle.low <= active.high) {
                     active.touched = true
-                    active.touchedEpoch = touchCandle.epoch
-                    active.touchedCandleHigh = touchCandle.high
-                    active.touchedCandleLow = touchCandle.low
+                    active.touchedEpoch = candle.epoch
+                    active.touchedCandleHigh = candle.high
+                    active.touchedCandleLow = candle.low
                     saveOrderBlockState(symbol)
-                    m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-                    runOnUiThread {
-                        updateRecoveryStatusView(symbol)
-                        updateMasterDecisionViews(symbol)
-                    }
+                }
+            }
+
+            if (invalidatedNow) {
+                orderBlocks.remove(symbol)
+                obStatus[symbol] = "H1 ORDER BLOCK INVALIDATED · WAITING FOR NEW STRUCTURE"
+                freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
+                saveOrderBlockState(symbol)
+                runOnUiThread {
+                    updateRecoveryStatusView(symbol)
+                    updateMasterDecisionViews(symbol)
+                }
+            } else if (active.touched) {
+                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+                runOnUiThread {
+                    updateRecoveryStatusView(symbol)
+                    updateMasterDecisionViews(symbol)
                 }
             }
         }
-                if (orderBlocks[symbol]?.touched == true) {
+
+        if (orderBlocks[symbol]?.touched == true) {
             val cachedM15 = m15CandlesByIndex[symbol]
             if (!cachedM15.isNullOrEmpty()) {
                 evaluateFreshM15Choch(symbol, cachedM15)
             } else {
                 derivService?.client?.requestHistoricalCandles()
             }
-                }
-                
+        }
+
         if (highs.size < 2 || lows.size < 2) return
 
         val invalidatedAfter = h1StructureInvalidatedAfterEpoch[symbol] ?: 0L
         val latestHighEpoch = closed[highs.last().first].epoch
         val latestLowEpoch = closed[lows.last().first].epoch
-        // Do not relabel the old swing sequence after invalidation. Both new
-        // confirmed swing points must originate after the breaking H1 close.
         val replacementSwingsAreFresh = invalidatedAfter == 0L ||
             (latestHighEpoch > invalidatedAfter && latestLowEpoch > invalidatedAfter)
-                    val h1Direction = when {
+        if (!replacementSwingsAreFresh) return
+
+        val h1Direction = when {
             highs.last().second > highs[highs.lastIndex - 1].second &&
                 lows.last().second > lows[lows.lastIndex - 1].second -> "RISE"
             highs.last().second < highs[highs.lastIndex - 1].second &&
@@ -2414,7 +2377,7 @@ indexStatusViews[symbol]?.apply {
             latestClosed.close < lows.last().second &&
                 highs.last().second < highs[highs.lastIndex - 1].second -> "FALL"
             else -> ""
-                    }
+        }
         if (h1Direction.isBlank()) return
         val structureLabel = if (h1Direction == "RISE") "BULLISH HH + HL" else "BEARISH LH + LL"
         if (invalidatedAfter > 0L) {
@@ -2442,14 +2405,9 @@ indexStatusViews[symbol]?.apply {
             .putLong("h1_structure_epoch_$symbol", maxOf(highConfirmEpoch, lowConfirmEpoch))
             .apply()
 
-        // Keep an existing usable H1 order block. Do not replace it on every
-        // refresh; a new block may be built only after the old one is consumed
-        // or invalidated.
-                val existing = orderBlocks[symbol]
-        if (existing != null && !existing.invalidated && !existing.consumed && existing.touched) return
-        
+        val existing = orderBlocks[symbol]
+        if (existing != null && !existing.invalidated && !existing.consumed) return
 
-                // Check break of the latest swing OR the prior swing that established the current HH/LL
         val candidateLevels = if (h1Direction == "RISE") {
             listOf(highs.last().second, highs[highs.lastIndex - 1].second).distinct()
         } else {
@@ -2461,11 +2419,10 @@ indexStatusViews[symbol]?.apply {
             for (idx in closed.lastIndex downTo scanStart) {
                 val prev = closed[idx - 1]
                 val curr = closed[idx]
-                                val broke = if (h1Direction == "RISE")
-                    (prev.close <= level && curr.close > level) || (prev.high <= level && curr.high > level && curr.close > curr.open)
+                val broke = if (h1Direction == "RISE")
+                    (prev.close <= level && curr.close > level)
                 else
-                    (prev.close >= level && curr.close < level) || (prev.low >= level && curr.low < level && curr.close < curr.open)
-                    
+                    (prev.close >= level && curr.close < level)
                 if (broke) {
                     breakIndex = idx
                     break
@@ -2473,21 +2430,14 @@ indexStatusViews[symbol]?.apply {
             }
             if (breakIndex >= 2) break
         }
-        
-                if (breakIndex < 2) {
-            // Fallback: use the confirmed HH/LL swing candle itself as the displacement peak
-            breakIndex = if (h1Direction == "RISE") latestHigh.first else latestLow.first
-        }
         if (breakIndex < 2) return
-        
 
         val breakCandle = closed[breakIndex]
         if (existing != null && breakCandle.epoch <= existing.identifiedEpoch) return
 
-        // Locate the opposing candle immediately before the confirmed break.
-                val originIndex = (breakIndex - 1 downTo (breakIndex - 6).coerceAtLeast(0)).firstOrNull { i ->
+        val originIndex = (breakIndex - 1 downTo (breakIndex - 6).coerceAtLeast(0)).firstOrNull { i ->
             val c = closed[i]
-            if (h1Direction == "RISE") c.close <= c.open else c.close >= c.open
+            if (h1Direction == "RISE") c.close < c.open else c.close > c.open
         } ?: return
         val origin = closed[originIndex]
         val prevOrigin = closed.getOrNull(originIndex - 1)
@@ -2497,39 +2447,40 @@ indexStatusViews[symbol]?.apply {
         )
         val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
         val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
-        
 
-        // Confirm a three-candle FVG within the displacement from the origin
-        // through the structure-break candle.
         var fvg: Pair<Double, Double>? = null
-        val impulse = closed.subList(originIndex, breakIndex + 1)
+        var fvgEpoch = 0L
+        val impulseEnd = (breakIndex + 1).coerceAtMost(closed.lastIndex)
+        val impulse = closed.subList(originIndex, impulseEnd + 1)
         if (impulse.size >= 3) {
-            for (w in impulse.windowed(3, 1, partialWindows = false)) {
-                val first = w.first()
-                val third = w.last()
-                fvg = if (h1Direction == "RISE" && third.low > first.high)
+            for (i in 0..impulse.size - 3) {
+                val first = impulse[i]
+                val third = impulse[i + 2]
+                val candidate = if (h1Direction == "RISE" && third.low > first.high)
                     first.high to third.low
                 else if (h1Direction == "FALL" && third.high < first.low)
                     third.high to first.low
                 else null
-                if (fvg != null) break
+                if (candidate != null) {
+                    fvg = candidate
+                    fvgEpoch = third.epoch
+                    break
+                }
             }
         }
-                val h1FvgLowVal = fvg?.first ?: 0.0
-        val h1FvgHighVal = fvg?.second ?: 0.0
-        val h1FvgEpochVal = if (fvg != null) breakCandle.epoch else 0L
+        if (fvg == null) return
 
         val created = OrderBlockState(
-            direction = h1Direction, low = origin.low, high = origin.high,
+            direction = h1Direction, low = obLow, high = obHigh,
             identifiedEpoch = breakCandle.epoch,
             originEpoch = origin.epoch,
             marketStructure = structureLabel,
             marketStructureEpoch = maxOf(highConfirmEpoch, lowConfirmEpoch),
             swingHighPrice = latestHigh.second, swingHighEpoch = closed[latestHigh.first].epoch,
             swingLowPrice = latestLow.second, swingLowEpoch = closed[latestLow.first].epoch,
-            h1FvgLow = h1FvgLowVal, h1FvgHigh = h1FvgHighVal, h1FvgEpoch = h1FvgEpochVal
+            h1FvgLow = fvg.first, h1FvgHigh = fvg.second, h1FvgEpoch = fvgEpoch
         )
-        
+
         orderBlocks[symbol] = created
         obStatus[symbol] = "H1 MARKET STRUCTURE + ORDER BLOCK + FVG CONFIRMED"
         freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
@@ -2537,30 +2488,19 @@ indexStatusViews[symbol]?.apply {
         runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
     }
 
-        private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
+    private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
         val ob = orderBlocks[symbol] ?: return
-        if (ob.consumed || ob.invalidated || candles.size < 7) return
-            
-        
+        if (ob.consumed || ob.invalidated || candles.size < 6) return
+
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
-        if (closed.size < 6) return
+        if (closed.size < 5) return
         var changed = false
 
-        // Stage 3 is confirmed only by completed H1 OHLC in evaluateH1OrderBlock.
-        // M15 analysis must not manufacture or overwrite an H1 retest event.
-        if (!ob.touched) {
-            if (changed) saveOrderBlockState(symbol)
-            return
-        }
-                val postTouch = closed.filter { it.epoch >= ob.touchedEpoch }
-        val recentAfterTouch = if (postTouch.size >= 6) postTouch.takeLast(32) else closed.takeLast(24)
-        if (recentAfterTouch.size < 5) {
-            if (changed) saveOrderBlockState(symbol)
-            return
-        }
+        if (!ob.touched || ob.touchedEpoch <= 0L) return
 
-        // Stage 4 & Stage 5: find the confirmed M15 pullback swing that has a subsequent
-        // M15 candle body close beyond it (CHoCH), or the latest un-broken pullback swing.
+        val recentAfterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(40)
+        if (recentAfterTouch.size < 4) return
+
         val (m15Highs, m15Lows) = confirmedSwings(recentAfterTouch)
         val candidateSwings = if (ob.direction == "RISE") m15Highs else m15Lows
 
@@ -2580,7 +2520,6 @@ indexStatusViews[symbol]?.apply {
             }
         }
 
-        // If no CHoCH close has occurred yet, display the latest M15 swing waiting to be broken
         val activeSwing = matchedSwing ?: candidateSwings.lastOrNull()
         if (activeSwing != null) {
             val swingEpoch = recentAfterTouch[activeSwing.first].epoch
@@ -2593,7 +2532,7 @@ indexStatusViews[symbol]?.apply {
 
         val swingPrice = ob.m15SwingPrice
         val chochCandle = matchedChoch
-            
+
         if (chochCandle != null && ob.chochEpoch == 0L) {
             ob.chochEpoch = chochCandle.epoch
             ob.chochPrice = swingPrice
@@ -2602,52 +2541,61 @@ indexStatusViews[symbol]?.apply {
             freshChochEpoch[symbol] = chochCandle.epoch
             freshChochPrice[symbol] = swingPrice
             changed = true
+        }
 
-            // Stage 6: origin candle of the impulse which produced the CHoCH.
-            val impulseStart = recentAfterTouch.indexOfLast { it.epoch == chochCandle.epoch }
+        if (ob.chochEpoch > 0L && (ob.fvgEpoch == 0L || ob.entryPrice <= 0.0)) {
+            val impulseStart = recentAfterTouch.indexOfLast { it.epoch == ob.chochEpoch }
             val originIndex = if (impulseStart > 0) {
                 (impulseStart - 1 downTo 0).firstOrNull { idx ->
                     val c = recentAfterTouch[idx]
-                    if (ob.direction == "RISE") c.close <= c.open else c.close >= c.open
+                    if (ob.direction == "RISE") c.close < c.open else c.close > c.open
                 } ?: -1
             } else -1
 
             if (originIndex >= 0) {
                 val origin = recentAfterTouch[originIndex]
-                ob.entryObLow = origin.low
-                ob.entryObHigh = origin.high
-                ob.entryObEpoch = origin.epoch
+                if (ob.entryObEpoch == 0L) {
+                    ob.entryObLow = origin.low
+                    ob.entryObHigh = origin.high
+                    ob.entryObEpoch = origin.epoch
+                    changed = true
+                }
 
-                // Stage 7: 3-candle FVG starting from the origin candle through the CHoCH impulse.
-                val endIdx = (impulseStart + 1).coerceAtMost(recentAfterTouch.lastIndex)
+                val endIdx = (impulseStart + 2).coerceAtMost(recentAfterTouch.lastIndex)
                 val impulse = recentAfterTouch.subList(originIndex, endIdx + 1)
                 var fvgPair: Pair<Double, Double>? = null
+                var fvgCandleEpoch = 0L
                 if (impulse.size >= 3) {
-                    for (w in impulse.windowed(3, 1, partialWindows = false)) {
-                        val first = w.first()
-                        val third = w.last()
-                        fvgPair = if (ob.direction == "RISE" && third.low > first.high)
+                    for (i in 0..impulse.size - 3) {
+                        val first = impulse[i]
+                        val third = impulse[i + 2]
+                        val candidate = if (ob.direction == "RISE" && third.low > first.high)
                             first.high to third.low
                         else if (ob.direction == "FALL" && third.high < first.low)
                             third.high to first.low
                         else null
-                        if (fvgPair != null) break
+                        if (candidate != null) {
+                            fvgPair = candidate
+                            fvgCandleEpoch = third.epoch
+                            break
+                        }
                     }
                 }
                 if (fvgPair != null) {
                     ob.fvgLow = fvgPair.first
                     ob.fvgHigh = fvgPair.second
-                    ob.fvgEpoch = chochCandle.epoch
+                    ob.fvgEpoch = fvgCandleEpoch
                     ob.entryPrice = if (ob.direction == "RISE") ob.entryObHigh else ob.entryObLow
-                    ob.entryEpoch = chochCandle.epoch
+                    ob.entryEpoch = fvgCandleEpoch
+                    changed = true
                 }
             }
         }
+
         if (changed) saveOrderBlockState(symbol)
         evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
         runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-        }
-        
+    }       
 
     private fun activateAccountMode(mode: String) {
         val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
