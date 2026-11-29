@@ -1,5 +1,3 @@
-Here is Part 1 of 4 (~400 lines, clean and verified, with the values[0..5] indices properly intact). Tap the copy icon on the grey bar once, paste it into MainActivity.kt, and say "next" for Part 2.
-kotlin
 package za.co.volatilitiesindicator.app
 
 import android.Manifest
