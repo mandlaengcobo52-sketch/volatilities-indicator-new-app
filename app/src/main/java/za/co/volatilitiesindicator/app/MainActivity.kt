@@ -987,6 +987,20 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         }
 
         marketFeedConnected = true
+             orderBlocks[symbol]?.let { ob ->
+         if (!ob.touched && !ob.invalidated && !ob.consumed && epoch > ob.identifiedEpoch) {
+             val zLow = listOf(ob.low, ob.h1FvgLow).filter { it > 0.0 }.minOrNull() ?: ob.low
+             val zHigh = listOf(ob.high, ob.h1FvgHigh).filter { it > 0.0 }.maxOrNull() ?: ob.high
+             if (quote in zLow..zHigh) {
+                 ob.touched = true
+                 ob.touchedEpoch = epoch
+                 ob.touchedCandleHigh = maxOf(ob.touchedCandleHigh, quote)
+                 ob.touchedCandleLow = if (ob.touchedCandleLow > 0.0) minOf(ob.touchedCandleLow, quote) else quote
+                 saveOrderBlockState(symbol)
+             }
+         }
+             }
+             
         if (accountConnected) evaluateOriginalEntries(symbol, quote)
         runOnUiThread {
             // This was missing: the TextView was only populated during render(),
@@ -2525,9 +2539,10 @@ indexStatusViews[symbol]?.apply {
         val zoneLow = listOf(ob.low, ob.h1FvgLow).filter { it > 0.0 }.minOrNull() ?: ob.low
         val zoneHigh = listOf(ob.high, ob.h1FvgHigh).filter { it > 0.0 }.maxOrNull() ?: ob.high
 
-        for (c in closed) {
-            if (c.epoch <= ob.identifiedEpoch) continue
-            if (!ob.touched && c.high >= zoneLow && c.low <= zoneHigh) {
+             for (c in candles.sortedBy { it.epoch }) {
+         if (c.epoch <= ob.identifiedEpoch) continue
+         if (!ob.touched && c.high >= zoneLow && c.low <= zoneHigh) {
+             
                 ob.touched = true
                 ob.touchedEpoch = c.epoch
                 ob.touchedCandleHigh = c.high
