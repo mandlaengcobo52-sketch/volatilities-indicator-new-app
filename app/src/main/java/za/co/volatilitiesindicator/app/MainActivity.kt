@@ -2499,6 +2499,21 @@ indexStatusViews[symbol]?.apply {
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
         val ob = orderBlocks[symbol] ?: return
         if (ob.consumed || ob.invalidated || candles.size < 7) return
+                val latestClose = candles.last().close
+        if (ob.touched && !ob.consumed) {
+            val targetReachedWithoutEntry = if (ob.direction == "RISE")
+                ob.swingHighPrice > 0.0 && latestClose > ob.swingHighPrice
+            else
+                ob.swingLowPrice > 0.0 && latestClose < ob.swingLowPrice
+            if (targetReachedWithoutEntry) {
+                ob.invalidated = true
+                obStatus[symbol] = "H1 TARGET REACHED WITHOUT M15 ENTRY · WAITING FOR NEW SETUP"
+                saveOrderBlockState(symbol)
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+        }
+        
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 6) return
         var changed = false
