@@ -4032,22 +4032,3 @@ private fun toast(message: String) {
 android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
 }
 }
-
-### Important Check on Part 1 (`submitPlatformAuth`)
-In Part 1, double-check the `submitPlatformAuth` block around lines 375–385 so the list indices (`values[0]` through `values[5]`) are present:
-```kotlin
-        if (isRegister) {
-            if (values.size != 6 || values.any { it.isBlank() }) { status.text = "Please complete every field."; return }
-            body.add("first_name", values[0]).add("surname", values[1]).add("email", values[2])
-                .add("phone", values[3]).add("password", values[4]).add("password_confirm", values[5])
-                .add("role", selectedRole)
-        } else {
-            if (values.size != 2 || values.any { it.isBlank() }) { status.text = "Enter your email and password."; return }
-            body.add("email", values[0]).add("password", values[1])
-        }
-If you run into any Gradle build errors or warnings after pasting all 7 parts together, share the exact compiler message and I will fix it right away.
-
-
-
-
-
