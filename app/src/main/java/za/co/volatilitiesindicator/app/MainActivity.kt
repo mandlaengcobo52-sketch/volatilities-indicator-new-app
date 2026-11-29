@@ -1680,7 +1680,13 @@ indexStatusViews[symbol]?.apply {
         val s1 = structure.isNotBlank()
         val s2 = ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low &&
             ob.h1FvgEpoch > 0L && ob.h1FvgHigh > ob.h1FvgLow
-        val s3 = s2 && ob?.touched == true
+                val lockedTouchEpoch = ob?.let { touchedOrderBlockEpochs["$symbol|${it.identifiedEpoch}"] } ?: 0L
+        if (ob != null && !ob.touched && lockedTouchEpoch > 0L) {
+            ob.touched = true
+            ob.touchedEpoch = lockedTouchEpoch
+        }
+        val s3 = s2 && (ob?.touched == true || lockedTouchEpoch > 0L)
+        
         val s4 = s3 && (ob?.m15SwingEpoch ?: 0L) > 0L
         val s5 = s4 && (ob?.chochEpoch ?: 0L) > 0L
         val s6 = s5 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
@@ -2271,6 +2277,8 @@ indexStatusViews[symbol]?.apply {
         }
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
     }
+        private val touchedOrderBlockEpochs = mutableMapOf<String, Long>()
+        
         private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         synchronized(orderBlocks) {
             val ob = orderBlocks[symbol] ?: return
@@ -2283,6 +2291,7 @@ indexStatusViews[symbol]?.apply {
                 ?: (System.currentTimeMillis() / 1000L)
 
             ob.touched = true
+            touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = touchEpoch
             ob.touchedEpoch = touchEpoch
             ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
             ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
