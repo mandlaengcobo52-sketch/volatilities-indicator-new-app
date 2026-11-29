@@ -2291,8 +2291,8 @@ indexStatusViews[symbol]?.apply {
         val lows = mutableListOf<Pair<Int, Double>>()
         if (candles.size < 5) return highs to lows
         for (i in 1 until candles.lastIndex) {
-            if (candles[i].high > candles[i - 1].high && candles[i].high > candles[i + 1].high) highs.add(i to candles[i].high)
-            if (candles[i].low < candles[i - 1].low && candles[i].low < candles[i + 1].low) lows.add(i to candles[i].low)
+            if (candles[i].high >= candles[i - 1].high && candles[i].high > candles[i + 1].high) highs.add(i to candles[i].high)
+            if (candles[i].low <= candles[i - 1].low && candles[i].low < candles[i + 1].low) lows.add(i to candles[i].low)
         }
         return highs to lows
     }
@@ -2389,42 +2389,65 @@ indexStatusViews[symbol]?.apply {
             .putLong("h1_structure_epoch_$symbol", maxOf(highConfirmEpoch, lowConfirmEpoch))
             .apply()
 
-        val last = closed.last()
-        val previous = closed.getOrNull(closed.lastIndex - 1) ?: return
-        val brokenLevel = if (h1Direction == "RISE") highs.last().second else lows.last().second
-        val brokeStructure = if (h1Direction == "RISE")
-            previous.close <= brokenLevel && last.close > brokenLevel
-        else previous.close >= brokenLevel && last.close < brokenLevel
-        if (!brokeStructure) return
-
-        // Repeated H1 refreshes must not overwrite a valid OB. A replacement is
-        // allowed only after a genuinely new, candle-close-confirmed structure break.
+        // Keep an existing usable H1 order block. Do not replace it on every
+        // refresh; a new block may be built only after the old one is consumed
+        // or invalidated.
         val existing = orderBlocks[symbol]
-        if (existing != null && last.epoch <= existing.identifiedEpoch) return
+        if (existing != null && !existing.invalidated && !existing.consumed) return
 
-        // The displacement must create a three-candle FVG. The opposing candle
-        // immediately preceding the displacement is the H1 order-block origin.
-        val fvg = if (closed.size >= 3) {
-            val a = closed[closed.lastIndex - 2]
-            val c = closed.last()
-            if (h1Direction == "RISE" && c.low > a.high) a.high to c.low
-            else if (h1Direction == "FALL" && c.high < a.low) c.high to a.low
-            else null
-        } else null
+        val brokenLevel = if (h1Direction == "RISE") highs.last().second else lows.last().second
+        var breakIndex = -1
+        val scanStart = (closed.size - 12).coerceAtLeast(2)
+        for (i in closed.lastIndex downTo scanStart) {
+            val previous = closed[i - 1]
+            val current = closed[i]
+            val broke = if (h1Direction == "RISE")
+                previous.close <= brokenLevel && current.close > brokenLevel
+            else previous.close >= brokenLevel && current.close < brokenLevel
+            if (broke) {
+                breakIndex = i
+                break
+            }
+        }
+        if (breakIndex < 2) return
+
+        val breakCandle = closed[breakIndex]
+        if (existing != null && breakCandle.epoch <= existing.identifiedEpoch) return
+
+        // Locate the opposing candle immediately before the confirmed break.
+        val originIndex = (breakIndex - 1 downTo 0).firstOrNull { i ->
+            val c = closed[i]
+            if (h1Direction == "RISE") c.close < c.open else c.close > c.open
+        } ?: return
+        val origin = closed[originIndex]
+
+        // Confirm a three-candle FVG within the displacement from the origin
+        // through the structure-break candle.
+        var fvg: Pair<Double, Double>? = null
+        val impulse = closed.subList(originIndex, breakIndex + 1)
+        if (impulse.size >= 3) {
+            for (w in impulse.windowed(3, 1, partialWindows = false)) {
+                val first = w.first()
+                val third = w.last()
+                fvg = if (h1Direction == "RISE" && third.low > first.high)
+                    first.high to third.low
+                else if (h1Direction == "FALL" && third.high < first.low)
+                    third.high to first.low
+                else null
+                if (fvg != null) break
+            }
+        }
         if (fvg == null) return
 
-        val origin = closed.dropLast(1).asReversed().firstOrNull {
-            if (h1Direction == "RISE") it.close < it.open else it.close > it.open
-        } ?: return
         val created = OrderBlockState(
             direction = h1Direction, low = origin.low, high = origin.high,
-            identifiedEpoch = last.epoch,
+            identifiedEpoch = breakCandle.epoch,
             originEpoch = origin.epoch,
             marketStructure = structureLabel,
             marketStructureEpoch = maxOf(highConfirmEpoch, lowConfirmEpoch),
             swingHighPrice = latestHigh.second, swingHighEpoch = closed[latestHigh.first].epoch,
             swingLowPrice = latestLow.second, swingLowEpoch = closed[latestLow.first].epoch,
-            h1FvgLow = fvg.first, h1FvgHigh = fvg.second, h1FvgEpoch = last.epoch
+            h1FvgLow = fvg.first, h1FvgHigh = fvg.second, h1FvgEpoch = breakCandle.epoch
         )
         orderBlocks[symbol] = created
         obStatus[symbol] = "H1 MARKET STRUCTURE + ORDER BLOCK + FVG CONFIRMED"
@@ -2440,10 +2463,13 @@ indexStatusViews[symbol]?.apply {
         if (closed.size < 6) return
         var changed = false
 
-        // Stage 3: price must first interact with the H1 order-block zone.
+        // Stage 3: price interacts with either the H1 Order Block OR the H1 FVG zone.
+        val zoneLow = listOf(ob.low, ob.h1FvgLow).filter { it > 0.0 }.minOrNull() ?: ob.low
+        val zoneHigh = listOf(ob.high, ob.h1FvgHigh).filter { it > 0.0 }.maxOrNull() ?: ob.high
+
         for (c in closed) {
             if (c.epoch <= ob.identifiedEpoch) continue
-            if (!ob.touched && c.high >= ob.low && c.low <= ob.high) {
+            if (!ob.touched && c.high >= zoneLow && c.low <= zoneHigh) {
                 ob.touched = true
                 ob.touchedEpoch = c.epoch
                 ob.touchedCandleHigh = c.high
@@ -2494,20 +2520,22 @@ indexStatusViews[symbol]?.apply {
 
             // Stage 6: origin candle of the impulse which produced the CHoCH.
             val impulseStart = afterTouch.indexOfLast { it.epoch == chochCandle.epoch }
-            val origin = if (impulseStart > 0) {
-                afterTouch.subList(0, impulseStart).asReversed().firstOrNull {
-                    if (ob.direction == "RISE") it.close < it.open else it.close > it.open
-                }
-            } else null
-            if (origin != null) {
+            val originIndex = if (impulseStart > 0) {
+                (impulseStart - 1 downTo 0).firstOrNull { idx ->
+                    val c = afterTouch[idx]
+                    if (ob.direction == "RISE") c.close < c.open else c.close > c.open
+                } ?: -1
+            } else -1
+
+            if (originIndex >= 0) {
+                val origin = afterTouch[originIndex]
                 ob.entryObLow = origin.low
                 ob.entryObHigh = origin.high
                 ob.entryObEpoch = origin.epoch
 
-                // Stage 7: an FVG must be present in the CHoCH impulse after
-                // the entry OB origin. Bullish: later low > earlier high.
-                val originIndex = afterTouch.indexOfFirst { it.epoch == origin.epoch }
-                val impulse = afterTouch.drop(originIndex + 1).filter { it.epoch <= chochCandle.epoch }
+                // Stage 7: 3-candle FVG starting from the origin candle through the CHoCH impulse.
+                val endIdx = (impulseStart + 1).coerceAtMost(afterTouch.lastIndex)
+                val impulse = afterTouch.subList(originIndex, endIdx + 1)
                 var fvgPair: Pair<Double, Double>? = null
                 if (impulse.size >= 3) {
                     for (w in impulse.windowed(3, 1, partialWindows = false)) {
