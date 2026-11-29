@@ -2377,6 +2377,7 @@ indexStatusViews[symbol]?.apply {
                     active.touchedCandleHigh = touchCandle.high
                     active.touchedCandleLow = touchCandle.low
                     saveOrderBlockState(symbol)
+                    m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     runOnUiThread {
                         updateRecoveryStatusView(symbol)
                         updateMasterDecisionViews(symbol)
