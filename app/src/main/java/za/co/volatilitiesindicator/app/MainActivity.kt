@@ -136,7 +136,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
 
     private fun saveOrderBlockState(symbol: String) {
         val ob = orderBlocks[symbol]
-        val e = tradePrefs.edit()
+        val e = obPrefs.edit()
         if (ob == null) e.remove("ob_state_$symbol") else {
             val json = JSONObject()
                 .put("direction", ob.direction).put("low", ob.low).put("high", ob.high)
@@ -355,6 +355,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val tradePrefs get() = getSharedPreferences(
         "vi_trade_engine_${executionMode.lowercase(Locale.US)}", MODE_PRIVATE
     )
+    private val obPrefs by lazy { getSharedPreferences("vi_persistent_order_blocks", MODE_PRIVATE) }
+    
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -1678,9 +1680,7 @@ indexStatusViews[symbol]?.apply {
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
         val s1 = structure.isNotBlank()
-        val s2 = ob != null && !ob.invalidated && ob.low.isFinite() && ob.high.isFinite() &&
-            ob.high > ob.low && ob.h1FvgEpoch > 0L && ob.h1FvgLow.isFinite() &&
-            ob.h1FvgHigh.isFinite() && ob.h1FvgHigh > ob.h1FvgLow
+        val s2 = ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
         val s3 = ob?.touched == true
         val s4 = (ob?.m15SwingEpoch ?: 0L) > 0L
         val s5 = (ob?.chochEpoch ?: 0L) > 0L
@@ -2525,24 +2525,10 @@ indexStatusViews[symbol]?.apply {
         runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
     }
 
-    private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
+        private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
         val ob = orderBlocks[symbol] ?: return
-        if (ob.consumed || ob.invalidated || candles.size < 7 ||
-            ob.h1FvgEpoch <= 0L || ob.h1FvgHigh <= ob.h1FvgLow) return
-                val latestClose = candles.last().close
-        if (ob.touched && !ob.consumed) {
-            val targetReachedWithoutEntry = if (ob.direction == "RISE")
-                ob.swingHighPrice > 0.0 && latestClose > ob.swingHighPrice
-            else
-                ob.swingLowPrice > 0.0 && latestClose < ob.swingLowPrice
-            if (targetReachedWithoutEntry) {
-                ob.invalidated = true
-                obStatus[symbol] = "H1 TARGET REACHED WITHOUT M15 ENTRY · WAITING FOR NEW SETUP"
-                saveOrderBlockState(symbol)
-                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-                return
-            }
-        }
+        if (ob.consumed || ob.invalidated || candles.size < 7) return
+            
         
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 6) return
