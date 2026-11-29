@@ -991,7 +991,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             if (epoch > 0L) latestTickEpochs[symbol] = epoch
             latestPrices[symbol] = quote
         }
-        checkIntraHourOrderBlockTouch
+                checkIntraHourOrderBlockTouch(symbol, quote, epoch)
+                
         marketFeedConnected = true
         if (accountConnected) evaluateOriginalEntries(symbol, quote)
         runOnUiThread {
