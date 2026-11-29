@@ -2417,20 +2417,30 @@ indexStatusViews[symbol]?.apply {
         if (existing != null && !existing.invalidated && !existing.consumed && existing.touched) return
         
 
-        val brokenLevel = if (h1Direction == "RISE") highs.last().second else lows.last().second
-        var breakIndex = -1
-        val scanStart = (closed.size - 12).coerceAtLeast(2)
-        for (i in closed.lastIndex downTo scanStart) {
-            val previous = closed[i - 1]
-            val current = closed[i]
-            val broke = if (h1Direction == "RISE")
-                previous.close <= brokenLevel && current.close > brokenLevel
-            else previous.close >= brokenLevel && current.close < brokenLevel
-            if (broke) {
-                breakIndex = i
-                break
-            }
+                // Check break of the latest swing OR the prior swing that established the current HH/LL
+        val candidateLevels = if (h1Direction == "RISE") {
+            listOf(highs.last().second, highs[highs.lastIndex - 1].second).distinct()
+        } else {
+            listOf(lows.last().second, lows[lows.lastIndex - 1].second).distinct()
         }
+        val scanStart = (closed.size - 36).coerceAtLeast(2)
+        var breakIndex = -1
+        for (level in candidateLevels) {
+            for (idx in closed.lastIndex downTo scanStart) {
+                val prev = closed[idx - 1]
+                val curr = closed[idx]
+                val broke = if (h1Direction == "RISE")
+                    prev.close <= level && curr.close > level
+                else
+                    prev.close >= level && curr.close < level
+                if (broke) {
+                    breakIndex = idx
+                    break
+                }
+            }
+            if (breakIndex >= 2) break
+        }
+        
         if (breakIndex < 2) return
 
         val breakCandle = closed[breakIndex]
