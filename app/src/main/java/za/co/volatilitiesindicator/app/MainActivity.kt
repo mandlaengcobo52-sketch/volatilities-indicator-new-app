@@ -987,20 +987,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         }
 
         marketFeedConnected = true
-             orderBlocks[symbol]?.let { ob ->
-         if (!ob.touched && !ob.invalidated && !ob.consumed && epoch > ob.identifiedEpoch) {
-             val zLow = listOf(ob.low, ob.h1FvgLow).filter { it > 0.0 }.minOrNull() ?: ob.low
-             val zHigh = listOf(ob.high, ob.h1FvgHigh).filter { it > 0.0 }.maxOrNull() ?: ob.high
-             if (quote in zLow..zHigh) {
-                 ob.touched = true
-                 ob.touchedEpoch = epoch
-                 ob.touchedCandleHigh = maxOf(ob.touchedCandleHigh, quote)
-                 ob.touchedCandleLow = if (ob.touchedCandleLow > 0.0) minOf(ob.touchedCandleLow, quote) else quote
-                 saveOrderBlockState(symbol)
-             }
-         }
-             }
-             
         if (accountConnected) evaluateOriginalEntries(symbol, quote)
         runOnUiThread {
             // This was missing: the TextView was only populated during render(),
@@ -1594,13 +1580,19 @@ indexStatusViews[symbol]?.apply {
             return if (structure.isNullOrBlank()) "WAITING FOR H1 MARKET STRUCTURE"
             else "H1 $structure CONFIRMED · WAITING FOR H1 ORDER BLOCK + FVG"
         }
-        return when {
-            ob.consumed -> "ENTRY EXECUTED · WAITING FOR A FRESH H1 SETUP"
-            ob.entryPrice > 0.0 -> "ALL 8 STAGES CONFIRMED · WAITING FOR PRICE ${formatPrice(symbol, ob.entryPrice)}"
-            ob.chochEpoch > 0L -> "M15 CHOCH CONFIRMED · BUILDING ENTRY ORDER BLOCK / FVG"
-            ob.touched -> "H1 ORDER BLOCK TOUCHED · WAITING FOR M15 STRUCTURE"
-            else -> "H1 ${ob.marketStructure} · WAITING FOR ORDER BLOCK TOUCH"
-        }
+        if (ob.consumed) return "ENTRY EXECUTED · WAITING FOR A FRESH H1 SETUP"
+        if (ob.h1FvgEpoch <= 0L || ob.h1FvgHigh <= ob.h1FvgLow)
+            return "H1 ORDER BLOCK CONFIRMED · WAITING FOR H1 FVG CONFIRMATION"
+        if (!ob.touched) return "H1 ORDER BLOCK + FVG CONFIRMED · WAITING FOR H1 RETEST"
+        if (ob.m15SwingEpoch <= 0L) return "H1 ORDER BLOCK TOUCHED · WAITING FOR M15 STRUCTURAL SWING"
+        if (ob.chochEpoch <= 0L) return "M15 STRUCTURAL SWING CONFIRMED · WAITING FOR M15 CHoCH"
+        if (ob.entryObEpoch <= 0L || ob.entryObHigh <= ob.entryObLow)
+            return "M15 CHoCH CONFIRMED · WAITING FOR M15 ENTRY ORDER BLOCK"
+        if (ob.fvgEpoch <= 0L || ob.fvgHigh <= ob.fvgLow)
+            return "M15 ENTRY ORDER BLOCK CONFIRMED · WAITING FOR FVG CONFIRMATION"
+        if (ob.entryPrice <= 0.0)
+            return "FVG CONFIRMED · WAITING FOR LIMIT ENTRY LEVEL"
+        return "ALL 8 STAGES CONFIRMED · WAITING FOR PRICE ${formatPrice(symbol, ob.entryPrice)}"
     }
 
     private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
@@ -1686,7 +1678,9 @@ indexStatusViews[symbol]?.apply {
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
         val s1 = structure.isNotBlank()
-        val s2 = ob != null && !ob.invalidated && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
+        val s2 = ob != null && !ob.invalidated && ob.low.isFinite() && ob.high.isFinite() &&
+            ob.high > ob.low && ob.h1FvgEpoch > 0L && ob.h1FvgLow.isFinite() &&
+            ob.h1FvgHigh.isFinite() && ob.h1FvgHigh > ob.h1FvgLow
         val s3 = ob?.touched == true
         val s4 = (ob?.m15SwingEpoch ?: 0L) > 0L
         val s5 = (ob?.chochEpoch ?: 0L) > 0L
@@ -2375,6 +2369,24 @@ indexStatusViews[symbol]?.apply {
                 active.invalidated = true
                 obStatus[symbol] = "H1 ORDER BLOCK INVALIDATED · WAITING FOR NEW STRUCTURE"
                 saveOrderBlockState(symbol)
+            } else if (!active.touched) {
+                // Stage 3 must be confirmed from a completed H1 candle's OHLC,
+                // never from a single live tick or an M15 candle.
+                val touchCandle = closed.firstOrNull { candle ->
+                    candle.epoch > active.identifiedEpoch &&
+                        candle.high >= active.low && candle.low <= active.high
+                }
+                if (touchCandle != null) {
+                    active.touched = true
+                    active.touchedEpoch = touchCandle.epoch
+                    active.touchedCandleHigh = touchCandle.high
+                    active.touchedCandleLow = touchCandle.low
+                    saveOrderBlockState(symbol)
+                    runOnUiThread {
+                        updateRecoveryStatusView(symbol)
+                        updateMasterDecisionViews(symbol)
+                    }
+                }
             }
         }
         if (highs.size < 2 || lows.size < 2) return
@@ -2515,7 +2527,8 @@ indexStatusViews[symbol]?.apply {
 
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
         val ob = orderBlocks[symbol] ?: return
-        if (ob.consumed || ob.invalidated || candles.size < 7) return
+        if (ob.consumed || ob.invalidated || candles.size < 7 ||
+            ob.h1FvgEpoch <= 0L || ob.h1FvgHigh <= ob.h1FvgLow) return
                 val latestClose = candles.last().close
         if (ob.touched && !ob.consumed) {
             val targetReachedWithoutEntry = if (ob.direction == "RISE")
@@ -2535,21 +2548,8 @@ indexStatusViews[symbol]?.apply {
         if (closed.size < 6) return
         var changed = false
 
-        // Stage 3: price interacts with either the H1 Order Block OR the H1 FVG zone.
-        val zoneLow = listOf(ob.low, ob.h1FvgLow).filter { it > 0.0 }.minOrNull() ?: ob.low
-        val zoneHigh = listOf(ob.high, ob.h1FvgHigh).filter { it > 0.0 }.maxOrNull() ?: ob.high
-
-             for (c in candles.sortedBy { it.epoch }) {
-         if (c.epoch <= ob.identifiedEpoch) continue
-         if (!ob.touched && c.high >= zoneLow && c.low <= zoneHigh) {
-             
-                ob.touched = true
-                ob.touchedEpoch = c.epoch
-                ob.touchedCandleHigh = c.high
-                ob.touchedCandleLow = c.low
-                changed = true
-            }
-        }
+        // Stage 3 is confirmed only by completed H1 OHLC in evaluateH1OrderBlock.
+        // M15 analysis must not manufacture or overwrite an H1 retest event.
         if (!ob.touched) {
             if (changed) saveOrderBlockState(symbol)
             return
