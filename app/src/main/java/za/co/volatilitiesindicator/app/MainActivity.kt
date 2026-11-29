@@ -1690,7 +1690,7 @@ private fun isActiveTradePosition(position: Position): Boolean {
 return position.status !in setOf("CLOSED", "ERROR", "BUY FAILED", "PROPOSAL FAILED") &&
 !position.status.startsWith("ERROR")
 }
-private fun activeTradeGroupIds(): Set {
+private fun activeTradeGroupIds(): Set<String> {
 return positions.values
 .filter { isActiveTradePosition(it) }
 .map { tradeGroupId(it) }
@@ -2319,7 +2319,7 @@ recoveryMssEpoch.clear()
 recoveryChochEpoch.clear()
 originalTriggered.clear()
 consumedEngineSignals.clear()
-consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
+consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet<String>()) ?: emptySet())
 tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
 dailyCapital = tradePrefs.getFloat("daily_capital", 0f).toDouble()
 indexes.forEach { symbol ->
@@ -2333,7 +2333,7 @@ if (chochEpoch > 0L) recoveryChochEpoch[symbol] = chochEpoch
 loadPositions()
 if (tradingDayKey.isNotBlank()) {
 originalTriggered.addAll(
-tradePrefs.getStringSet("triggered_$tradingDayKey", emptySet()) ?: emptySet()
+tradePrefs.getStringSet("triggered_$tradingDayKey", emptySet<String>()) ?: emptySet()
 )
 }
 loadOrderBlockStates()
@@ -2370,7 +2370,7 @@ tradePrefs.edit().putString("positions", array.toString())
 }
 private fun loadPositions() {
 consumedEngineSignals.clear()
-consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
+consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet<String>()) ?: emptySet())
 val raw = tradePrefs.getString("positions", "") ?: return
 try {
 val array = JSONArray(raw)
@@ -2409,7 +2409,7 @@ savePositions()
 }
 private fun showAccountModeDialog() {
 val modes = arrayOf("DEMO ACCOUNT", "REAL ACCOUNT")
-val modeAdapter = object : android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1, modes) {
+val modeAdapter = object : android.widget.ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_list_item_1, modes) {
 override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
 val item = super.getView(position, convertView, parent) as TextView
 item.setTextColor(if (position == 0) gold else blue)
