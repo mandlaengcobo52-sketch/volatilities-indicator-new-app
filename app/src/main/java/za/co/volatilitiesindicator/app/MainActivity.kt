@@ -167,7 +167,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             .commit()
     }
 
-    private fun loadOrderBlockStates() {
+        private fun loadOrderBlockStates() {
         orderBlocks.clear(); h1MarketStructure.clear(); obStatus.clear()
         h1SwingHighPrice.clear(); h1SwingHighEpoch.clear()
         h1SwingLowPrice.clear(); h1SwingLowEpoch.clear(); h1StructureEpoch.clear()
@@ -183,12 +183,12 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             tradePrefs.getLong("h1_swing_low_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1SwingLowEpoch[symbol] = it }
             tradePrefs.getLong("h1_structure_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1StructureEpoch[symbol] = it }
             tradePrefs.getLong("h1_structure_invalidated_after_$symbol", 0L).takeIf { it > 0L }?.let { h1StructureInvalidatedAfterEpoch[symbol] = it }
-            val raw = tradePrefs.getString("ob_state_$symbol", null)
+            val raw = obPrefs.getString("ob_state_$symbol", null)
             if (!raw.isNullOrBlank()) try {
                 val j = JSONObject(raw)
                 val savedStructure = j.optString("marketStructure")
                 if (savedStructure.isBlank()) {
-                    tradePrefs.edit().remove("ob_state_$symbol").apply()
+                    obPrefs.edit().remove("ob_state_$symbol").apply()
                     return@forEach
                 }
                 orderBlocks[symbol] = OrderBlockState(
@@ -217,13 +217,14 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                     entryEpoch = j.optLong("entryEpoch"),
                     consumed = j.optBoolean("consumed"), invalidated = j.optBoolean("invalidated")
                 )
-            } catch (_: Exception) { tradePrefs.edit().remove("ob_state_$symbol").apply() }
-            tradePrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
-            tradePrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
-            tradePrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
-            tradePrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
+            } catch (_: Exception) { obPrefs.edit().remove("ob_state_$symbol").apply() }
+            obPrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
+            obPrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
+            obPrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
+            obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
         }
-    }
+        }
+        
 
     private data class AppNotification(
         val id: Long,
@@ -2385,6 +2386,15 @@ indexStatusViews[symbol]?.apply {
                 }
             }
         }
+                if (orderBlocks[symbol]?.touched == true) {
+            val cachedM15 = m15CandlesByIndex[symbol]
+            if (!cachedM15.isNullOrEmpty()) {
+                evaluateFreshM15Choch(symbol, cachedM15)
+            } else {
+                derivService?.client?.requestHistoricalCandles()
+            }
+                }
+                
         if (highs.size < 2 || lows.size < 2) return
 
         val invalidatedAfter = h1StructureInvalidatedAfterEpoch[symbol] ?: 0L
