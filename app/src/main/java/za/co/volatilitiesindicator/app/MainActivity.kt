@@ -2548,20 +2548,27 @@ indexStatusViews[symbol]?.apply {
             return
         }
 
-        // Stage 4: relevant M15 structural swing after the H1 zone interaction.
-        val (m15Highs, m15Lows) = confirmedSwings(afterTouch)
+                // Stage 4: find the latest confirmed M15 pullback swing high (for RISE) or swing low (for FALL)
+        // Use the most recent 24 M15 candles after touch so old history doesn't mask the current move
+        val recentAfterTouch = afterTouch.takeLast(32)
+        val (m15Highs, m15Lows) = confirmedSwings(recentAfterTouch)
         val structuralSwing = if (ob.direction == "RISE") {
-            // Bullish setup: the latest confirmed lower high (LH).
             m15Highs.zipWithNext().lastOrNull { (a, b) -> b.second < a.second }?.second
+                ?: m15Highs.lastOrNull()
         } else {
-            // Bearish setup: the latest confirmed higher low (HL).
             m15Lows.zipWithNext().lastOrNull { (a, b) -> b.second > a.second }?.second
+                ?: m15Lows.lastOrNull()
         }
-        if (structuralSwing != null && ob.m15SwingEpoch == 0L) {
-            ob.m15SwingPrice = structuralSwing.second
-            ob.m15SwingEpoch = afterTouch[structuralSwing.first].epoch
-            changed = true
+        if (structuralSwing != null) {
+            val swingEpoch = recentAfterTouch[structuralSwing.first].epoch
+            // Update Stage 4 if not yet recorded, OR if no CHoCH has occurred yet and a fresher swing formed
+            if (ob.m15SwingEpoch == 0L || (ob.chochEpoch == 0L && swingEpoch > ob.m15SwingEpoch)) {
+                ob.m15SwingPrice = structuralSwing.second
+                ob.m15SwingEpoch = swingEpoch
+                changed = true
+            }
         }
+        
 
         // Stage 5: CHoCH requires a candle BODY close beyond the relevant swing.
         val swingPrice = ob.m15SwingPrice
