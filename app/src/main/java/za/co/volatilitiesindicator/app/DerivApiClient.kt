@@ -251,6 +251,9 @@ private val candleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, S
 private val m15CandleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
 private val candleSubscriptionSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
 private val m15CandleSubscriptionSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
+private val cachedH1Candles = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Long, Candle>>()
+private val cachedM15Candles = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Long, Candle>>()
+
 
 private val candleIndexes = listOf(
     "R_10",
@@ -1239,7 +1242,7 @@ private fun connectMarketDataEndpoint() {
                 val candles = mutableListOf<Candle>()
                 for (i in 0 until candlesJson.length()) {
                     val item = candlesJson.optJSONObject(i) ?: continue
-                    val epoch = item.optLong("epoch", 0L)
+                    val epoch = item.optLong("open_time", 0L).takeIf { it > 0L } ?: item.optLong("epoch", 0L)
                     val open = item.optDouble("open", Double.NaN)
                     val high = item.optDouble("high", Double.NaN)
                     val low = item.optDouble("low", Double.NaN)
@@ -1248,22 +1251,29 @@ private fun connectMarketDataEndpoint() {
                         candles.add(Candle(epoch = epoch, open = open, high = high, low = low, close = close))
                     }
                 }
-                if (candles.isNotEmpty()) {
+                                if (candles.isNotEmpty()) {
                     val hasOngoingSubscription = json.has("subscription") || ohlcUpdate != null
                     if (isM15Request) {
                         m15CandleRequestSymbols.remove(requestId)
                         if (hasOngoingSubscription) m15CandleSubscriptionSymbols[requestId] = symbol
-                        callback.onM15Candles(symbol, candles.sortedBy { it.epoch })
+                        val cache = cachedM15Candles.getOrPut(symbol) { java.util.concurrent.ConcurrentHashMap() }
+                        if (candles.size > 1) cache.clear()
+                        candles.forEach { cache[it.epoch] = it }
+                        callback.onM15Candles(symbol, cache.values.sortedBy { it.epoch })
                     } else {
                         candleRequestSymbols.remove(requestId)
                         if (hasOngoingSubscription) candleSubscriptionSymbols[requestId] = symbol
-                        callback.onCandles(symbol, candles.sortedBy { it.epoch })
+                        val cache = cachedH1Candles.getOrPut(symbol) { java.util.concurrent.ConcurrentHashMap() }
+                        if (candles.size > 1) cache.clear()
+                        candles.forEach { cache[it.epoch] = it }
+                        callback.onCandles(symbol, cache.values.sortedBy { it.epoch })
                     }
-                    // Keep the timeout active until both H1 and M15 histories reply.
                     if (candleRequestSymbols.isEmpty() && m15CandleRequestSymbols.isEmpty()) {
                         marketDataTimeout?.cancel(false)
                         marketDataTimeout = null
                     }
+                                }
+                                
                 } else {
                     if (isM15Request) m15CandleRequestSymbols.remove(requestId)
                     else candleRequestSymbols.remove(requestId)
