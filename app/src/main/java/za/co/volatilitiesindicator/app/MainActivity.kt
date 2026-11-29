@@ -2413,8 +2413,9 @@ indexStatusViews[symbol]?.apply {
         // Keep an existing usable H1 order block. Do not replace it on every
         // refresh; a new block may be built only after the old one is consumed
         // or invalidated.
-        val existing = orderBlocks[symbol]
-        if (existing != null && !existing.invalidated && !existing.consumed) return
+                val existing = orderBlocks[symbol]
+        if (existing != null && !existing.invalidated && !existing.consumed && existing.touched) return
+        
 
         val brokenLevel = if (h1Direction == "RISE") highs.last().second else lows.last().second
         var breakIndex = -1
@@ -2436,11 +2437,19 @@ indexStatusViews[symbol]?.apply {
         if (existing != null && breakCandle.epoch <= existing.identifiedEpoch) return
 
         // Locate the opposing candle immediately before the confirmed break.
-        val originIndex = (breakIndex - 1 downTo 0).firstOrNull { i ->
+                val originIndex = (breakIndex - 1 downTo (breakIndex - 6).coerceAtLeast(0)).firstOrNull { i ->
             val c = closed[i]
-            if (h1Direction == "RISE") c.close < c.open else c.close > c.open
+            if (h1Direction == "RISE") c.close <= c.open else c.close >= c.open
         } ?: return
         val origin = closed[originIndex]
+        val prevOrigin = closed.getOrNull(originIndex - 1)
+        val mergeOb = prevOrigin != null && (
+            (h1Direction == "RISE" && prevOrigin.close < prevOrigin.open) ||
+            (h1Direction == "FALL" && prevOrigin.close > prevOrigin.open)
+        )
+        val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
+        val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
+        
 
         // Confirm a three-candle FVG within the displacement from the origin
         // through the structure-break candle.
@@ -2544,7 +2553,7 @@ indexStatusViews[symbol]?.apply {
             val originIndex = if (impulseStart > 0) {
                 (impulseStart - 1 downTo 0).firstOrNull { idx ->
                     val c = afterTouch[idx]
-                    if (ob.direction == "RISE") c.close < c.open else c.close > c.open
+                    if (ob.direction == "RISE") c.close <= c.open else c.close >=no c.open
                 } ?: -1
             } else -1
 
