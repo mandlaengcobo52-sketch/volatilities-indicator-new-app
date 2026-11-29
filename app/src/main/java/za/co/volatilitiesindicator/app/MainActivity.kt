@@ -3961,15 +3961,16 @@ String.format(Locale.US, "%,.${priceDecimals(symbol)}f", value)
 private fun formatPrice(value: Double): String =
 String.format(Locale.US, "%,.2f", value)
 private fun h1ChartAuditText(symbol: String): String {
-val candle = candlesByIndex[symbol]?.lastOrNull()
-?: return "H1 CHART DATA: WAITING FOR DERIV CANDLES"
-val live = latestPrices[symbol]
-val delta = live?.minus(candle.close)
-return "H1 CANDLE · OPENED ${formatAuditDateTime(candle.epoch)}\n" +
-"O ${formatPrice(symbol, candle.open)}  H ${formatPrice(symbol, candle.high)}  " +
-"L ${formatPrice(symbol, candle.low)}  C ${formatPrice(symbol, candle.close)}\n" +
-"LIVE vs H1 CLOSE: ${live?.let { formatPrice(symbol, it) } ?: "--"} vs ${formatPrice(symbol, candle.close)}" +
-(delta?.let { " · Δ ${formatPrice(symbol, it)}" } ?: "")
+    val candle: DerivApiClient.Candle = candlesByIndex[symbol]?.lastOrNull()
+        ?: return "H1 CHART DATA: WAITING FOR DERIV CANDLES"
+    val livePrice: Double? = latestPrices[symbol]
+    val delta: Double? = livePrice?.let { price: Double -> price - candle.close }
+    val liveText: String = livePrice?.let { price: Double -> formatPrice(symbol, price) } ?: "--"
+    val deltaText: String = delta?.let { change: Double -> " · Δ ${formatPrice(symbol, change)}" } ?: ""
+    return "H1 CANDLE · OPENED ${formatAuditDateTime(candle.epoch)}\n" +
+        "O ${formatPrice(symbol, candle.open)}  H ${formatPrice(symbol, candle.high)}  " +
+        "L ${formatPrice(symbol, candle.low)}  C ${formatPrice(symbol, candle.close)}\n" +
+        "LIVE vs H1 CLOSE: $liveText vs ${formatPrice(symbol, candle.close)}$deltaText"
 }
 private fun dp(value: Int): Int =
 (value * resources.displayMetrics.density).toInt()
