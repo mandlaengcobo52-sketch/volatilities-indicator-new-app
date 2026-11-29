@@ -1041,7 +1041,6 @@ indexStatusViews[symbol]?.apply {
                 h1ChartAuditViews[symbol]?.text = h1ChartAuditText(symbol)
                 updateRecoveryStatusView(symbol)
             }
-            if (selectedTab == "Home") runOnUiThread { updateMasterDecisionViews(symbol); updateRecoveryStatusView(symbol) }
         }
     }
 
