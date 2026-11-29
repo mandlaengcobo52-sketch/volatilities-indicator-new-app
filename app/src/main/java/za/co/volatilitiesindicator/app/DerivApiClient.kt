@@ -249,6 +249,8 @@ class DerivApiClient(
 private var marketDataRequestId = 1000
 private val candleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
 private val m15CandleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
+private val candleSubscriptionSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
+private val m15CandleSubscriptionSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
 private val candleIndexes = listOf(
     "R_10",
@@ -280,6 +282,9 @@ private val candleIndexes = listOf(
      */
     private var manuallyDisconnected =
         false
+
+    // Stops authenticated-account reconnects without stopping public index data.
+    private var accountManuallyDisconnected = false
 
     private var reconnectScheduled =
         false
@@ -327,6 +332,7 @@ private val candleIndexes = listOf(
 
         manuallyDisconnected =
             false
+        accountManuallyDisconnected = false
 
         // Cancel only authenticated-account reconnect work.
         // The public market-data socket must remain alive while accounts switch.
@@ -387,7 +393,7 @@ private val candleIndexes = listOf(
         }
 
         if (
-            manuallyDisconnected
+            manuallyDisconnected || accountManuallyDisconnected
         ) {
 
             return
@@ -422,7 +428,7 @@ private val candleIndexes = listOf(
                         e: java.io.IOException
                     ) {
                                                 if (
-                            manuallyDisconnected
+                            manuallyDisconnected || accountManuallyDisconnected
                         ) {
 
                             return
@@ -442,65 +448,27 @@ private val candleIndexes = listOf(
                         call: okhttp3.Call,
                         response: Response
                     ) {
+                        response.use { res ->
+                            if (manuallyDisconnected || accountManuallyDisconnected) return
 
-                        val body =
-                            response.body
-                                ?.string()
-                                .orEmpty()
-
-                        if (
-                            !response.isSuccessful
-                        ) {
-
-                            val message =
-                                formatApiError(
-                                    response.code,
-                                    body
-                                )
-
-                            callback.onError(
-                                "Deriv account request failed: $message"
-                            )
-
-                            /*
-                             * Do not continuously retry invalid/expired
-                             * credentials.
-                             */
-                            if (
-                                response.code != 400 &&
-                                response.code != 401 &&
-                                response.code != 403
-                            ) {
-
-                                scheduleReconnect()
+                            val body = res.body?.string().orEmpty()
+                            if (!res.isSuccessful) {
+                                val message = formatApiError(res.code, body)
+                                callback.onError("Deriv account request failed: $message")
+                                if (res.code != 400 && res.code != 401 && res.code != 403) {
+                                    scheduleReconnect()
+                                }
+                                return
                             }
 
-                            return
-                        }
-
-                        try {
-
-                            val json =
-                                JSONObject(
-                                    body
+                            try {
+                                handleAccountsResponse(JSONObject(body))
+                            } catch (e: Exception) {
+                                callback.onError(
+                                    "Invalid Deriv accounts response: ${e.message ?: "invalid response"}"
                                 )
-
-                            handleAccountsResponse(
-                                json
-                            )
-
-                        } catch (
-                            e: Exception
-                        ) {
-
-                            callback.onError(
-                                "Invalid Deriv accounts response: ${
-                                    e.message
-                                        ?: "invalid response"
-                                }"
-                            )
-
-                            scheduleReconnect()
+                                scheduleReconnect()
+                            }
                         }
                     }
                 }
@@ -673,7 +641,7 @@ private val candleIndexes = listOf(
                     ) {
 
                         if (
-                            manuallyDisconnected
+                            manuallyDisconnected || accountManuallyDisconnected
                         ) {
 
                             return
@@ -693,6 +661,10 @@ private val candleIndexes = listOf(
                         call: okhttp3.Call,
                         response: Response
                     ) {
+                        if (manuallyDisconnected || accountManuallyDisconnected) {
+                            response.close()
+                            return
+                        }
 
                         val body =
                             response.body
@@ -875,7 +847,7 @@ private val candleIndexes = listOf(
     ) {
 
         if (
-            manuallyDisconnected
+            manuallyDisconnected || accountManuallyDisconnected
         ) {
 
             return
@@ -911,7 +883,7 @@ private val candleIndexes = listOf(
                         ) {
 
                             if (
-                                manuallyDisconnected
+                                manuallyDisconnected || accountManuallyDisconnected
                             ) {
 
                                 socket.close(
@@ -1036,7 +1008,7 @@ private val candleIndexes = listOf(
                             callback.onDisconnected()
 
                             if (
-                                !manuallyDisconnected
+                                !manuallyDisconnected && !accountManuallyDisconnected
                             ) {
 
                                 scheduleReconnect()
@@ -1084,7 +1056,7 @@ private val candleIndexes = listOf(
                             callback.onDisconnected()
 
                             if (
-                                !manuallyDisconnected
+                                !manuallyDisconnected && !accountManuallyDisconnected
                             ) {
 
                                 scheduleReconnect()
@@ -1165,30 +1137,35 @@ private fun connectMarketDataEndpoint() {
                 }
             }, 40, java.util.concurrent.TimeUnit.SECONDS)
 
+            val forgetAll = JSONObject().apply {
+                put("forget_all", JSONArray(listOf("candles", "ticks")))
+            }
+            webSocket.send(forgetAll.toString())
+
             for (symbol in candleIndexes) {
                 val requestId = marketDataRequestId++
                 candleRequestSymbols[requestId] = symbol
                 val message = JSONObject().apply {
                     put("ticks_history", symbol)
-                    put("count", 1000)
+                    put("count", 500)
                     put("end", "latest")
                     put("style", "candles")
                     put("granularity", 3600)
+                    put("subscribe", 1)
                     put("req_id", requestId)
                 }
                 webSocket.send(message.toString())
             }
-            // M15 is a separate history request; the existing H1 stream remains
-            // untouched for previous-day HIGH/LOW and historical restoration.
             for (symbol in candleIndexes) {
                 val requestId = marketDataRequestId++
                 m15CandleRequestSymbols[requestId] = symbol
                 val message = JSONObject().apply {
                     put("ticks_history", symbol)
-                    put("count", 1000)
+                    put("count", 500)
                     put("end", "latest")
                     put("style", "candles")
                     put("granularity", 900)
+                    put("subscribe", 1)
                     put("req_id", requestId)
                 }
                 webSocket.send(message.toString())
@@ -1216,6 +1193,8 @@ private fun connectMarketDataEndpoint() {
                         ?: ""
                     candleRequestSymbols.remove(failedReqId)
                     m15CandleRequestSymbols.remove(failedReqId)
+                    candleSubscriptionSymbols.remove(failedReqId)
+                    m15CandleSubscriptionSymbols.remove(failedReqId)
                     val message = apiError.optString("message", "Deriv market-data request failed")
                     android.util.Log.e("DerivCandles", "Endpoint $endpoint returned API error: ${apiError.optString("code")} - $message")
                     if (failedSymbol in candleIndexes) callback.onMarketDataError(failedSymbol, message)
@@ -1237,17 +1216,21 @@ private fun connectMarketDataEndpoint() {
                 val echoRequest = json.optJSONObject("echo_req")
                 val requestId = json.optInt("req_id", -1)
                 val isM15Request = m15CandleRequestSymbols.containsKey(requestId) ||
+                    m15CandleSubscriptionSymbols.containsKey(requestId) ||
                     echoRequest?.optInt("granularity", 3600) == 900
                 val trackedSymbol = if (isM15Request) {
-                    m15CandleRequestSymbols[requestId]
+                    m15CandleRequestSymbols[requestId] ?: m15CandleSubscriptionSymbols[requestId]
                 } else {
-                    candleRequestSymbols[requestId]
+                    candleRequestSymbols[requestId] ?: candleSubscriptionSymbols[requestId]
                 }
                 val symbol = echoRequest?.optString("ticks_history", "")?.takeIf { it in candleIndexes }
                     ?: trackedSymbol.orEmpty()
                 if (symbol !in candleIndexes) return
 
-                val candlesJson = json.optJSONArray("candles") ?: json.optJSONObject("history")?.optJSONArray("candles")
+                val ohlcUpdate = json.optJSONObject("ohlc")
+                val candlesJson = json.optJSONArray("candles")
+                    ?: json.optJSONObject("history")?.optJSONArray("candles")
+                    ?: if (ohlcUpdate != null) JSONArray().put(ohlcUpdate) else null
                 if (candlesJson == null) {
                     callback.onMarketDataError(symbol, "Deriv returned no ${if (isM15Request) "M15" else "H1"} candles for $symbol.")
                     if (isM15Request) m15CandleRequestSymbols.remove(requestId) else candleRequestSymbols.remove(requestId)
@@ -1266,11 +1249,14 @@ private fun connectMarketDataEndpoint() {
                     }
                 }
                 if (candles.isNotEmpty()) {
+                    val hasOngoingSubscription = json.has("subscription") || ohlcUpdate != null
                     if (isM15Request) {
                         m15CandleRequestSymbols.remove(requestId)
+                        if (hasOngoingSubscription) m15CandleSubscriptionSymbols[requestId] = symbol
                         callback.onM15Candles(symbol, candles.sortedBy { it.epoch })
                     } else {
                         candleRequestSymbols.remove(requestId)
+                        if (hasOngoingSubscription) candleSubscriptionSymbols[requestId] = symbol
                         callback.onCandles(symbol, candles.sortedBy { it.epoch })
                     }
                     // Keep the timeout active until both H1 and M15 histories reply.
@@ -1296,6 +1282,8 @@ private fun connectMarketDataEndpoint() {
             marketDataTimeout = null
             candleRequestSymbols.clear()
             m15CandleRequestSymbols.clear()
+            candleSubscriptionSymbols.clear()
+            m15CandleSubscriptionSymbols.clear()
             if (manuallyDisconnected) return
             if (marketDataAttempt < marketDataEndpoints.size - 1) {
                 marketDataAttempt++
@@ -1318,6 +1306,8 @@ private fun connectMarketDataEndpoint() {
             marketDataTimeout = null
             candleRequestSymbols.clear()
             m15CandleRequestSymbols.clear()
+            candleSubscriptionSymbols.clear()
+            m15CandleSubscriptionSymbols.clear()
             if (manuallyDisconnected) return
             if (code == 1011 && marketDataAttempt < marketDataEndpoints.size - 1) {
                 marketDataAttempt++
@@ -1679,7 +1669,7 @@ if (tick != null) {
         heartbeatFuture = scheduler.scheduleAtFixedRate(
             {
                 try {
-                    if (manuallyDisconnected || !connected) {
+                    if (manuallyDisconnected || accountManuallyDisconnected || !connected) {
                         return@scheduleAtFixedRate
                     }
                     val socket = webSocket ?: run {
@@ -1879,7 +1869,7 @@ if (tick != null) {
     private fun scheduleReconnect() {
 
         if (
-            manuallyDisconnected
+            manuallyDisconnected || accountManuallyDisconnected
         ) {
             return
         }
@@ -1898,7 +1888,7 @@ if (tick != null) {
         reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(4)
         reconnectFuture = scheduler.schedule({
             reconnectScheduled = false
-            if (manuallyDisconnected) return@schedule
+            if (manuallyDisconnected || accountManuallyDisconnected) return@schedule
 
             val token = accessToken
             if (token.isNullOrBlank()) {
@@ -1973,6 +1963,7 @@ if (tick != null) {
 
         manuallyDisconnected =
             true
+        accountManuallyDisconnected = true
 
         cancelReconnect()
         marketDataReconnectFuture?.cancel(false)
@@ -2007,6 +1998,8 @@ marketDataTimeout = null
 
 candleRequestSymbols.clear()
         m15CandleRequestSymbols.clear()
+        candleSubscriptionSymbols.clear()
+        m15CandleSubscriptionSymbols.clear()
         connected =
             false
 
@@ -2024,7 +2017,7 @@ candleRequestSymbols.clear()
      * The public market-data socket and its reconnect loop remain active.
      */
     fun disconnectAccount() {
-        manuallyDisconnected = true
+        accountManuallyDisconnected = true
         cancelReconnect()
         stopHeartbeat()
 
@@ -2059,7 +2052,7 @@ candleRequestSymbols.clear()
      * This does not reconnect after an intentional manual disconnect.
      */
     fun ensureConnectedOnResume(token: String, selectedAccountType: String) {
-        if (manuallyDisconnected || token.isBlank() || connecting) return
+        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank() || connecting) return
 
         val socket = webSocket
         val lastMessageAt = lastAuthenticatedMessageAt
@@ -2105,7 +2098,7 @@ candleRequestSymbols.clear()
      */
      fun isManuallyDisconnected(): Boolean {
 
-        return manuallyDisconnected
+        return manuallyDisconnected || accountManuallyDisconnected
     }
     /*
      * Change between DEMO and REAL.
@@ -2158,6 +2151,7 @@ candleRequestSymbols.clear()
 
         manuallyDisconnected =
             false
+        accountManuallyDisconnected = false
 
         marketDataReconnectFuture?.cancel(false)
         marketDataReconnectFuture = null
@@ -2285,6 +2279,7 @@ candleRequestSymbols.clear()
 
         manuallyDisconnected =
             true
+        accountManuallyDisconnected = true
 
         cancelReconnect()
         marketDataReconnectFuture?.cancel(false)
@@ -2312,6 +2307,10 @@ candleRequestSymbols.clear()
         marketDataSocket = null
         marketDataTimeout?.cancel(false)
         marketDataTimeout = null
+        candleRequestSymbols.clear()
+        m15CandleRequestSymbols.clear()
+        candleSubscriptionSymbols.clear()
+        m15CandleSubscriptionSymbols.clear()
 
         connected =
             false
