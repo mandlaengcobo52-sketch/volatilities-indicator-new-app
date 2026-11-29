@@ -1272,7 +1272,6 @@ private fun connectMarketDataEndpoint() {
                         marketDataTimeout?.cancel(false)
                         marketDataTimeout = null
                     }
-                                }
                                 
                 } else {
                     if (isM15Request) m15CandleRequestSymbols.remove(requestId)
