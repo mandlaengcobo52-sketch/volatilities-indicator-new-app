@@ -2296,12 +2296,29 @@ indexStatusViews[symbol]?.apply {
         }
         return highs to lows
     }
+        private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
+        val highs = mutableListOf<Pair<Int, Double>>()
+        val lows = mutableListOf<Pair<Int, Double>>()
+        if (candles.size < radius * 2 + 3) return confirmedSwings(candles)
+        for (i in radius until candles.size - radius) {
+            var isHigh = true
+            var isLow = true
+            for (offset in 1..radius) {
+                if (candles[i].high < candles[i - offset].high || candles[i].high <= candles[i + offset].high) isHigh = false
+                if (candles[i].low > candles[i - offset].low || candles[i].low >= candles[i + offset].low) isLow = false
+            }
+            if (isHigh) highs.add(i to candles[i].high)
+            if (isLow) lows.add(i to candles[i].low)
+        }
+        return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
+        }
+        
 
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         if (candles.size < 8) return
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 7) return
-        val (highs, lows) = confirmedSwings(closed.dropLast(1))
+        val (highs, lows) = structuralSwings(closed.dropLast(1), radius = 2)      
         val latestClosed = closed.last()
 
         // Invalidate stale H1 direction only on a completed candle close beyond
@@ -2355,13 +2372,17 @@ indexStatusViews[symbol]?.apply {
         // confirmed swing points must originate after the breaking H1 close.
         val replacementSwingsAreFresh = invalidatedAfter == 0L ||
             (latestHighEpoch > invalidatedAfter && latestLowEpoch > invalidatedAfter)
-        val h1Direction = if (!replacementSwingsAreFresh) "" else when {
+                    val h1Direction = when {
             highs.last().second > highs[highs.lastIndex - 1].second &&
                 lows.last().second > lows[lows.lastIndex - 1].second -> "RISE"
             highs.last().second < highs[highs.lastIndex - 1].second &&
                 lows.last().second < lows[lows.lastIndex - 1].second -> "FALL"
+            latestClosed.close > highs.last().second &&
+                lows.last().second > lows[lows.lastIndex - 1].second -> "RISE"
+            latestClosed.close < lows.last().second &&
+                highs.last().second < highs[highs.lastIndex - 1].second -> "FALL"
             else -> ""
-        }
+                    }
         if (h1Direction.isBlank()) return
         val structureLabel = if (h1Direction == "RISE") "BULLISH HH + HL" else "BEARISH LH + LL"
         if (invalidatedAfter > 0L) {
