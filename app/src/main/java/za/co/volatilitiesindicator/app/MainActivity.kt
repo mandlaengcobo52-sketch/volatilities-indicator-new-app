@@ -991,7 +991,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             if (epoch > 0L) latestTickEpochs[symbol] = epoch
             latestPrices[symbol] = quote
         }
-
+        checkIntraHourOrderBlockTouch
         marketFeedConnected = true
         if (accountConnected) evaluateOriginalEntries(symbol, quote)
         runOnUiThread {
@@ -1847,7 +1847,7 @@ indexStatusViews[symbol]?.apply {
         if (positions.values.any { it.symbol == symbol && it.status != "CLOSED" &&
                 !it.status.startsWith("ERROR") && it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") }) return
 
-        val stake = roundStake(dailyCapital * 0.20)
+        val stake = roundStake(dailyCapital * 0.50)
         if (stake <= 0.0 || availableBalance + 0.000001 < stake) {
             if (insufficientFundsNotified.add(tradeKey)) addNotification(
                 "Trade", "${displayIndexName(symbol)} trade not executed",
@@ -1954,7 +1954,7 @@ indexStatusViews[symbol]?.apply {
         proposal.put("basis", "stake")
         proposal.put("contract_type", contractType)
         proposal.put("currency", accountCurrency)
-        proposal.put("duration", 5)
+        proposal.put("duration", 3)
         proposal.put("duration_unit", "d")
         proposal.put("underlying_symbol", symbol)
         proposal.put("req_id", req)
@@ -2271,6 +2271,29 @@ indexStatusViews[symbol]?.apply {
         }
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
     }
+        private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+        val ob = orderBlocks[symbol] ?: return
+        if (ob.invalidated || ob.consumed || ob.touched) return
+        if (!quote.isFinite() || quote < ob.low || quote > ob.high) return
+
+        val liveM15 = m15CandlesByIndex[symbol]?.lastOrNull()
+        val liveH1 = candlesByIndex[symbol]?.lastOrNull()
+        val touchEpoch = (liveM15?.epoch ?: liveH1?.epoch ?: epoch).takeIf { it > 0L }
+            ?: (System.currentTimeMillis() / 1000L)
+
+        ob.touched = true
+        ob.touchedEpoch = touchEpoch
+        ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
+        ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
+        saveOrderBlockState(symbol)
+
+        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        runOnUiThread {
+            updateRecoveryStatusView(symbol)
+            updateMasterDecisionViews(symbol)
+        }
+        }
+        
 
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         if (candles.size < 8) return
