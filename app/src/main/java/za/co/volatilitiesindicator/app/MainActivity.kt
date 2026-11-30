@@ -90,7 +90,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val marketStatusViews = mutableMapOf<String, TextView>()
     private val qualifiedStagesViews = mutableMapOf<String, TextView>()   
     private val masterDecisionViews = mutableMapOf<String, TextView>()
-    private val qualifiedStagesViews = mutableMapOf<String, TextView>()
     private val levelStatusViews = mutableMapOf<String, TextView>()
     private val highLevelViews = mutableMapOf<String, TextView>()
     private val lowLevelViews = mutableMapOf<String, TextView>()
