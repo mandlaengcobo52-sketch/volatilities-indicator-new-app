@@ -1906,7 +1906,7 @@ indexStatusViews[symbol]?.apply {
             entryChochPrice = ob.chochPrice,
             entryLastCandleClosePrice = quote,
             entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
-            engineType = "H1_OB_M15_CHOCH_MARKET_ENTRY"
+            engineType = "RISE_FALL_5_STAGE"
         )
         if (!submitted) {
             addNotification("Trade", "${displayIndexName(symbol)} entry not submitted",
