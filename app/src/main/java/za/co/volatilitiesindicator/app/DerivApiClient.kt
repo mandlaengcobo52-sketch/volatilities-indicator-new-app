@@ -2091,22 +2091,28 @@ candleRequestSymbols.clear()
      * the app/network, so also check the age of the last authenticated message.
      * This does not reconnect after an intentional manual disconnect.
      */
-    fun ensureConnectedOnResume(token: String, selectedAccountType: String) {
-        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank() || connecting) return
+         fun ensureConnectedOnResume(token: String, selectedAccountType: String) {
+        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
+
+        if (marketDataSocket == null && !manuallyDisconnected) {
+            connectMarketDataEndpoint()
+        }
+
+        val now = System.currentTimeMillis()
+        val stuckConnecting = connecting && (now - connectingStartedAt > 20_000L)
+        if (connecting && !stuckConnecting) return
 
         val socket = webSocket
         val lastMessageAt = lastAuthenticatedMessageAt
-        val stale = lastMessageAt > 0L &&
-            System.currentTimeMillis() - lastMessageAt > 65_000L
+        val stale = lastMessageAt > 0L && now - lastMessageAt > 45_000L
 
         if (connected && socket != null && !stale) return
 
-        // Resume recovery should not wait behind a delayed retry scheduled while
-        // the app was backgrounded. connectWithAccessToken cancels old work safely.
+        connecting = false
         cancelReconnect()
         connectWithAccessToken(token, selectedAccountType)
-    }
-
+         }
+         
     /*
      * Return whether the client is currently trying
      * to establish a connection.
