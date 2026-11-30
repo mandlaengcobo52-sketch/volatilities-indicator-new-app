@@ -302,7 +302,6 @@ class DerivConnectionService : Service() {
             .setSmallIcon(R.drawable.volatilities_indicator_logo)
             .setContentTitle("Volatilities Indicator")
             .setContentText(statusText)
-Use code with caution.
 .setContentIntent(pendingIntent)
 .setCategory(Notification.CATEGORY_SERVICE)
 .setOngoing(true)
