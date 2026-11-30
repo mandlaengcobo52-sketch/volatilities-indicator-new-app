@@ -89,6 +89,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val indexStatusViews = mutableMapOf<String, TextView>()
     private val marketStatusViews = mutableMapOf<String, TextView>()
     private val masterDecisionViews = mutableMapOf<String, TextView>()
+    private val qualifiedStagesViews = mutableMapOf<String, TextView>()
     private val levelStatusViews = mutableMapOf<String, TextView>()
     private val highLevelViews = mutableMapOf<String, TextView>()
     private val lowLevelViews = mutableMapOf<String, TextView>()
@@ -1735,6 +1736,36 @@ indexStatusViews[symbol]?.apply {
         return result
        }
        
+        private val qualifiedStagesViews = mutableMapOf<String, TextView>()
+
+    private fun qualifiedStagesSummaryText(symbol: String): String {
+        val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
+        val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
+            ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
+        val s1 = structure.isNotBlank()
+        val s2 = ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low &&
+            ob.h1FvgEpoch > 0L && ob.h1FvgHigh > ob.h1FvgLow
+        val lockedTouchEpoch = ob?.let { touchedOrderBlockEpochs["$symbol|${it.identifiedEpoch}"] } ?: 0L
+        val s3 = s2 && (ob?.touched == true || lockedTouchEpoch > 0L)
+        val s4 = s3 && (ob?.m15SwingEpoch ?: 0L) > 0L
+        val s5 = s4 && (ob?.chochEpoch ?: 0L) > 0L
+
+        val obTypeLabel = when (ob?.direction) {
+            "RISE" -> "BULLISH ORDER BLOCK"
+            "FALL" -> "BEARISH ORDER BLOCK"
+            else -> "ORDER BLOCK"
+        }
+
+        val confirmed = mutableListOf<String>()
+        if (s1) confirmed.add("✓ STAGE 1: H1 MARKET STRUCTURE ($structure)")
+        if (s2) confirmed.add("✓ STAGE 2: $obTypeLabel (${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)}) + H1 FVG")
+        if (s3) confirmed.add("✓ STAGE 3: $obTypeLabel TOUCHED")
+        if (s4) confirmed.add("✓ STAGE 4: M15 STRUCTURAL SWING (${formatPrice(symbol, ob!!.m15SwingPrice)})")
+        if (s5) confirmed.add("✓ STAGE 5: M15 CHoCH CONFIRMED (${formatPrice(symbol, ob!!.chochClosePrice)})")
+
+        return confirmed.joinToString("\n")
+    }
+
     private fun updateMasterDecisionViews(symbol: String) {
         val levels = dailyLevels[symbol]
         highLevelViews[symbol]?.text = "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
@@ -1745,8 +1776,20 @@ indexStatusViews[symbol]?.apply {
             text = decision
             setTextColor(if (running != null || !decision.startsWith("WAITING")) green else amber)
         }
+        qualifiedStagesViews[symbol]?.apply {
+            val summary = qualifiedStagesSummaryText(symbol)
+            if (summary.isBlank()) {
+                text = ""
+                visibility = View.GONE
+            } else {
+                text = summary
+                setTextColor(green)
+                visibility = View.VISIBLE
+            }
+        }
         h1ChartAuditViews[symbol]?.text = h1ChartAuditText(symbol)
     }
+    
 
     private fun signalQualificationText(signal: String?): String {
         return if (signal.isNullOrBlank()) "NOT QUALIFIED" else "QUALIFIED · $signal"
@@ -3094,7 +3137,7 @@ indexStatusViews[symbol]?.apply {
             indexCard.addView(space(8))
             indexCard.addView(divider())
             indexCard.addView(space(8))
-            indexCard.addView(text("8-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
+            indexCard.addView(text("5-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
             val recoveryView = text(recoveryStatusText(symbol), 11f, amber)
             recoveryStatusViews[symbol] = recoveryView
             indexCard.addView(recoveryView)
@@ -3106,7 +3149,7 @@ indexStatusViews[symbol]?.apply {
     private fun showTrade() {
         countdownHandler.removeCallbacks(countdownTask)
         countdownHandler.post(countdownTask)
-        pageHeading("RUNNING TRADES", "Eight-stage H1/M15 strategy executions.")
+        pageHeading("RUNNING TRADES", "Five-stage H1/M15 strategy executions.")
         content.addView(autoTradingButton())
         content.addView(space(10))
         val summary = card()
