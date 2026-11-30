@@ -234,7 +234,14 @@ class DerivApiClient(
 
     @Volatile
     private var lastAuthenticatedMessageAt: Long = 0L
+        @Volatile
+    private var lastMarketDataMessageAt: Long = 0L
 
+    private var marketDataWatchdogFuture: ScheduledFuture<*>? = null
+
+    @Volatile
+    private var connectingStartedAt: Long = 0L
+    
     private var marketDataSocket: WebSocket? = null
     private var marketDataEndpointIndex = 0
     private var marketDataAttempt = 0
@@ -455,14 +462,12 @@ private val candleIndexes = listOf(
                             if (manuallyDisconnected || accountManuallyDisconnected) return
 
                             val body = res.body?.string().orEmpty()
-                            if (!res.isSuccessful) {
+                                                        if (!res.isSuccessful) {
                                 val message = formatApiError(res.code, body)
                                 callback.onError("Deriv account request failed: $message")
-                                if (res.code != 400 && res.code != 401 && res.code != 403) {
-                                    scheduleReconnect()
-                                }
+                                scheduleReconnect()
                                 return
-                            }
+                                                        }                         
 
                             try {
                                 handleAccountsResponse(JSONObject(body))
@@ -692,14 +697,7 @@ private val candleIndexes = listOf(
                              * Authentication/account errors should not
                              * hammer the API with automatic retries.
                              */
-                            if (
-                                response.code != 400 &&
-                                response.code != 401 &&
-                                response.code != 403
-                            ) {
-
-                                scheduleReconnect()
-                            }
+                                                        scheduleReconnect()
 
                             return
                         }
@@ -858,7 +856,7 @@ private val candleIndexes = listOf(
 
         connecting =
             true
-
+                connectingStartedAt = System.currentTimeMillis()
         connected =
             false
 
@@ -907,6 +905,9 @@ private val candleIndexes = listOf(
                             reconnectScheduled =
                                 false
                             reconnectAttempt = 0
+                                        lastMarketDataMessageAt = System.currentTimeMillis()
+            startMarketDataWatchdog()
+            
 
                             callback.onConnected(
                                 accountId
@@ -1132,6 +1133,9 @@ private fun connectMarketDataEndpoint() {
             }
             marketDataSocket = webSocket
             marketDataAttempt = 0
+            lastMarketDataMessageAt = System.currentTimeMillis()
+            startMarketDataWatchdog()
+
             marketDataTimeout?.cancel(false)
             marketDataTimeout = scheduler.schedule({
                 if (marketDataSocket === webSocket) {
@@ -1185,6 +1189,8 @@ private fun connectMarketDataEndpoint() {
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             try {
+                lastMarketDataMessageAt = System.currentTimeMillis()
+                
                 val json = JSONObject(text)
                 val apiError = json.optJSONObject("error")
                 if (apiError != null) {
