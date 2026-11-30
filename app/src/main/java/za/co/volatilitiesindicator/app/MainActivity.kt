@@ -2909,7 +2909,6 @@ indexStatusViews[symbol]?.apply {
     private fun render() {
                 if (selectedTab == "Home" && renderedTab == "Home" && recoveryStatusViews.isNotEmpty()) {
             feedPillView?.text = if (marketFeedConnected) "LIVE" else "OFFLINE"
-            accountBalanceView?.text = accountBalanceLabel()
             accountStatusView?.text = if (accountConnected) "CONNECTED" else "DISCONNECTED"
             accountStatusView?.setTextColor(if (accountConnected) green else red)
             updateAccountProfitLossViews()
