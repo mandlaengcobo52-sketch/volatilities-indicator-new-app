@@ -1586,16 +1586,16 @@ indexStatusViews[symbol]?.apply {
             return if (structure.isNullOrBlank()) "WAITING FOR H1 MARKET STRUCTURE"
             else "H1 $structure CONFIRMED · WAITING FOR H1 ORDER BLOCK"
         }
+                val obTypeLabel = if (ob.direction == "RISE") "BULLISH ORDER BLOCK" else "BEARISH ORDER BLOCK"
         return when {
-            ob.consumed -> "ENTRY EXECUTED · WAITING FOR A FRESH H1 SETUP"
-            ob.entryPrice > 0.0 -> "ALL 8 STAGES CONFIRMED · WAITING FOR PRICE ${formatPrice(symbol, ob.entryPrice)}"
-            ob.chochEpoch > 0L -> "M15 CHOCH CONFIRMED · BUILDING ENTRY ORDER BLOCK / FVG"
-            ob.touched -> "H1 ORDER BLOCK TOUCHED · WAITING FOR M15 STRUCTURE"
-            else -> "H1 ${ob.marketStructure} · WAITING FOR ORDER BLOCK TOUCH"
-        }
+            ob.consumed -> "$obTypeLabel EXECUTED · WAITING FOR A FRESH H1 SETUP"
+            ob.chochEpoch > 0L -> "$obTypeLabel · M15 CHOCH CONFIRMED · EXECUTING MARKET ENTRY"
+            ob.touched -> "$obTypeLabel TOUCHED · WAITING FOR M15 STRUCTURE"
+            else -> "$obTypeLabel IDENTIFIED (${formatPrice(symbol, ob.low)}–${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
         }
         
-
+        }
+        
     private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         val now = System.currentTimeMillis() / 1000L
         // If a restored pair was identified before historical candles arrived,
@@ -1673,7 +1673,7 @@ indexStatusViews[symbol]?.apply {
         }
         return mss.takeIf { it == choch }
     }
-    private fun recoveryStatusText(symbol: String): CharSequence {
+       private fun recoveryStatusText(symbol: String): CharSequence {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
@@ -1693,6 +1693,12 @@ indexStatusViews[symbol]?.apply {
         val s4 = s3 && (ob?.m15SwingEpoch ?: 0L) > 0L
         val s5 = s4 && (ob?.chochEpoch ?: 0L) > 0L
 
+        val obTypeLabel = when (ob?.direction) {
+            "RISE" -> "BULLISH ORDER BLOCK"
+            "FALL" -> "BEARISH ORDER BLOCK"
+            else -> "ORDER BLOCK"
+        }
+
         fun eventTime(epoch: Long): String =
             if (epoch > 0L) formatAuditDateTime(epoch) else "TIME NOT RECORDED"
 
@@ -1702,10 +1708,10 @@ indexStatusViews[symbol]?.apply {
                     "$structure · SWING HIGH ${h1SwingHighPrice[symbol]?.let { formatPrice(symbol, it) } ?: "--"} (${eventTime(h1SwingHighEpoch[symbol] ?: 0L)}) · SWING LOW ${h1SwingLowPrice[symbol]?.let { formatPrice(symbol, it) } ?: "--"} (${eventTime(h1SwingLowEpoch[symbol] ?: 0L)}) · CONFIRMED ${eventTime(h1StructureEpoch[symbol] ?: 0L)}"
                 else "WAITING"),
             Triple("2. H1 ORDER BLOCK + FVG", s2,
-                if (s2) "OB ZONE ${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)} · OB CANDLE ${eventTime(ob.originEpoch)} · H1 BREAK ${eventTime(ob.identifiedEpoch)} · FVG ${formatPrice(symbol, ob.h1FvgLow)}–${formatPrice(symbol, ob.h1FvgHigh)} @ ${eventTime(ob.h1FvgEpoch)}"
+                if (s2) "$obTypeLabel ${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)} · OB CANDLE ${eventTime(ob.originEpoch)} · H1 BREAK ${eventTime(ob.identifiedEpoch)} · FVG ${formatPrice(symbol, ob.h1FvgLow)}–${formatPrice(symbol, ob.h1FvgHigh)} @ ${eventTime(ob.h1FvgEpoch)}"
                 else "WAITING FOR H1 ORDER BLOCK + FVG"),
             Triple("3. H1 ORDER BLOCK TOUCH", s3,
-                if (s3) "CANDLE HIGH ${formatPrice(symbol, ob!!.touchedCandleHigh)} / LOW ${formatPrice(symbol, ob.touchedCandleLow)} · ${eventTime(ob.touchedEpoch)}" else "WAITING"),
+                if (s3) "$obTypeLabel TOUCHED · CANDLE HIGH ${formatPrice(symbol, ob!!.touchedCandleHigh)} / LOW ${formatPrice(symbol, ob.touchedCandleLow)} · ${eventTime(ob.touchedEpoch)}" else "WAITING"),
             Triple("4. M15 STRUCTURAL SWING", s4,
                 if (s4) "LEVEL ${formatPrice(symbol, ob!!.m15SwingPrice)} · ${eventTime(ob.m15SwingEpoch)}" else "WAITING"),
             Triple("5. M15 CHoCH & EXECUTION", s5,
@@ -1727,8 +1733,8 @@ indexStatusViews[symbol]?.apply {
             }
         }
         return result
-    }
-    
+       }
+       
     private fun updateMasterDecisionViews(symbol: String) {
         val levels = dailyLevels[symbol]
         highLevelViews[symbol]?.text = "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
@@ -2901,6 +2907,19 @@ indexStatusViews[symbol]?.apply {
     }
 
     private fun render() {
+                if (selectedTab == "Home" && renderedTab == "Home" && recoveryStatusViews.isNotEmpty()) {
+            feedPillView?.text = if (marketFeedConnected) "LIVE" else "OFFLINE"
+            accountBalanceView?.text = accountBalanceLabel()
+            accountStatusView?.text = if (accountConnected) "CONNECTED" else "DISCONNECTED"
+            accountStatusView?.setTextColor(if (accountConnected) green else red)
+            updateAccountProfitLossViews()
+            indexes.forEach { sym ->
+                updateMasterDecisionViews(sym)
+                updateRecoveryStatusView(sym)
+            }
+            return
+                }
+                
         if (platformUserRole == "investor" && selectedTab !in listOf("Trade", "Accounts", "Profile")) selectedTab = "Trade"
         pageScrollView?.let { oldScroll ->
             if (renderedTab.isNotBlank()) scrollPositions[renderedTab] = oldScroll.scrollY
