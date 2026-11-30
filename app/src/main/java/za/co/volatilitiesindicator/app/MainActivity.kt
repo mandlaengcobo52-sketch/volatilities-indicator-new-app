@@ -2138,12 +2138,11 @@ indexStatusViews[symbol]?.apply {
             updateAccountProfitLossViews()
         }
     }
-
     private fun trailingProtectionPercent(peakPercent: Double): Double {
-        if (!peakPercent.isFinite() || peakPercent < 10.0) return 0.0
-        val completedSteps = kotlin.math.floor((peakPercent - 10.0) / 10.0)
+        if (!peakPercent.isFinite() || peakPercent < 20.0) return 0.0
+        val completedSteps = kotlin.math.floor((peakPercent - 20.0) / 10.0)
             .toInt().coerceAtLeast(0)
-        return completedSteps * 10.0
+        return (completedSteps * 10.0) + 10.0
     }
 
     private fun trailingStopDisplayText(position: Position): String {
@@ -2151,13 +2150,14 @@ indexStatusViews[symbol]?.apply {
             (position.profit / position.stake) * 100.0 else 0.0
         val currentText = String.format(Locale.US, "%+.2f%%", currentPercent)
         if (!position.trailingActivated) {
-            return "TRAILING STOP: WAITING · ACTIVATES AT +10.00% · CURRENT P/L: $currentText"
+            return "TRAILING STOP: WAITING · ACTIVATES AT +20.00% · CURRENT P/L: $currentText"
         }
         val peakText = String.format(Locale.US, "%+.2f%%", position.trailingPeakPercent)
         val protectedPercent = trailingProtectionPercent(position.trailingPeakPercent)
         val protectedText = String.format(Locale.US, "+%.2f%%", protectedPercent)
         return "TRAILING STOP: ${if (position.trailingClosePending) "CLOSING" else "ACTIVE"} · CURRENT: $currentText · PEAK: $peakText · PROTECTED: $protectedText"
     }
+
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
@@ -2166,26 +2166,31 @@ indexStatusViews[symbol]?.apply {
         val currentPercent = (position.profit / position.stake) * 100.0
         if (!currentPercent.isFinite()) return
 
+        // Step 1: Activate only once profit reaches +20.00% of stake (locks +10.00% profit).
         if (!position.trailingActivated) {
-            if (currentPercent < 10.0) return
+            if (currentPercent < 20.0) return
             position.trailingActivated = true
             position.trailingPeakPercent = currentPercent
             position.trailingStopPercent = trailingProtectionPercent(currentPercent)
             addNotification(
                 "Trade",
                 "${displayIndexName(position.symbol)} trailing stop activated",
-                "${position.role} ${position.direction} contract reached +10.00% of its stake. Initial protected-profit level: 0.00% (breakeven)."
+                "${position.role} ${position.direction} contract reached +20.00% profit. Protected profit locked at +10.00%."
             )
         }
 
+        // Step 2: Update peak and step up protected profit by +10% for every +10% gain.
         if (currentPercent > position.trailingPeakPercent) {
             position.trailingPeakPercent = currentPercent
         }
-
         position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
         savePositions()
 
-        if (currentPercent <= position.trailingStopPercent &&
+        // Step 3: Only close when profit is strictly positive and reverses down to the protected +10% step.
+        // Never close at a loss (position.profit <= 0.0).
+        if (position.profit > 0.0 &&
+            currentPercent > 0.0 &&
+            currentPercent <= position.trailingStopPercent &&
             currentPercent < position.trailingPeakPercent) {
             if (!position.canSell) return
 
@@ -2195,9 +2200,13 @@ indexStatusViews[symbol]?.apply {
             savePositions()
             val req = nextRequestId()
             pendingRequests[req] = position.localId
+            // Require at least stake + 1% minimum payout so Deriv can never fill at a loss.
+            val minimumPayout = roundStake(position.stake * 1.01)
+            position.trailingCloseFloorPrice = minimumPayout
+            savePositions()
             val request = JSONObject()
                 .put("sell", position.contractId)
-                .put("price", 0)
+                .put("price", minimumPayout)
                 .put("req_id", req)
             val sent = derivService?.client?.send(request) == true
             if (!sent) {
@@ -2209,8 +2218,8 @@ indexStatusViews[symbol]?.apply {
             }
             addNotification(
                 "Trade",
-                "${displayIndexName(position.symbol)} trailing stop triggered",
-                "${position.role} ${position.direction} contract reached peak +${String.format(Locale.US, "%.2f", position.trailingPeakPercent)}% and pulled back to protected level +${String.format(Locale.US, "%.2f", position.trailingStopPercent)}%. Market close sent to Deriv."
+                "${displayIndexName(position.symbol)} trailing profit lock triggered",
+                "${position.role} ${position.direction} contract peaked at +${String.format(Locale.US, "%.2f", position.trailingPeakPercent)}% and reversed to protected +${String.format(Locale.US, "%.2f", position.trailingStopPercent)}%. Closing in profit."
             )
             runOnUiThread { if (selectedTab == "Trade") render() }
         }
