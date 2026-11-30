@@ -1,25 +1,3 @@
-Reviewing DerivConnectionService.kt and AndroidManifest.xml shows four things to add so your connection stays alive permanently until you explicitly tap Disconnect: [1]
-1. Missing onM15Candles Forwarder in DerivConnectionService.kt:
-	• Notice DerivConnectionService forwards onCandles, onTick, and onTradeData to activityCallback, but override fun onM15Candles(...) is missing in the DerivApiClient.Callback wrapper! Adding override fun onM15Candles ensures M15 candle updates always pass through cleanly. [1]
-2. Screen-Off CPU Lock (PowerManager.PARTIAL_WAKE_LOCK):
-	• Keeps the CPU awake while the service is running so Android Doze mode never freezes your WebSocket heartbeat or trailing stop when your screen turns off.
-3. Automatic Network-Switch Recovery (ConnectivityManager.NetworkCallback):
-	• Listens for Wi-Fi / mobile-data changes and immediately runs ensureConnectedOnResume(...) whenever connectivity returns (unless manuallyDisconnected is true).
-4. Live Foreground Notification Status:
-	• Updates the persistent notification text dynamically between "Connected · Maintaining Deriv connection" and "Reconnecting to Deriv..." so Android treats the foreground service as actively working.
-
-Step 1: Add Permissions to AndroidManifest.xml
-
-In AndroidManifest.xml, add these two lines right below <uses-permission android:name="android.permission.POST_NOTIFICATIONS" /> (line 7):
-xml
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-Use code with caution.
-
-Step 2: Replace DerivConnectionService.kt With This Hardened Version
-
-Copy and paste this complete replacement into DerivConnectionService.kt: [1]
-kotlin
 package za.co.volatilitiesindicator.app
 
 import android.app.Notification
