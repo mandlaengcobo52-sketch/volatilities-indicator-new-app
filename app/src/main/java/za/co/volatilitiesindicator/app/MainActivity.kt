@@ -1060,29 +1060,28 @@ indexStatusViews[symbol]?.apply {
         }
     }
 
-    override fun onMarketDataError(symbol: String, message: String) {
+        override fun onMarketDataError(symbol: String, message: String) {
+        val lower = message.lowercase(Locale.US)
+        if (lower.contains("internal server error") || lower.contains("already subscribed")) return
         runOnUiThread {
             indexStatusViews[symbol]?.apply {
                 text = "FEED ERROR"
-                setTextColor(red)
+                setTextColor(Color.BLACK)
+                background = rounded(red, red, 20)
             }
-            marketStatusViews[symbol]?.text = message
-            masterDecisionViews[symbol]?.text = "MARKET DATA ERROR · $message"
-            // Market-data errors remain visible on the index card; do not send notifications.
             updateConnectionLabels("Market data error: $symbol")
         }
-    }
+        }
 
-    override fun onError(message: String) {
+        override fun onError(message: String) {
         runOnUiThread {
-            // A stale/minimum-price rejection from a protected trailing sale is an
-            // order-level event, not a connection failure. onTradeData records the
-            // single contract-specific rejection; do not also toast and notify it here.
             val lowerMessage = message.lowercase(Locale.US)
-            val protectedSalePriceRejection =
+            val ignorableDerivError =
+                lowerMessage.contains("internal server error") ||
+                lowerMessage.contains("already subscribed") ||
                 lowerMessage.contains("underlying market has moved too much since you priced the contract") ||
                 lowerMessage.contains("contract sell price has changed")
-            if (protectedSalePriceRejection) return@runOnUiThread
+            if (ignorableDerivError) return@runOnUiThread
 
             addNotification("Accounts", "Deriv connection issue", message)
             if (accountConnected) {
@@ -1097,7 +1096,8 @@ indexStatusViews[symbol]?.apply {
                 if (selectedTab == "Accounts") render()
             }
         }
-    }
+        }
+        
 
     override fun onTradeData(json: JSONObject) {
         val reqId = json.optInt("req_id", -1)
