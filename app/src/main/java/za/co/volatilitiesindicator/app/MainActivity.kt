@@ -1736,8 +1736,6 @@ indexStatusViews[symbol]?.apply {
         }
         return result
        }
-       
-        private val qualifiedStagesViews = mutableMapOf<String, TextView>()
 
     private fun qualifiedStagesSummaryText(symbol: String): String {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
@@ -3116,7 +3114,7 @@ indexStatusViews[symbol]?.apply {
             priceViews[symbol] = priceView
             priceRow.addView(priceView)
             indexCard.addView(priceRow)
-            val chartAudit = text(h1ChartAuditText(symbol), 10f, yellowText)
+            val chartAudit = text(h1ChartAuditText(symbol), 10f, amber)
             h1ChartAuditViews[symbol] = chartAudit
             indexCard.addView(chartAudit)
             indexCard.addView(space(8))
