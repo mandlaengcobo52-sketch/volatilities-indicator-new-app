@@ -2158,7 +2158,6 @@ indexStatusViews[symbol]?.apply {
         val protectedText = String.format(Locale.US, "+%.2f%%", protectedPercent)
         return "TRAILING STOP: ${if (position.trailingClosePending) "CLOSING" else "ACTIVE"} · CURRENT: $currentText · PEAK: $peakText · PROTECTED: $protectedText"
     }
-
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
@@ -2175,7 +2174,7 @@ indexStatusViews[symbol]?.apply {
             addNotification(
                 "Trade",
                 "${displayIndexName(position.symbol)} trailing stop activated",
-                "${position.role} ${position.direction} contract reached +10.00% of its own current stake. Initial protected-profit level: 0.00% (breakeven at the original stake)."
+                "${position.role} ${position.direction} contract reached +10.00% of its stake. Initial protected-profit level: 0.00% (breakeven)."
             )
         }
 
@@ -2184,14 +2183,6 @@ indexStatusViews[symbol]?.apply {
         }
 
         position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
-
-        if (position.trailingCloseRejected) {
-            if (currentPercent <= position.trailingStopPercent) {
-                savePositions()
-                return
-            }
-            position.trailingCloseRejected = false
-        }
         savePositions()
 
         if (currentPercent <= position.trailingStopPercent &&
@@ -2199,24 +2190,14 @@ indexStatusViews[symbol]?.apply {
             if (!position.canSell) return
 
             position.trailingClosePending = true
+            position.trailingCloseRejected = false
             position.status = "CLOSING"
             savePositions()
             val req = nextRequestId()
             pendingRequests[req] = position.localId
-            val minimumSalePrice = position.stake *
-                (1.0 + position.trailingStopPercent / 100.0)
-            if (!minimumSalePrice.isFinite() || minimumSalePrice < position.stake) {
-                pendingRequests.remove(req)
-                position.trailingClosePending = false
-                position.status = "OPEN"
-                savePositions()
-                return
-            }
-            position.trailingCloseFloorPrice = minimumSalePrice
-            savePositions()
             val request = JSONObject()
                 .put("sell", position.contractId)
-                .put("price", minimumSalePrice)
+                .put("price", 0)
                 .put("req_id", req)
             val sent = derivService?.client?.send(request) == true
             if (!sent) {
@@ -2229,12 +2210,12 @@ indexStatusViews[symbol]?.apply {
             addNotification(
                 "Trade",
                 "${displayIndexName(position.symbol)} trailing stop triggered",
-                "${position.role} ${position.direction} contract reversed to its protected-profit threshold of +${String.format(Locale.US, "%.2f", position.trailingStopPercent)}% of its own current stake (${formatMoney(position.stake * position.trailingStopPercent / 100.0)}). A minimum Deriv sale price of ${formatMoney(minimumSalePrice)} has been requested for this contract only. If the market cannot meet that minimum, Deriv must reject the sale rather than sell below the protection floor; waiting for the response."
+                "${position.role} ${position.direction} contract reached peak +${String.format(Locale.US, "%.2f", position.trailingPeakPercent)}% and pulled back to protected level +${String.format(Locale.US, "%.2f", position.trailingStopPercent)}%. Market close sent to Deriv."
             )
             runOnUiThread { if (selectedTab == "Trade") render() }
         }
     }
-
+    
     private fun closeRunningPosition(position: Position) {
         if (!accountConnected) {
             toast("Connect the Deriv trading account before closing this contract.")
