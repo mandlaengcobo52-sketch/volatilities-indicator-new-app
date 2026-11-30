@@ -88,6 +88,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val h1ChartAuditViews = mutableMapOf<String, TextView>()
     private val indexStatusViews = mutableMapOf<String, TextView>()
     private val marketStatusViews = mutableMapOf<String, TextView>()
+    private val qualifiedStagesViews = mutableMapOf<String, TextView>()   
     private val masterDecisionViews = mutableMapOf<String, TextView>()
     private val qualifiedStagesViews = mutableMapOf<String, TextView>()
     private val levelStatusViews = mutableMapOf<String, TextView>()
@@ -3115,25 +3116,42 @@ indexStatusViews[symbol]?.apply {
             priceViews[symbol] = priceView
             priceRow.addView(priceView)
             indexCard.addView(priceRow)
-            val chartAudit = text(h1ChartAuditText(symbol), 10f, whiteText)
+            val chartAudit = text(h1ChartAuditText(symbol), 10f, yellowText)
             h1ChartAuditViews[symbol] = chartAudit
             indexCard.addView(chartAudit)
             indexCard.addView(space(8))
             indexCard.addView(divider())
             indexCard.addView(space(8))
-            indexCard.addView(text("MASTER DECISION", 11f, Color.WHITE, true))
-            val decisionText = masterDecisionText(symbol)
-            val decisionView = text(decisionText, 12f,
-                if (runningDirectionText(symbol) != null || !decisionText.startsWith("WAITING")) green else amber, true)
-            masterDecisionViews[symbol] = decisionView
-            indexCard.addView(decisionView)
-            val currentLevels = dailyLevels[symbol]
-            val highView = text("PREVIOUS DAY HIGH: ${currentLevels?.first?.let { formatPrice(symbol, it) } ?: "--"}", 12f, green, true)
-            val lowView = text("PREVIOUS DAY LOW: ${currentLevels?.second?.let { formatPrice(symbol, it) } ?: "--"}", 12f, red, true)
+                        val currentLevels = dailyLevels[symbol]
+            val highView = text("PREVIOUS DAY HIGH: ${currentLevels?.first?.let { formatPrice(symbol, it) } ?: "--"}", 11f, green, bold = true)
+            val lowView = text("PREVIOUS DAY LOW: ${currentLevels?.second?.let { formatPrice(symbol, it) } ?: "--"}", 11f, red, bold = true)
             highLevelViews[symbol] = highView
             lowLevelViews[symbol] = lowView
             indexCard.addView(highView)
             indexCard.addView(lowView)
+            indexCard.addView(space(8))
+            indexCard.addView(divider())
+            indexCard.addView(space(8))
+
+            indexCard.addView(text("MASTER DECISION", 11f, muted, bold = true))
+            val decisionText = masterDecisionText(symbol)
+            val decisionView = text(
+                decisionText,
+                12f,
+                if (runningDirectionText(symbol) != null || !decisionText.startsWith("WAITING")) green else amber,
+                bold = true
+            )
+            masterDecisionViews[symbol] = decisionView
+            indexCard.addView(decisionView)
+
+            val initialQualified = qualifiedStagesSummaryText(symbol)
+            val qualifiedView = text(initialQualified, 11f, green, bold = true).apply {
+                visibility = if (initialQualified.isBlank()) View.GONE else View.VISIBLE
+                setPadding(0, dp(4), 0, 0)
+            }
+            qualifiedStagesViews[symbol] = qualifiedView
+            indexCard.addView(qualifiedView)
+            
             indexCard.addView(space(8))
             indexCard.addView(divider())
             indexCard.addView(space(8))
