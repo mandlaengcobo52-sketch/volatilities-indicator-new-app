@@ -906,7 +906,6 @@ private val candleIndexes = listOf(
                                 false
                             reconnectAttempt = 0
                                         lastMarketDataMessageAt = System.currentTimeMillis()
-            startMarketDataWatchdog()
             
 
                             callback.onConnected(
@@ -1349,6 +1348,32 @@ private fun scheduleMarketDataReconnect(delayMs: Long) {
         }
     }, delayMs, TimeUnit.MILLISECONDS)
 }
+private fun startMarketDataWatchdog() {
+    marketDataWatchdogFuture?.cancel(false)
+    marketDataWatchdogFuture = scheduler.scheduleAtFixedRate({
+        try {
+            if (manuallyDisconnected) return@scheduleAtFixedRate
+            val socket = marketDataSocket
+            if (socket == null) {
+                connectMarketDataEndpoint()
+                return@scheduleAtFixedRate
+            }
+            val now = System.currentTimeMillis()
+            if (lastMarketDataMessageAt > 0L && now - lastMarketDataMessageAt > 45_000L) {
+                android.util.Log.w("DerivCandles", "Market-data socket stalled >45s; forcing reconnect")
+                marketDataSocket = null
+                candleRequestSymbols.clear()
+                m15CandleRequestSymbols.clear()
+                candleSubscriptionSymbols.clear()
+                m15CandleSubscriptionSymbols.clear()
+                try { socket.cancel() } catch (_: Exception) {}
+                connectMarketDataEndpoint()
+            }
+        } catch (_: Exception) {
+        }
+    }, 25, 25, TimeUnit.SECONDS)
+}
+
 
 // =============================================================
 // REFRESH HISTORICAL CANDLES
