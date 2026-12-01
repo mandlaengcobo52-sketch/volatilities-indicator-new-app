@@ -2403,7 +2403,7 @@ indexStatusViews[symbol]?.apply {
             if (closed.size < 11) return
 
             // FIX 1: Use radius = 1 (confirmedSwings) so recent 1-bar swings are not ignored
-            val (highs, lows) = structuralSwings(closed, radius = 1)
+            val (highs, lows) = structuralSwings(closed, radius = 2)
             val latestClosed = closed.last()
 
             val staleOb = orderBlocks[symbol]
@@ -2499,7 +2499,11 @@ indexStatusViews[symbol]?.apply {
             var protectedHighIdx = -1
             var protectedLowIdx = -1
 
-            // Scan for most recent Bearish CHoCH (Bullish HH+HL -> H1 candle closes below HL, protected high holds)
+                        // Scan recent swings and pick the TRUE structural HL (lowest HL, not minor internal wicks)
+            var bestBearishHl: Pair<Int, Double>? = null
+            var bestBearishBrkIdx = -1
+            var bestBearishHhIdx = -1
+
             for (i in lows.lastIndex downTo maxOf(1, lows.lastIndex - 8)) {
                 val hl = lows[i]
                 val prevL = lows[i - 1]
@@ -2514,18 +2518,29 @@ indexStatusViews[symbol]?.apply {
                     val swingHighAfterChoch = highs.lastOrNull { it.first >= hh.first && it.first <= brkIdx } ?: hh
                     val protectedHighPrice = closed[swingHighAfterChoch.first].high
 
-                    // Ensure protected swing high was NOT broken after the CHoCH
                     if (closed.drop(brkIdx + 1).none { it.close > protectedHighPrice }) {
-                        h1Direction = "FALL"
-                        chochLevel = hl.second
-                        chochIndex = brkIdx
-                        protectedHighIdx = swingHighAfterChoch.first
-                        break
+                        if (bestBearishHl == null || hl.second < bestBearishHl.second) {
+                            bestBearishHl = hl
+                            bestBearishBrkIdx = brkIdx
+                            bestBearishHhIdx = swingHighAfterChoch.first
+                        }
                     }
                 }
             }
 
-            // Scan for most recent Bullish CHoCH (Bearish LH+LL -> H1 candle closes above LH, protected low holds)
+            if (bestBearishHl != null && bestBearishBrkIdx >= 0) {
+                h1Direction = "FALL"
+                chochLevel = bestBearishHl.second
+                chochIndex = bestBearishBrkIdx
+                protectedHighIdx = bestBearishHhIdx
+            }
+            
+
+                      // Scan recent swings and pick the TRUE structural LH (highest LH, not minor internal wicks)
+            var bestBullishLh: Pair<Int, Double>? = null
+            var bestBullishBrkIdx = -1
+            var bestBullishLlIdx = -1
+
             for (i in highs.lastIndex downTo maxOf(1, highs.lastIndex - 8)) {
                 val lh = highs[i]
                 val prevH = highs[i - 1]
@@ -2537,23 +2552,27 @@ indexStatusViews[symbol]?.apply {
                         closed[idx].close > lh.second && closed[idx].epoch > invalidatedAfter
                     } ?: continue
 
-                    if (brkIdx <= chochIndex) break // Keep whichever CHoCH occurred more recently
-
                     val swingLowAfterChoch = lows.lastOrNull { it.first >= ll.first && it.first <= brkIdx } ?: ll
                     val protectedLowPrice = closed[swingLowAfterChoch.first].low
 
-                    // Ensure protected swing low was NOT broken after the CHoCH
                     if (closed.drop(brkIdx + 1).none { it.close < protectedLowPrice }) {
-                        h1Direction = "RISE"
-                        chochLevel = lh.second
-                        chochIndex = brkIdx
-                        protectedLowIdx = swingLowAfterChoch.first
-                        protectedHighIdx = -1
-                        break
+                        if (bestBullishLh == null || lh.second > bestBullishLh.second) {
+                            bestBullishLh = lh
+                            bestBullishBrkIdx = brkIdx
+                            bestBullishLlIdx = swingLowAfterChoch.first
+                        }
                     }
                 }
             }
 
+            if (bestBullishLh != null && bestBullishBrkIdx > chochIndex) {
+                h1Direction = "RISE"
+                chochLevel = bestBullishLh.second
+                chochIndex = bestBullishBrkIdx
+                protectedLowIdx = bestBullishLlIdx
+                protectedHighIdx = -1
+            }
+            
             if (h1Direction.isBlank() || chochIndex < 0) return
 
             val chochEpoch = closed[chochIndex].epoch
