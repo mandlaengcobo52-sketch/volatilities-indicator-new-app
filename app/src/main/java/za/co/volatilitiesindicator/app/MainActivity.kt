@@ -2591,17 +2591,16 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_choch_epoch_$symbol", chochEpoch)
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()
-            // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
-            // For Bearish: BOS level is the lowest low between the origin swing high and the CHoCH candle (e.g. 75.0416).
-            // For Bullish: BOS level is the highest high between the origin swing low and the CHoCH candle.
+                       // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
+            // Captures both the prior major swing (e.g. 75.0416) and the pre-CHoCH leg extreme.
             val (fineHighs, fineLows) = confirmedSwings(closed)
             var bosLevel = 0.0
             var bosIndex = -1
             if (h1Direction == "FALL") {
+                val priorSwingLow = fineLows.lastOrNull { it.first < chochIndex }?.second
                 val legStart = protectedHighIdx.coerceAtLeast(0)
-                val legSlice = closed.subList(legStart, (chochIndex + 1).coerceAtMost(closed.size))
-                val structuralLowBeforeChoch = legSlice.minOfOrNull { it.low } ?: return
-                bosLevel = structuralLowBeforeChoch
+                val legLow = closed.subList(legStart, chochIndex.coerceAtLeast(legStart + 1)).minOfOrNull { it.low }
+                bosLevel = listOfNotNull(priorSwingLow, legLow).minOrNull() ?: return
                 val bosCandleIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
                     closed[idx].close < bosLevel
                 } ?: return
@@ -2614,10 +2613,10 @@ indexStatusViews[symbol]?.apply {
                     h1SwingHighEpoch[symbol] = closed[originHigh.first].epoch
                 }
             } else {
+                val priorSwingHigh = fineHighs.lastOrNull { it.first < chochIndex }?.second
                 val legStart = protectedLowIdx.coerceAtLeast(0)
-                val legSlice = closed.subList(legStart, (chochIndex + 1).coerceAtMost(closed.size))
-                val structuralHighBeforeChoch = legSlice.maxOfOrNull { it.high } ?: return
-                bosLevel = structuralHighBeforeChoch
+                val legHigh = closed.subList(legStart, chochIndex.coerceAtLeast(legStart + 1)).maxOfOrNull { it.high }
+                bosLevel = listOfNotNull(priorSwingHigh, legHigh).maxOrNull() ?: return
                 val bosCandleIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
                     closed[idx].close > bosLevel
                 } ?: return
@@ -2630,6 +2629,7 @@ indexStatusViews[symbol]?.apply {
                     h1SwingLowEpoch[symbol] = closed[originLow.first].epoch
                 }
             }
+            
             
 val bosEpoch = closed[bosIndex].epoch
 h1BosLevel[symbol] = bosLevel
