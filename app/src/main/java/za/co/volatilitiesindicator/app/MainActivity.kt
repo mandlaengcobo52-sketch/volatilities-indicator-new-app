@@ -2623,20 +2623,22 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
 return
 }
 // STAGE 3: Identify Bearish / Bullish 1H OB (last opposing candle before the BOS displacement leg)
-val obSearchStart = (bosIndex - 12).coerceAtLeast(0)
-val originIndex = (bosIndex - 1 downTo obSearchStart).firstOrNull { i ->
-val c = closed[i]
-if (h1Direction == "FALL") c.close >  else c.close < c.open
-} ?: run {
-runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-return
-}
-val origin = closed[originIndex]
-val prevOrigin = closed.getOrNull(originIndex - 1)
-val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && (
-(h1Direction == "FALL" && prevOrigin.close > ) ||
-(h1Direction == "RISE" && prevOrigin.close < )
-)
+            val obSearchStart = (bosIndex - 12).coerceAtLeast(0)
+            val originIndex = (bosIndex - 1 downTo obSearchStart).firstOrNull { i ->
+                val c = closed[i]
+                if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+            } ?: run {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+
+            val origin = closed[originIndex]
+            val prevOrigin = closed.getOrNull(originIndex - 1)
+            val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && (
+                (h1Direction == "FALL" && prevOrigin.close > prevOrigin.open) ||
+                (h1Direction == "RISE" && prevOrigin.close < prevOrigin.open)
+            )
+            
 val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
 val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
 // Inside Stage 3 of evaluateH1OrderBlock, right after computing obLow and obHigh:
