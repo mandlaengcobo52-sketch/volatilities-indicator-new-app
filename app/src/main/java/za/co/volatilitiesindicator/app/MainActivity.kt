@@ -2395,26 +2395,24 @@ indexStatusViews[symbol]?.apply {
             updateMasterDecisionViews(symbol)
         }
         }
-
+        
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(orderBlocks) {
             if (candles.size < 12) return
             val closed = candles.sortedBy { it.epoch }.dropLast(1)
             if (closed.size < 11) return
 
-            val (highs, lows) = structuralSwings(closed, radius = 2)
+            // FIX 1: Use radius = 1 (confirmedSwings) so recent 1-bar swings are not ignored
+            val (highs, lows) = confirmedSwings(closed)
             val latestClosed = closed.last()
-            val prevClosed = closed[closed.lastIndex - 1]
 
-            // Remove any invalid/corrupted OB
             val staleOb = orderBlocks[symbol]
             if (staleOb != null && (staleOb.invalidated || staleOb.high <= staleOb.low)) {
                 orderBlocks.remove(symbol)
                 saveOrderBlockState(symbol)
             }
 
-            // Invalidate existing H1 structure/OB if 2 consecutive completed H1 candles close beyond the protected strong swing
-                        // Invalidate existing H1 structure/OB when 1 completed H1 candle closes beyond the protected strong swing
+            // Invalidate existing H1 structure/OB if 1 completed H1 candle closes beyond the protected strong swing
             val previousStructure = h1MarketStructure[symbol].orEmpty()
             val structureBreaksOpposite = when {
                 previousStructure.startsWith("BEARISH") ->
@@ -2427,7 +2425,6 @@ indexStatusViews[symbol]?.apply {
                     }
                 else -> false
             }
-            
 
             if (structureBreaksOpposite && latestClosed.epoch > (h1StructureEpoch[symbol] ?: 0L)) {
                 h1StructureInvalidatedAfterEpoch[symbol] = latestClosed.epoch
@@ -2454,7 +2451,7 @@ indexStatusViews[symbol]?.apply {
                 runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
             }
 
-            // Stage 4: Check H1 OB Touch & Invalidation (if completed H1 candle closes past OB far edge)
+            // Stage 4: Check H1 OB Touch & Invalidation
             val active = orderBlocks[symbol]
             if (active != null && !active.consumed) {
                 val subsequentCandles = closed.filter { it.epoch > active.identifiedEpoch }
@@ -2492,86 +2489,79 @@ indexStatusViews[symbol]?.apply {
                 else derivService?.client?.requestHistoricalCandles()
             }
 
-                        // Invalidate any existing Stage 1 H1 CHoCH if a completed H1 candle closes back through the CHoCH level
-            val activeChochDir = if (h1MarketStructure[symbol]?.startsWith("BEARISH") == true) "FALL"
-                                 else if (h1MarketStructure[symbol]?.startsWith("BULLISH") == true) "RISE"
-                                 else ""
-            val activeChochLvl = h1ChochLevel[symbol] ?: 0.0
-            val activeChochEp = h1ChochTime[symbol] ?: 0L
-            if (activeChochDir.isNotBlank() && activeChochLvl > 0.0 && latestClosed.epoch > activeChochEp) {
-                val chochReversed = if (activeChochDir == "FALL") latestClosed.close > activeChochLvl
-                                    else latestClosed.close < activeChochLvl
-                if (chochReversed) {
-                    h1MarketStructure.remove(symbol)
-                    h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
-                    h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-                    h1StructureEpoch.remove(symbol)
-                    tradePrefs.edit()
-                        .remove("h1_structure_$symbol")
-                        .remove("h1_choch_price_$symbol").remove("h1_choch_epoch_$symbol")
-                        .remove("h1_bos_price_$symbol").remove("h1_bos_epoch_$symbol")
-                        .remove("h1_structure_epoch_$symbol")
-                        .apply()
-                    if (orderBlocks.remove(symbol) != null) saveOrderBlockState(symbol)
-                    runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-                }
-            }
-
             if (highs.size < 3 || lows.size < 3) return
             val invalidatedAfter = h1StructureInvalidatedAfterEpoch[symbol] ?: 0L
 
-            // STAGE 1: H1 CHoCH (Check ONLY the most recent swing transition, never days-old history)
+            // FIX 2 & 3: Scan recent swing transitions (last 8 swings) instead of only .last()
             var h1Direction = ""
             var chochLevel = 0.0
             var chochIndex = -1
             var protectedHighIdx = -1
             var protectedLowIdx = -1
 
-            // Most recent Bearish CHoCH (Bullish HH+HL -> H1 candle closes below latest HL)
-            run {
-                val hl = lows.last()
-                val prevL = lows[lows.lastIndex - 1]
-                val hh = highs.lastOrNull { it.first < hl.first }
-                val prevH = if (hh != null) highs.lastOrNull { it.first < hh.first } else null
-                if (hh != null && prevH != null && hh.second > prevH.second && hl.second > prevL.second) {
+            // Scan for most recent Bearish CHoCH (Bullish HH+HL -> H1 candle closes below HL, protected high holds)
+            for (i in lows.lastIndex downTo maxOf(1, lows.lastIndex - 8)) {
+                val hl = lows[i]
+                val prevL = lows[i - 1]
+                val hh = highs.lastOrNull { it.first < hl.first } ?: continue
+                val prevH = highs.lastOrNull { it.first < hh.first } ?: continue
+
+                if (hh.second > prevH.second && hl.second > prevL.second) {
                     val brkIdx = (hl.first + 1..closed.lastIndex).firstOrNull { idx ->
                         closed[idx].close < hl.second && closed[idx].epoch > invalidatedAfter
-                    }
-                    if (brkIdx != null && closed.drop(brkIdx + 1).none { it.close > hl.second }) {
-                        val swingHighAfterChoch = highs.lastOrNull { it.first >= hl.first } ?: hh
+                    } ?: continue
+
+                    val swingHighAfterChoch = highs.lastOrNull { it.first >= hh.first && it.first <= brkIdx } ?: hh
+                    val protectedHighPrice = closed[swingHighAfterChoch.first].high
+
+                    // Ensure protected swing high was NOT broken after the CHoCH
+                    if (closed.drop(brkIdx + 1).none { it.close > protectedHighPrice }) {
                         h1Direction = "FALL"
                         chochLevel = hl.second
                         chochIndex = brkIdx
                         protectedHighIdx = swingHighAfterChoch.first
+                        break
                     }
                 }
             }
 
-            // Most recent Bullish CHoCH (Bearish LH+LL -> H1 candle closes above latest LH)
-            run {
-                val lh = highs.last()
-                val prevH = highs[highs.lastIndex - 1]
-                val ll = lows.lastOrNull { it.first < lh.first }
-                val prevL = if (ll != null) lows.lastOrNull { it.first < ll.first } else null
-                if (ll != null && prevL != null && lh.second < prevH.second && ll.second < prevL.second) {
+            // Scan for most recent Bullish CHoCH (Bearish LH+LL -> H1 candle closes above LH, protected low holds)
+            for (i in highs.lastIndex downTo maxOf(1, highs.lastIndex - 8)) {
+                val lh = highs[i]
+                val prevH = highs[i - 1]
+                val ll = lows.lastOrNull { it.first < lh.first } ?: continue
+                val prevL = lows.lastOrNull { it.first < ll.first } ?: continue
+
+                if (lh.second < prevH.second && ll.second < prevL.second) {
                     val brkIdx = (lh.first + 1..closed.lastIndex).firstOrNull { idx ->
                         closed[idx].close > lh.second && closed[idx].epoch > invalidatedAfter
-                    }
-                    if (brkIdx != null && brkIdx > chochIndex && closed.drop(brkIdx + 1).none { it.close < lh.second }) {
-                        val swingLowAfterChoch = lows.lastOrNull { it.first >= lh.first } ?: ll
+                    } ?: continue
+
+                    if (brkIdx <= chochIndex) break // Keep whichever CHoCH occurred more recently
+
+                    val swingLowAfterChoch = lows.lastOrNull { it.first >= ll.first && it.first <= brkIdx } ?: ll
+                    val protectedLowPrice = closed[swingLowAfterChoch.first].low
+
+                    // Ensure protected swing low was NOT broken after the CHoCH
+                    if (closed.drop(brkIdx + 1).none { it.close < protectedLowPrice }) {
                         h1Direction = "RISE"
                         chochLevel = lh.second
                         chochIndex = brkIdx
                         protectedLowIdx = swingLowAfterChoch.first
+                        protectedHighIdx = -1
+                        break
                     }
                 }
             }
 
             if (h1Direction.isBlank() || chochIndex < 0) return
-            
 
             val chochEpoch = closed[chochIndex].epoch
-            val structureLabel = if (h1Direction == "FALL") "BEARISH (BULLISH → BEARISH CHoCH)" else "BULLISH (BEARISH → BULLISH CHoCH)"
+            val structureLabel = if (h1Direction == "FALL") {
+                "BEARISH (BULLISH → BEARISH CHoCH)"
+            } else {
+                "BULLISH (BEARISH → BULLISH CHoCH)"
+            }
 
             h1MarketStructure[symbol] = structureLabel
             h1ChochLevel[symbol] = chochLevel
@@ -2591,58 +2581,65 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_choch_epoch_$symbol", chochEpoch)
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()
-                        // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
+
+            // FIX 4: STAGE 2 (H1 BOS) - Break of the new swing formed AFTER Stage 1 CHoCH
             var bosLevel = 0.0
             var bosIndex = -1
-            val lookbackStart = (chochIndex - 24).coerceAtLeast(0)
-            val preChochWindow = closed.subList(lookbackStart, chochIndex.coerceAtLeast(lookbackStart + 1))
 
             if (h1Direction == "FALL") {
-                bosLevel = preChochWindow.minOfOrNull { it.low } ?: return
-                bosIndex = (chochIndex..closed.lastIndex).firstOrNull { idx ->
-                    closed[idx].close < bosLevel
-                } ?: return
-            } else {
-                bosLevel = preChochWindow.maxOfOrNull { it.high } ?: return
-                bosIndex = (chochIndex..closed.lastIndex).firstOrNull { idx ->
-                    closed[idx].close > bosLevel
-                } ?: return
-            }
-
-            val bosEpoch = closed[bosIndex].epoch
-            h1BosLevel[symbol] = bosLevel
-            h1BosTime[symbol] = bosEpoch
-            tradePrefs.edit()
-                .putString("h1_bos_price_$symbol", bosLevel.toString())
-                .putLong("h1_bos_epoch_$symbol", bosEpoch)
-                .apply()
-
-            val existing = orderBlocks[symbol]
-            if (existing != null && !existing.invalidated && !existing.consumed) {
-                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-                return
-            }
-
-            // STAGE 3: Identify Bearish / Bullish 1H OB (last opposing candle before the displacement leg)
-            val obSearchStart = (bosIndex - 12).coerceAtLeast(0)
-            val originIndex = (bosIndex - 1 downTo obSearchStart).firstOrNull { i ->
-                val c = closed[i]
-                if (h1Direction == "FALL") c.close > c.open else c.close < c.open
-            } ?: run {
-                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-                return
-            }
-            
-            val origin = closed[originIndex]
-            val prevOrigin = closed.getOrNull(originIndex - 1)
-            val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && (
-                (h1Direction == "FALL" && prevOrigin.close > prevOrigin.open) ||
-                (h1Direction == "RISE" && prevOrigin.close < prevOrigin.open)
-            )
-            val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
-            val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
-            
-// Ensure H1 OB hasn't already failed after BOS
+Use code with caution.
+// Find first swing low formed at or after the CHoCH break, then look for a close below it
+val postChochLow = lows.firstOrNull { it.first >= chochIndex }
+if (postChochLow != null) {
+bosLevel = postChochLow.second
+bosIndex = (postChochLow.first + 1..closed.lastIndex).firstOrNull { idx ->
+closed[idx].close < bosLevel
+} ?: -1
+}
+} else {
+// Find first swing high formed at or after the CHoCH break, then look for a close above it
+val postChochHigh = highs.firstOrNull { it.first >= chochIndex }
+if (postChochHigh != null) {
+bosLevel = postChochHigh.second
+bosIndex = (postChochHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
+closed[idx].close > bosLevel
+} ?: -1
+}
+}
+if (bosIndex < 0) {
+// Stage 1 is confirmed; update UI immediately while waiting for Stage 2 BOS
+runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+return
+}
+val bosEpoch = closed[bosIndex].epoch
+h1BosLevel[symbol] = bosLevel
+h1BosTime[symbol] = bosEpoch
+tradePrefs.edit()
+.putString("h1_bos_price_$symbol", bosLevel.toString())
+.putLong("h1_bos_epoch_$symbol", bosEpoch)
+.apply()
+val existing = orderBlocks[symbol]
+if (existing != null && !existing.invalidated && !existing.consumed) {
+runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+return
+}
+// STAGE 3: Identify Bearish / Bullish 1H OB (last opposing candle before the BOS displacement leg)
+val obSearchStart = (bosIndex - 12).coerceAtLeast(0)
+val originIndex = (bosIndex - 1 downTo obSearchStart).firstOrNull { i ->
+val c = closed[i]
+if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+} ?: run {
+runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+return
+}
+val origin = closed[originIndex]
+val prevOrigin = closed.getOrNull(originIndex - 1)
+val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && (
+(h1Direction == "FALL" && prevOrigin.close > prevOrigin.open) ||
+(h1Direction == "RISE" && prevOrigin.close < prevOrigin.open)
+)
+val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
+val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
 val alreadyBroken = closed.drop(bosIndex + 1).any { c ->
 if (h1Direction == "FALL") c.close > obHigh else c.close < obLow
 }
@@ -2659,7 +2656,6 @@ h1ChochEpoch = chochEpoch,
 h1BosPrice = bosLevel,
 h1BosEpoch = bosEpoch
 )
-// Check if any candle after BOS has already touched the newly identified H1 OB (Stage 4)
 for (c in closed.drop(bosIndex + 1)) {
 if (c.high >= obLow && c.low <= obHigh) {
 created.touched = true
@@ -2670,10 +2666,11 @@ break
 }
 }
 orderBlocks[symbol] = created
-obStatus[symbol] = if (h1Direction == "FALL")
+obStatus[symbol] = if (h1Direction == "FALL") {
 "STAGE 1–3 CONFIRMED · BEARISH 1H OB IDENTIFIED"
-else
+} else {
 "STAGE 1–3 CONFIRMED · BULLISH 1H OB IDENTIFIED"
+}
 freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
 saveOrderBlockState(symbol)
 if (created.touched) {
