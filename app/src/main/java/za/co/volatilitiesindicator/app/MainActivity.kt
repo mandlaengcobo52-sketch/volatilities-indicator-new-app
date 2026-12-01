@@ -2638,11 +2638,11 @@ val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && (
 (h1Direction == "RISE" && prevOrigin.close < prevOrigin.open)
 )
 val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
-val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
-val alreadyBroken = closed.drop(bosIndex + 1).any { c ->
-if (h1Direction == "FALL") c.close > obHigh else c.close < obLow
-}
-if (alreadyBroken) return
+val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high  val alreadyMitigatedOrBroken = closed.drop(bosIndex + 1).any { c ->
+                if (h1Direction == "FALL") c.high >= obLow else c.low <= obHigh
+            }
+            if (alreadyMitigatedOrBroken) return
+            
 val created = OrderBlockState(
 direction = h1Direction,
 low = obLow,
