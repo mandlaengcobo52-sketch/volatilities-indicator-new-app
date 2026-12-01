@@ -201,10 +201,10 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             .commit()
     }
 
-    private fun loadOrderBlockStates() {
-        if (obPrefs.getInt("ob_logic_version", 0) < 3) {
-            obPrefs.edit().clear().putInt("ob_logic_version", 3).commit()
-        }
+            if (obPrefs.getInt("ob_logic_version", 0) < 4) {
+            obPrefs.edit().clear().putInt("ob_logic_version", 4).commit()
+            }
+            
         orderBlocks.clear()
         h1MarketStructure.clear()
         h1ChochLevel.clear(); h1ChochTime.clear()
@@ -2594,7 +2594,7 @@ indexStatusViews[symbol]?.apply {
                         // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
             var bosLevel = 0.0
             var bosIndex = -1
-            val lookbackStart = (chochIndex - 24).coerceAtLeast(0)
+            val lookbackStart = (chochIndex - 48).coerceAtLeast(0)             
             val preChochWindow = closed.subList(lookbackStart, chochIndex.coerceAtLeast(lookbackStart + 1))
 
             if (h1Direction == "FALL") {
