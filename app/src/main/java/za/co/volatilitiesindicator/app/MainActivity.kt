@@ -2635,7 +2635,7 @@ indexStatusViews[symbol]?.apply {
             
 val origin = closed[originIndex]
 val prevOrigin = closed.getOrNull(originIndex - 1)
-val mergeOb = prevOrigin != null && originIndex - 1 >= searchStart && (
+val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && 
 (h1Direction == "FALL" && prevOrigin.close > prevOrigin.open) ||
 (h1Direction == "RISE" && prevOrigin.close < prevOrigin.open)
 )
