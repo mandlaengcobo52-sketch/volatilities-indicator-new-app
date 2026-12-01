@@ -3263,7 +3263,8 @@ indexStatusViews[symbol]?.apply {
         content.addView(space(10))
         content.addView(divider())
         content.addView(space(14))
-        content.addView(text("TRADE HISTORY", 17f, Color.WHITE, true))
+        content.addView(text("TRADE HISTORY", 17f, gold, true))
+                
 content.addView(text("Completed original contracts.", 12f, whiteText))
 content.addView(space(8))
 
@@ -3289,18 +3290,13 @@ content.addView(space(8))
             content.addView(text("No completed trades yet.", 12f, muted))
         } else {
             closedPositions.forEach { p ->
-                val c = card(indexNameColor(p.symbol))
-                c.addView(text("${displayIndexName(p.symbol)} · ${p.role}", 14f, indexNameColor(p.symbol), true))
-                c.addView(text("DIRECTION: ${p.direction}", 14f, if (p.direction == "RISE") green else red, true))
-                c.addView(text("Stake: ${formatMoney(p.stake)}", 13f, Color.WHITE))
+                c.addView(text("Stake: ${formatMoney(p.stake)}", 13f, gold))
                 c.addView(space(5))
-                c.addView(text(entrySignalAuditText(p), 11.5f, Color.WHITE, true))
+                c.addView(text(entrySignalAuditText(p), 11.5f, gold, true))
                 c.addView(text("FINAL P/L: ${formatMoney(p.profit)}", 14f, if (p.profit >= 0.0) green else red, true))
                 val closedText = if (p.closedAt > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(p.closedAt * 1000L)) else "Time unavailable"
-                c.addView(text("Closed: $closedText", 11f, Color.WHITE))
-                content.addView(c)
-                content.addView(space(8))
-            }
+                c.addView(text("Closed: $closedText", 11f, gold))
+                
         }
         tradeStatusView = text(if (accountConnected) "EXECUTION CONNECTED" else "CONNECT A DERIV ACCOUNT TO ENABLE EXECUTION", 12f, if (accountConnected) green else amber, true)
         content.addView(tradeStatusView)
