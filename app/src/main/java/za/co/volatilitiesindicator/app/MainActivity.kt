@@ -1630,12 +1630,13 @@ indexStatusViews[symbol]?.apply {
         val directions = running.map { it.direction }.distinct()
         return "TRADE RUNNING · " + directions.joinToString(" + ")
     }
-                private fun reconcileRestoredOriginalPairs(symbolHint: String = "") {
+        private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         synchronized(orderBlocks) {
-            val targetSymbols = if (symbolHint.isNotBlank()) listOf(symbolHint) else indexes
+            val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
             targetSymbols.forEach { sym ->
-                val activeList = positions[sym].orEmpty()
-                val hasActive = activeList.any { it.status == "OPEN" || it.status == "CLOSING" }
+                val hasActive = positions.values.any { pos ->
+                    pos.symbol == sym && (pos.status == "OPEN" || pos.status == "CLOSING")
+                }
                 if (hasActive) {
                     orderBlocks[sym]?.let { ob ->
                         if (!ob.consumed) {
@@ -1646,9 +1647,7 @@ indexStatusViews[symbol]?.apply {
                 }
             }
         }
-                }
-                
-
+        }
     private fun formatAuditTimestamp(epochSeconds: Long): String {
         if (epochSeconds <= 0L) return "TIME NOT RECORDED"
         val formatter = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
