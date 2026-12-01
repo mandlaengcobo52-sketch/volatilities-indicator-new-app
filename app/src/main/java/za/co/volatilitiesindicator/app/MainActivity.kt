@@ -2592,22 +2592,23 @@ indexStatusViews[symbol]?.apply {
                 val postChochLows = lows.filter { it.first >= chochIndex && it.first < closed.lastIndex }
                 val targetLow = postChochLows.minByOrNull { it.second }
                 if (targetLow != null) {
-                    bosLevel = targetLow.second
-                    bosIndex = (targetLow.first + 1..closed.lastIndex).firstOrNull { idx ->
-                        closed[idx].close < bosLevel
-                    } ?: -1
-                }
+                    var bosLevel = 0.0
+            var bosIndex = -1
+            val lookbackStart = (chochIndex - 24).coerceAtLeast(0)
+            val preChochWindow = closed.subList(lookbackStart, chochIndex.coerceAtLeast(lookbackStart + 1))
+
+            if (h1Direction == "FALL") {
+                bosLevel = preChochWindow.minOfOrNull { it.low } ?: return
+                bosIndex = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                    closed[idx].close < bosLevel
+                } ?: return
             } else {
-                // Find the highest structural swing high after the CHoCH break, then wait for a close above it
-                val postChochHighs = highs.filter { it.first >= chochIndex && it.first < closed.lastIndex }
-                val targetHigh = postChochHighs.maxByOrNull { it.second }
-                if (targetHigh != null) {
-                    bosLevel = targetHigh.second
-                    bosIndex = (targetHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
-                        closed[idx].close > bosLevel
-                    } ?: -1
-                }
+                bosLevel = preChochWindow.maxOfOrNull { it.high } ?: return
+                bosIndex = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                    closed[idx].close > bosLevel
+                } ?: return
             }
+            
             
 } else {
 // Find first swing high formed at or after the CHoCH break, then look for a close above it
