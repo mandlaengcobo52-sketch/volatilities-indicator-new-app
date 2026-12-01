@@ -59,7 +59,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private var darkInterface = true
     private val ink: Int get() = if (darkInterface) Color.rgb(242, 246, 244) else Color.rgb(28, 39, 51)
     private val muted: Int get() = if (darkInterface) Color.WHITE else Color.rgb(28, 39, 51)
-    private val whiteText: Int get() = if (darkInterface) Color.WHITE else ink
+    private val whiteText: Int get() = if (darkInterface) Color.WHITE else red
     private val green = Color.rgb(0, 200, 83)
     private val red = Color.rgb(244, 67, 54)
     private val amber: Int get() = if (darkInterface) Color.rgb(255, 214, 0) else Color.rgb(106, 27, 154)
@@ -1453,7 +1453,7 @@ indexStatusViews[symbol]?.apply {
         }
     }
 
-    private fun notificationBar(): View {
+        private fun notificationBar(): View {
         val row = horizontal()
         row.addView(text(selectedTab.uppercase(Locale.US), 13f, gold, true),
             LinearLayout.LayoutParams(0, -2, 1f))
@@ -1464,7 +1464,7 @@ indexStatusViews[symbol]?.apply {
             gravity = Gravity.CENTER
             setTextColor(gold)
             setPadding(dp(13), dp(8), dp(13), dp(8))
-            background = rounded(Color.BLACK, lineColor, 22)
+            background = rounded(if (darkInterface) Color.BLACK else Color.WHITE, if (darkInterface) lineColor else gold, 22)
             contentDescription = "$unread unread notifications"
             setOnClickListener { showNotificationsDialog() }
         }
@@ -1477,8 +1477,10 @@ indexStatusViews[symbol]?.apply {
         val unread = appNotifications.count { !it.read }
         notificationBellView?.text = if (unread > 0) "🔔 $unread" else "🔔"
         notificationBellView?.setTextColor(gold)
+        notificationBellView?.background = rounded(if (darkInterface) Color.BLACK else Color.WHITE, if (darkInterface) lineColor else gold, 22)
         notificationBellView?.contentDescription = "$unread unread notifications"
     }
+    
 
     private fun showNotificationsDialog() {
         if (appNotifications.isEmpty()) {
@@ -4215,10 +4217,9 @@ content.addView(space(8))
     private fun renderIfHome() {
         if (selectedTab == "Home") render()
     }
-
     private fun pageHeading(title: String, subtitle: String) {
         content.addView(text(title, 21f, gold, true))
-        content.addView(text(subtitle, 13f, Color.WHITE))
+        content.addView(text(subtitle, 13f, whiteText))
         content.addView(space(18))
     }
 
@@ -4230,7 +4231,7 @@ content.addView(space(8))
             LinearLayout.LayoutParams(0, -2, 1f))
         val valueColor = if (label == "Trading account") {
             if (executionMode == "REAL") blue else red
-        } else Color.WHITE
+        } else whiteText
         row.addView(text(value, 13f, valueColor))
         if (action != null) {
             row.isClickable = true
@@ -4243,7 +4244,7 @@ content.addView(space(8))
         }
         return row
     }
-
+    
     private fun showInterfaceDialog() {
         val options = arrayOf("Light", "Dark")
         AlertDialog.Builder(this)
