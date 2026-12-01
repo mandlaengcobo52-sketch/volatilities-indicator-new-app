@@ -2633,14 +2633,15 @@ indexStatusViews[symbol]?.apply {
                 return
             }
             
-val origin = closed[originIndex]
-val prevOrigin = closed.getOrNull(originIndex - 1)
-val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && 
-(h1Direction == "FALL" && prevOrigin.close > prevOrigin.open) ||
-(h1Direction == "RISE" && prevOrigin.close < prevOrigin.open)
-)
-val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
-val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
+            val origin = closed[originIndex]
+            val prevOrigin = closed.getOrNull(originIndex - 1)
+            val mergeOb = prevOrigin != null && originIndex - 1 >= obSearchStart && (
+                (h1Direction == "FALL" && prevOrigin.close > prevOrigin.open) ||
+                (h1Direction == "RISE" && prevOrigin.close < prevOrigin.open)
+            )
+            val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
+            val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
+            
 // Ensure H1 OB hasn't already failed after BOS
 val alreadyBroken = closed.drop(bosIndex + 1).any { c ->
 if (h1Direction == "FALL") c.close > obHigh else c.close < obLow
