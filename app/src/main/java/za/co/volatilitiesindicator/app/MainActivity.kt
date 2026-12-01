@@ -2574,7 +2574,6 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_choch_epoch_$symbol", chochEpoch)
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()         
-val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
             // STAGE 2 (H1 BOS): Must occur strictly AFTER Stage 1 CHoCH (chochIndex + 1)
             var bosLevel = 0.0
             var bosIndex = -1
