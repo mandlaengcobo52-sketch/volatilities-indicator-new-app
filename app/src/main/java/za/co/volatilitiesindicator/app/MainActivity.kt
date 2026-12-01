@@ -2403,7 +2403,7 @@ indexStatusViews[symbol]?.apply {
             if (closed.size < 11) return
 
             // FIX 1: Use radius = 1 (confirmedSwings) so recent 1-bar swings are not ignored
-            val (highs, lows) = structuralSwings(closed, radius = 2)
+            val (highs, lows) = structuralSwings(closed, radius = 4)
             val latestClosed = closed.last()
 
             val staleOb = orderBlocks[symbol]
@@ -2575,29 +2575,54 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()
 
-            // FIX 4: STAGE 2 (H1 BOS) - Break of the new swing formed AFTER Stage 1 CHoCH
+                       // STAGE 2 (H1 BOS): Confirm break of post-CHoCH swing OR decisive break of major CHoCH level
             var bosLevel = 0.0
             var bosIndex = -1
 
             if (h1Direction == "FALL") {
-// Find first swing low formed at or after the CHoCH break, then look for a close below it
-val postChochLow = lows.firstOrNull { it.first >= chochIndex }
-if (postChochLow != null) {
-bosLevel = postChochLow.second
-bosIndex = (postChochLow.first + 1..closed.lastIndex).firstOrNull { idx ->
-closed[idx].close < bosLevel
-} ?: -1
-}
-} else {
-// Find first swing high formed at or after the CHoCH break, then look for a close above it
-val postChochHigh = highs.firstOrNull { it.first >= chochIndex }
-if (postChochHigh != null) {
-bosLevel = postChochHigh.second
-bosIndex = (postChochHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
-closed[idx].close > bosLevel
-} ?: -1
-}
-}
+                val postChochLows = lows.filter { it.first >= chochIndex && it.first < closed.lastIndex }
+                val targetLow = postChochLows.minByOrNull { it.second }
+                if (targetLow != null) {
+                    bosLevel = targetLow.second
+                    bosIndex = (targetLow.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close < bosLevel
+                    } ?: -1
+                }
+                if (bosIndex < 0) {
+                    val priorMajorLow = lows.lastOrNull { it.first < chochIndex && it.second <= chochLevel }
+                    if (priorMajorLow != null) {
+                        val majorBreakIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                            closed[idx].close < priorMajorLow.second
+                        } ?: -1
+                        if (majorBreakIdx >= 0) {
+                            bosLevel = priorMajorLow.second
+                            bosIndex = majorBreakIdx
+                        }
+                    }
+                }
+            } else {
+                val postChochHighs = highs.filter { it.first >= chochIndex && it.first < closed.lastIndex }
+                val targetHigh = postChochHighs.maxByOrNull { it.second }
+                if (targetHigh != null) {
+                    bosLevel = targetHigh.second
+                    bosIndex = (targetHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close > bosLevel
+                    } ?: -1
+                }
+                if (bosIndex < 0) {
+                    val priorMajorHigh = highs.lastOrNull { it.first < chochIndex && it.second >= chochLevel }
+                    if (priorMajorHigh != null) {
+                        val majorBreakIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                            closed[idx].close > priorMajorHigh.second
+                        } ?: -1
+                        if (majorBreakIdx >= 0) {
+                            bosLevel = priorMajorHigh.second
+                            bosIndex = majorBreakIdx
+                        }
+                    }
+                }
+            }
+            
 if (bosIndex < 0) {
 // Stage 1 is confirmed; update UI immediately while waiting for Stage 2 BOS
 runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
