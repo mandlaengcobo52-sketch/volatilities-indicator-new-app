@@ -2345,14 +2345,20 @@ indexStatusViews[symbol]?.apply {
             saveOrderBlockState(symbol)
         }
 
+                val prevClosedForBreak = closed[closed.lastIndex - 1]
         val previousStructure = h1MarketStructure[symbol].orEmpty()
         val structureBreaksOpposite = when {
             previousStructure.startsWith("BEARISH") ->
-                (h1SwingHighPrice[symbol] ?: Double.NaN).let { it.isFinite() && latestClosed.close > it }
+                (h1SwingHighPrice[symbol] ?: Double.NaN).let {
+                    it.isFinite() && prevClosedForBreak.close > it && latestClosed.close > it
+                }
             previousStructure.startsWith("BULLISH") ->
-                (h1SwingLowPrice[symbol] ?: Double.NaN).let { it.isFinite() && latestClosed.close < it }
+                (h1SwingLowPrice[symbol] ?: Double.NaN).let {
+                    it.isFinite() && prevClosedForBreak.close < it && latestClosed.close < it
+                }
             else -> false
         }
+        
         if (structureBreaksOpposite && latestClosed.epoch > (h1StructureEpoch[symbol] ?: 0L)) {
             h1StructureInvalidatedAfterEpoch[symbol] = latestClosed.epoch
             h1MarketStructure.remove(symbol)
@@ -2430,17 +2436,27 @@ indexStatusViews[symbol]?.apply {
             (latestHighEpoch > invalidatedAfter && latestLowEpoch > invalidatedAfter)
         if (!replacementSwingsAreFresh) return
 
+                val lastHigh = highs.last()
+        val prevHigh = highs[highs.lastIndex - 1]
+        val lastLow = lows.last()
+        val prevLow = lows[lows.lastIndex - 1]
+        val prevClosed = closed[closed.lastIndex - 1]
+
+        val twoClosesAboveHigh = prevClosed.close > lastHigh.second && latestClosed.close > lastHigh.second
+        val twoClosesBelowLow = prevClosed.close < lastLow.second && latestClosed.close < lastLow.second
+
         val h1Direction = when {
-            highs.last().second > highs[highs.lastIndex - 1].second &&
-                lows.last().second > lows[lows.lastIndex - 1].second -> "RISE"
-            highs.last().second < highs[highs.lastIndex - 1].second &&
-                lows.last().second < lows[lows.lastIndex - 1].second -> "FALL"
-            latestClosed.close > highs.last().second &&
-                lows.last().second > lows[lows.lastIndex - 1].second -> "RISE"
-            latestClosed.close < lows.last().second &&
-                highs.last().second < highs[highs.lastIndex - 1].second -> "FALL"
+            lastHigh.second > prevHigh.second &&
+                lastLow.second > prevLow.second &&
+                (lastHigh.first > lastLow.first || twoClosesAboveHigh) -> "RISE"
+
+            lastHigh.second < prevHigh.second &&
+                lastLow.second < prevLow.second &&
+                (lastLow.first > lastHigh.first || twoClosesBelowLow) -> "FALL"
+
             else -> ""
         }
+        
         if (h1Direction.isBlank()) return
         val structureLabel = if (h1Direction == "RISE") "BULLISH HH + HL" else "BEARISH LH + LL"
         if (invalidatedAfter > 0L) {
