@@ -2366,7 +2366,7 @@ indexStatusViews[symbol]?.apply {
             if (isLow) lows.add(i to candles[i].low)
         }
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
-    }.
+    }
         private val touchedOrderBlockEpochs = mutableMapOf<String, Long>()
         private val touchedOrderBlockRange = mutableMapOf<String, Pair<Double, Double>>()  
         private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
