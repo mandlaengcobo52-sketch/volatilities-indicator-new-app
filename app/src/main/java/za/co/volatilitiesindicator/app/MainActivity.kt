@@ -2591,64 +2591,48 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_choch_epoch_$symbol", chochEpoch)
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()
-                       // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
-            // Captures both the prior major swing (e.g. 75.0416) and the pre-CHoCH leg extreme.
-            val (fineHighs, fineLows) = confirmedSwings(closed)
+                        // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
             var bosLevel = 0.0
             var bosIndex = -1
+            val lookbackStart = (chochIndex - 24).coerceAtLeast(0)
+            val preChochWindow = closed.subList(lookbackStart, chochIndex.coerceAtLeast(lookbackStart + 1))
+
             if (h1Direction == "FALL") {
-                val priorSwingLow = fineLows.lastOrNull { it.first < chochIndex }?.second
-                val legStart = protectedHighIdx.coerceAtLeast(0)
-                val legLow = closed.subList(legStart, chochIndex.coerceAtLeast(legStart + 1)).minOfOrNull { it.low }
-                bosLevel = listOfNotNull(priorSwingLow, legLow).minOrNull() ?: return
-                val bosCandleIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                bosLevel = preChochWindow.minOfOrNull { it.low } ?: return
+                bosIndex = (chochIndex..closed.lastIndex).firstOrNull { idx ->
                     closed[idx].close < bosLevel
                 } ?: return
-                bosIndex = bosCandleIdx
-                val originHigh = fineHighs.lastOrNull { it.first in legStart..bosIndex }
-                    ?: highs.lastOrNull { it.first in legStart..bosIndex }
-                if (originHigh != null) {
-                    protectedHighIdx = originHigh.first
-                    h1SwingHighPrice[symbol] = originHigh.second
-                    h1SwingHighEpoch[symbol] = closed[originHigh.first].epoch
-                }
             } else {
-                val priorSwingHigh = fineHighs.lastOrNull { it.first < chochIndex }?.second
-                val legStart = protectedLowIdx.coerceAtLeast(0)
-                val legHigh = closed.subList(legStart, chochIndex.coerceAtLeast(legStart + 1)).maxOfOrNull { it.high }
-                bosLevel = listOfNotNull(priorSwingHigh, legHigh).maxOrNull() ?: return
-                val bosCandleIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                bosLevel = preChochWindow.maxOfOrNull { it.high } ?: return
+                bosIndex = (chochIndex..closed.lastIndex).firstOrNull { idx ->
                     closed[idx].close > bosLevel
                 } ?: return
-                bosIndex = bosCandleIdx
-                val originLow = fineLows.lastOrNull { it.first in legStart..bosIndex }
-                    ?: lows.lastOrNull { it.first in legStart..bosIndex }
-                if (originLow != null) {
-                    protectedLowIdx = originLow.first
-                    h1SwingLowPrice[symbol] = originLow.second
-                    h1SwingLowEpoch[symbol] = closed[originLow.first].epoch
-                }
+            }
+
+            val bosEpoch = closed[bosIndex].epoch
+            h1BosLevel[symbol] = bosLevel
+            h1BosTime[symbol] = bosEpoch
+            tradePrefs.edit()
+                .putString("h1_bos_price_$symbol", bosLevel.toString())
+                .putLong("h1_bos_epoch_$symbol", bosEpoch)
+                .apply()
+
+            val existing = orderBlocks[symbol]
+            if (existing != null && !existing.invalidated && !existing.consumed) {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+
+            // STAGE 3: Identify Bearish / Bullish 1H OB (last opposing candle before the displacement leg)
+            val obSearchStart = (bosIndex - 12).coerceAtLeast(0)
+            val originIndex = (bosIndex - 1 downTo obSearchStart).firstOrNull { i ->
+                val c = closed[i]
+                if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+            } ?: run {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
             }
             
-            
-val bosEpoch = closed[bosIndex].epoch
-h1BosLevel[symbol] = bosLevel
-h1BosTime[symbol] = bosEpoch
-tradePrefs.edit()
-.putString("h1_bos_price_$symbol", bosLevel.toString())
-.putLong("h1_bos_epoch_$symbol", bosEpoch)
-.apply()
-val existing = orderBlocks[symbol]
-if (existing != null && !existing.invalidated && !existing.consumed) {
-runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-return
-}
-// STAGE 3: Identify Bearish / Bullish 1H OB at the origin of the Stage 2 H1 BOS leg
-val searchStart = (if (h1Direction == "FALL") protectedHighIdx else protectedLowIdx).coerceAtLeast(chochIndex)
-val originIndex = (bosIndex - 1 downTo searchStart.coerceAtLeast(0)).firstOrNull { i ->
-val c = closed[i]
-if (h1Direction == "FALL") c.close > c.open else c.close < c.open
-} ?: return
 val origin = closed[originIndex]
 val prevOrigin = closed.getOrNull(originIndex - 1)
 val mergeOb = prevOrigin != null && originIndex - 1 >= searchStart && (
