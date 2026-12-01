@@ -2591,54 +2591,45 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_choch_epoch_$symbol", chochEpoch)
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()
-
-                                                // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
-            // Must break the structural swing beyond the CHoCH level (priorMajorLow < chochLevel for Bearish,
-            // or priorMajorHigh > chochLevel for Bullish).
+            // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
+            // For Bearish: BOS level is the lowest low between the origin swing high and the CHoCH candle (e.g. 75.0416).
+            // For Bullish: BOS level is the highest high between the origin swing low and the CHoCH candle.
             val (fineHighs, fineLows) = confirmedSwings(closed)
             var bosLevel = 0.0
             var bosIndex = -1
             if (h1Direction == "FALL") {
-                val targetLow = fineLows.lastOrNull { it.first < chochIndex && it.second < chochLevel }
-                    ?: lows.lastOrNull { it.first < chochIndex && it.second < chochLevel }
-                    ?: fineLows.firstOrNull { it.first >= chochIndex && it.second < chochLevel }
-                    ?: return
-                val searchStartIdx = maxOf(chochIndex, targetLow.first + 1)
-                val bosCandleIdx = (searchStartIdx..closed.lastIndex).firstOrNull { idx ->
-                    closed[idx].close < targetLow.second
+                val legStart = protectedHighIdx.coerceAtLeast(0)
+                val legSlice = closed.subList(legStart, (chochIndex + 1).coerceAtMost(closed.size))
+                val structuralLowBeforeChoch = legSlice.minOfOrNull { it.low } ?: return
+                bosLevel = structuralLowBeforeChoch
+                val bosCandleIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                    closed[idx].close < bosLevel
                 } ?: return
-                bosLevel = targetLow.second
                 bosIndex = bosCandleIdx
-                val originHigh = fineHighs.lastOrNull { it.first in (targetLow.first)..bosIndex }
-                    ?: fineHighs.lastOrNull { it.first <= bosIndex }
-                    ?: highs.lastOrNull { it.first <= bosIndex }
+                val originHigh = fineHighs.lastOrNull { it.first in legStart..bosIndex }
+                    ?: highs.lastOrNull { it.first in legStart..bosIndex }
                 if (originHigh != null) {
                     protectedHighIdx = originHigh.first
                     h1SwingHighPrice[symbol] = originHigh.second
                     h1SwingHighEpoch[symbol] = closed[originHigh.first].epoch
                 }
             } else {
-                val targetHigh = fineHighs.lastOrNull { it.first < chochIndex && it.second > chochLevel }
-                    ?: highs.lastOrNull { it.first < chochIndex && it.second > chochLevel }
-                    ?: fineHighs.firstOrNull { it.first >= chochIndex && it.second > chochLevel }
-                    ?: return
-                val searchStartIdx = maxOf(chochIndex, targetHigh.first + 1)
-                val bosCandleIdx = (searchStartIdx..closed.lastIndex).firstOrNull { idx ->
-                    closed[idx].close > targetHigh.second
+                val legStart = protectedLowIdx.coerceAtLeast(0)
+                val legSlice = closed.subList(legStart, (chochIndex + 1).coerceAtMost(closed.size))
+                val structuralHighBeforeChoch = legSlice.maxOfOrNull { it.high } ?: return
+                bosLevel = structuralHighBeforeChoch
+                val bosCandleIdx = (chochIndex..closed.lastIndex).firstOrNull { idx ->
+                    closed[idx].close > bosLevel
                 } ?: return
-                bosLevel = targetHigh.second
                 bosIndex = bosCandleIdx
-                val originLow = fineLows.lastOrNull { it.first in (targetHigh.first)..bosIndex }
-                    ?: fineLows.lastOrNull { it.first <= bosIndex }
-                    ?: lows.lastOrNull { it.first <= bosIndex }
+                val originLow = fineLows.lastOrNull { it.first in legStart..bosIndex }
+                    ?: lows.lastOrNull { it.first in legStart..bosIndex }
                 if (originLow != null) {
                     protectedLowIdx = originLow.first
                     h1SwingLowPrice[symbol] = originLow.second
                     h1SwingLowEpoch[symbol] = closed[originLow.first].epoch
                 }
             }
-            
-            
             
 val bosEpoch = closed[bosIndex].epoch
 h1BosLevel[symbol] = bosLevel
