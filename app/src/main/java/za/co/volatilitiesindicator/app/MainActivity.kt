@@ -2587,7 +2587,6 @@ indexStatusViews[symbol]?.apply {
             var bosIndex = -1
 
             if (h1Direction == "FALL") {
-Use code with caution.
 // Find first swing low formed at or after the CHoCH break, then look for a close below it
 val postChochLow = lows.firstOrNull { it.first >= chochIndex }
 if (postChochLow != null) {
