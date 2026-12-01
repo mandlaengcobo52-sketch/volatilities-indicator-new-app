@@ -2592,18 +2592,18 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()
 
-                                    // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
-            // Confirmed when a completed H1 candle after chochIndex closes past either:
-            // (a) a post-CHoCH pullback swing, OR (b) the major structural swing low/high from the prior leg (e.g. 75.0408).
+                                                // STAGE 2: Break of Structure (BOS) on 1H after Stage 1 H1 CHoCH
+            // Must break the structural swing beyond the CHoCH level (priorMajorLow < chochLevel for Bearish,
+            // or priorMajorHigh > chochLevel for Bullish).
             val (fineHighs, fineLows) = confirmedSwings(closed)
             var bosLevel = 0.0
             var bosIndex = -1
             if (h1Direction == "FALL") {
-                val postLow = fineLows.firstOrNull { it.first >= chochIndex }
-                val priorMajorLow = fineLows.lastOrNull { it.first < chochIndex && it.second < chochLevel }
+                val targetLow = fineLows.lastOrNull { it.first < chochIndex && it.second < chochLevel }
                     ?: lows.lastOrNull { it.first < chochIndex && it.second < chochLevel }
-                val targetLow = postLow ?: priorMajorLow ?: return
-                val searchStartIdx = maxOf(chochIndex + 1, targetLow.first + 1)
+                    ?: fineLows.firstOrNull { it.first >= chochIndex && it.second < chochLevel }
+                    ?: return
+                val searchStartIdx = maxOf(chochIndex, targetLow.first + 1)
                 val bosCandleIdx = (searchStartIdx..closed.lastIndex).firstOrNull { idx ->
                     closed[idx].close < targetLow.second
                 } ?: return
@@ -2618,11 +2618,11 @@ indexStatusViews[symbol]?.apply {
                     h1SwingHighEpoch[symbol] = closed[originHigh.first].epoch
                 }
             } else {
-                val postHigh = fineHighs.firstOrNull { it.first >= chochIndex }
-                val priorMajorHigh = fineHighs.lastOrNull { it.first < chochIndex && it.second > chochLevel }
+                val targetHigh = fineHighs.lastOrNull { it.first < chochIndex && it.second > chochLevel }
                     ?: highs.lastOrNull { it.first < chochIndex && it.second > chochLevel }
-                val targetHigh = postHigh ?: priorMajorHigh ?: return
-                val searchStartIdx = maxOf(chochIndex + 1, targetHigh.first + 1)
+                    ?: fineHighs.firstOrNull { it.first >= chochIndex && it.second > chochLevel }
+                    ?: return
+                val searchStartIdx = maxOf(chochIndex, targetHigh.first + 1)
                 val bosCandleIdx = (searchStartIdx..closed.lastIndex).firstOrNull { idx ->
                     closed[idx].close > targetHigh.second
                 } ?: return
@@ -2637,6 +2637,7 @@ indexStatusViews[symbol]?.apply {
                     h1SwingLowEpoch[symbol] = closed[originLow.first].epoch
                 }
             }
+            
             
             
 val bosEpoch = closed[bosIndex].epoch
