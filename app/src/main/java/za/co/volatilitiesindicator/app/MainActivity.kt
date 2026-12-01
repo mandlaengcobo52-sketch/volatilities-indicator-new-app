@@ -2403,7 +2403,7 @@ indexStatusViews[symbol]?.apply {
             if (closed.size < 11) return
 
             // FIX 1: Use radius = 1 (confirmedSwings) so recent 1-bar swings are not ignored
-            val (highs, lows) = structuralSwings(closed, radius = 3)
+            val (highs, lows) = structuralSwings(closed, radius = 1)
             val latestClosed = closed.last()
 
             val staleOb = orderBlocks[symbol]
