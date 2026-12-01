@@ -2658,25 +2658,124 @@ return
             )
             
 val obLow = if (mergeOb) minOf(origin.low, prevOrigin!!.low) else origin.low
-val obHigh = if (mergeOb) maxOf(origin.high, prevOrigin!!.high) else origin.high
-// Inside Stage 3 of evaluateH1OrderBlock, right after computing obLow and obHigh:
-val alreadyTouchedOrBroken = closed.drop(bosIndex + 1).any { c ->
-    if (h1Direction == "FALL") c.high >= obLow else c.low <= obHigh
-}
-if (alreadyTouchedOrBroken) return
+            // STAGE 2 (H1 BOS): Must occur strictly AFTER Stage 1 CHoCH (chochIndex + 1)
+            var bosLevel = 0.0
+            var bosIndex = -1
 
-val created = OrderBlockState(
-direction = h1Direction,
-low = obLow,
-high = obHigh,
-identifiedEpoch = bosEpoch,
-originEpoch = origin.epoch,
-marketStructure = structureLabel,
-h1ChochPrice = chochLevel,
-h1ChochEpoch = chochEpoch,
-h1BosPrice = bosLevel,
-h1BosEpoch = bosEpoch
-)
+            if (h1Direction == "FALL") {
+                val postChochLows = lows.filter { it.first > chochIndex && it.first < closed.lastIndex }
+                val targetLow = postChochLows.minByOrNull { it.second }
+                if (targetLow != null) {
+                    bosLevel = targetLow.second
+                    bosIndex = (targetLow.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close < bosLevel
+                    } ?: -1
+                }
+                if (bosIndex < 0) {
+                    val priorMajorLow = lows.lastOrNull { it.first < chochIndex && it.second < chochLevel }
+                    if (priorMajorLow != null) {
+                        val majorBreakIdx = (chochIndex + 1..closed.lastIndex).firstOrNull { idx ->
+                            closed[idx].close < priorMajorLow.second
+                        } ?: -1
+                        if (majorBreakIdx > chochIndex) {
+                            bosLevel = priorMajorLow.second
+                            bosIndex = majorBreakIdx
+                        }
+                    }
+                }
+            } else {
+                val postChochHighs = highs.filter { it.first > chochIndex && it.first < closed.lastIndex }
+                val targetHigh = postChochHighs.maxByOrNull { it.second }
+                if (targetHigh != null) {
+                    bosLevel = targetHigh.second
+                    bosIndex = (targetHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close > bosLevel
+                    } ?: -1
+                }
+                if (bosIndex < 0) {
+                    val priorMajorHigh = highs.lastOrNull { it.first < chochIndex && it.second > chochLevel }
+                    if (priorMajorHigh != null) {
+                        val majorBreakIdx = (chochIndex + 1..closed.lastIndex).firstOrNull { idx ->
+                            closed[idx].close > priorMajorHigh.second
+                        } ?: -1
+                        if (majorBreakIdx > chochIndex) {
+                            bosLevel = priorMajorHigh.second
+                            bosIndex = majorBreakIdx
+                        }
+                    }
+                }
+            }
+
+            if (bosIndex <= chochIndex) {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+
+            val bosEpoch = closed[bosIndex].epoch
+            h1BosLevel[symbol] = bosLevel
+            h1BosTime[symbol] = bosEpoch
+            tradePrefs.edit()
+                .putString("h1_bos_price_$symbol", bosLevel.toString())
+                .putLong("h1_bos_epoch_$symbol", bosEpoch)
+                .apply()
+
+            val existing = orderBlocks[symbol]
+            if (existing != null && !existing.invalidated && !existing.consumed) {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+
+            // STAGE 3: Scan backward from BOS to find the most recent UNMITIGATED 1H OB
+            val obSearchStart = (bosIndex - 16).coerceAtLeast(0)
+            var foundOb: OrderBlockState? = null
+            var obLow = 0.0
+            var obHigh = 0.0
+
+            for (i in bosIndex - 1 downTo obSearchStart) {
+                val c = closed[i]
+                val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+                if (!isOpposing) continue
+
+                val prevC = closed.getOrNull(i - 1)
+                val mergePrev = prevC != null && (i - 1) >= obSearchStart && (
+                    (h1Direction == "FALL" && prevC.close > prevC.open) ||
+                    (h1Direction == "RISE" && prevC.close < prevC.open)
+                )
+                val candidateLow = if (mergePrev) minOf(c.low, prevC!!.low) else c.low
+                val candidateHigh = if (mergePrev) maxOf(c.high, prevC!!.high) else c.high
+
+                val closedThrough = closed.drop(bosIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
+                }
+                if (closedThrough) continue
+
+                val alreadyMitigated = closed.drop(bosIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.high >= candidateLow else later.low <= candidateHigh
+                }
+                if (alreadyMitigated) continue
+
+                obLow = candidateLow
+                obHigh = candidateHigh
+                foundOb = OrderBlockState(
+                    direction = h1Direction,
+                    low = obLow,
+                    high = obHigh,
+                    identifiedEpoch = bosEpoch,
+                    originEpoch = c.epoch,
+                    marketStructure = structureLabel,
+                    h1ChochPrice = chochLevel,
+                    h1ChochEpoch = chochEpoch,
+                    h1BosPrice = bosLevel,
+                    h1BosEpoch = bosEpoch
+                )
+                break
+            }
+
+            val created = foundOb ?: run {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+            
 for (c in closed.drop(bosIndex + 1)) {
 if (c.high >= obLow && c.low <= obHigh) {
 created.touched = true
