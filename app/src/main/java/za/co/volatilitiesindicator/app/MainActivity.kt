@@ -1838,7 +1838,19 @@ indexStatusViews[symbol]?.apply {
     private fun signalQualificationText(signal: String?): String {
         return if (signal.isNullOrBlank()) "NOT QUALIFIED" else "QUALIFIED · $signal"
     }
-
+    private fun coloredChecklistText(raw: String): CharSequence {
+        val sb = SpannableStringBuilder()
+        val lines = raw.split("\n")
+        lines.forEachIndexed { index, line ->
+            val start = sb.length
+            sb.append(line)
+            val color = if (line.contains("[✓]")) green else amber
+            sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (index < lines.lastIndex) sb.append("\n")
+        }
+        return sb
+    }
+    
     private fun updateRecoveryStatusView(symbol: String) {
         val status = recoveryStatusText(symbol)
         recoveryStatusViews[symbol]?.text = status
@@ -3319,7 +3331,7 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
             indexCard.addView(divider())
             indexCard.addView(space(8))
             indexCard.addView(text("8-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
-            val recoveryView = text(recoveryStatusText(symbol), 11f, amber)
+            val recoveryView = text(coloredChecklistText(recoveryStatusText(symbol)), 11f, amber)           
             recoveryStatusViews[symbol] = recoveryView
             indexCard.addView(recoveryView)
             content.addView(indexCard)
@@ -3417,7 +3429,7 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
                     }
                 }
 
-                val recoveryTradeView = text(recoveryStatusText(symbol), 12f, amber, true)
+             val recoveryTradeView = text(coloredChecklistText(recoveryStatusText(symbol)), 12f, amber, true)            
                 tradeRecoveryStatusViews[symbol] = recoveryTradeView
                 detailsContainer.addView(space(8))
                 detailsContainer.addView(text("TRADE LIFECYCLE", 12f, gold, true))
