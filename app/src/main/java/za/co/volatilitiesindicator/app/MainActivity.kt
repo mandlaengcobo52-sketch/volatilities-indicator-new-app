@@ -62,8 +62,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val whiteText: Int get() = if (darkInterface) Color.WHITE else ink
     private val green = Color.rgb(0, 200, 83)
     private val red = Color.rgb(244, 67, 54)
-    private val amber = Color.rgb(255, 214, 0)
-    private val gold = Color.rgb(255, 214, 0)
+    private val amber: Int get() = if (darkInterface) Color.rgb(255, 214, 0) else Color.rgb(106, 27, 154)
+    private val gold: Int get() = if (darkInterface) Color.rgb(255, 214, 0) else Color.rgb(106, 27, 154)
     private val blue = Color.rgb(33, 150, 243)
     private val pageColor: Int get() = if (darkInterface) Color.rgb(0, 7, 5) else Color.rgb(245, 247, 250)
     private val cardColor: Int get() = if (darkInterface) Color.rgb(5, 25, 18) else Color.WHITE
