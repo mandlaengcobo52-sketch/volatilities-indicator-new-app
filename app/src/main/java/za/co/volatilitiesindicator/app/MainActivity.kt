@@ -93,8 +93,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val levelStatusViews = mutableMapOf<String, TextView>()
     private val highLevelViews = mutableMapOf<String, TextView>()
     private val lowLevelViews = mutableMapOf<String, TextView>()
-    private val recoveryStatusViews = mutableMapOf<String, TextView>()
-    private val tradeRecoveryStatusViews = mutableMapOf<String, TextView>()
+    private val recoveryStatusViews = mutableMapOf<String, LinearLayout>()
+    private val tradeRecoveryStatusViews = mutableMapOf<String, LinearLayout>()
     private val mssStatusViews = mutableMapOf<String, TextView>()
     private val chochStatusViews = mutableMapOf<String, TextView>()
     // Structural break prices captured from the completed H1 candle's confirmed swing levels.
@@ -1851,10 +1851,19 @@ indexStatusViews[symbol]?.apply {
         return sb
     }
     
+        private fun renderChecklistRows(container: LinearLayout?, raw: String, fontSize: Float, bold: Boolean = false) {
+        if (container == null) return
+        container.removeAllViews()
+        raw.split("\n").forEach { line ->
+            val qualified = line.contains("[✓]")
+            container.addView(text(line, fontSize, if (qualified) green else amber, bold || qualified))
+        }
+    }
+
     private fun updateRecoveryStatusView(symbol: String) {
-        val status = recoveryStatusText(symbol)
-        recoveryStatusViews[symbol]?.text = status
-        tradeRecoveryStatusViews[symbol]?.text = status
+        val raw = recoveryStatusText(symbol)
+        renderChecklistRows(recoveryStatusViews[symbol], raw, 11f, false)
+        renderChecklistRows(tradeRecoveryStatusViews[symbol], raw, 12f, true)
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         mssStatusViews[symbol]?.apply {
             text = if (ob == null) "WAITING FOR H1 MARKET STRUCTURE" else
@@ -1868,7 +1877,7 @@ indexStatusViews[symbol]?.apply {
             setTextColor(if ((ob?.chochEpoch ?: 0L) > 0L) green else amber)
         }
     }
-
+    
     private fun formatAuditDateTime(epochSeconds: Long): String {
         if (epochSeconds <= 0L) return "NOT RECORDED"
         val formatter = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
@@ -3326,14 +3335,15 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
             }
             qualifiedStagesViews[symbol] = qualifiedView
             indexCard.addView(qualifiedView)
-            
             indexCard.addView(space(8))
             indexCard.addView(divider())
             indexCard.addView(space(8))
             indexCard.addView(text("8-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
-            val recoveryView = text(coloredChecklistText(recoveryStatusText(symbol)), 11f, amber)           
-            recoveryStatusViews[symbol] = recoveryView
-            indexCard.addView(recoveryView)
+            val recoveryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            renderChecklistRows(recoveryBox, recoveryStatusText(symbol), 11f, false)
+            recoveryStatusViews[symbol] = recoveryBox
+            indexCard.addView(recoveryBox)
+            
             content.addView(indexCard)
             content.addView(space(9))
         }
@@ -3429,8 +3439,10 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
                     }
                 }
 
-             val recoveryTradeView = text(coloredChecklistText(recoveryStatusText(symbol)), 12f, amber, true)            
+                val recoveryTradeView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                renderChecklistRows(recoveryTradeView, recoveryStatusText(symbol), 12f, true)
                 tradeRecoveryStatusViews[symbol] = recoveryTradeView
+                
                 detailsContainer.addView(space(8))
                 detailsContainer.addView(text("TRADE LIFECYCLE", 12f, gold, true))
                 detailsContainer.addView(recoveryTradeView)
