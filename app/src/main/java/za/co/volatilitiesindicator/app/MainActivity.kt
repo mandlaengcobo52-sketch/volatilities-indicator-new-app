@@ -2366,7 +2366,7 @@ indexStatusViews[symbol]?.apply {
             if (isLow) lows.add(i to candles[i].low)
         }
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
-    }
+    }.
         private val touchedOrderBlockEpochs = mutableMapOf<String, Long>()
         private val touchedOrderBlockRange = mutableMapOf<String, Pair<Double, Double>>()  
         private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
@@ -2490,60 +2490,83 @@ indexStatusViews[symbol]?.apply {
                 else derivService?.client?.requestHistoricalCandles()
             }
 
+                        // Invalidate any existing Stage 1 H1 CHoCH if a completed H1 candle closes back through the CHoCH level
+            val activeChochDir = if (h1MarketStructure[symbol]?.startsWith("BEARISH") == true) "FALL"
+                                 else if (h1MarketStructure[symbol]?.startsWith("BULLISH") == true) "RISE"
+                                 else ""
+            val activeChochLvl = h1ChochLevel[symbol] ?: 0.0
+            val activeChochEp = h1ChochTime[symbol] ?: 0L
+            if (activeChochDir.isNotBlank() && activeChochLvl > 0.0 && latestClosed.epoch > activeChochEp) {
+                val chochReversed = if (activeChochDir == "FALL") latestClosed.close > activeChochLvl
+                                    else latestClosed.close < activeChochLvl
+                if (chochReversed) {
+                    h1MarketStructure.remove(symbol)
+                    h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                    h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                    h1StructureEpoch.remove(symbol)
+                    tradePrefs.edit()
+                        .remove("h1_structure_$symbol")
+                        .remove("h1_choch_price_$symbol").remove("h1_choch_epoch_$symbol")
+                        .remove("h1_bos_price_$symbol").remove("h1_bos_epoch_$symbol")
+                        .remove("h1_structure_epoch_$symbol")
+                        .apply()
+                    if (orderBlocks.remove(symbol) != null) saveOrderBlockState(symbol)
+                    runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                }
+            }
+
             if (highs.size < 3 || lows.size < 3) return
             val invalidatedAfter = h1StructureInvalidatedAfterEpoch[symbol] ?: 0L
 
-            // STAGE 1: H1 CHoCH (Change of Character from Bullish -> Bearish or Bearish -> Bullish)
-            // Bearish CHoCH: Prior H1 bullish swing (HH + HL) is broken when H1 closes below the prior Higher Low (HL).
-            // Bullish CHoCH: Prior H1 bearish swing (LH + LL) is broken when H1 closes above the prior Lower High (LH).
+            // STAGE 1: H1 CHoCH (Check ONLY the most recent swing transition, never days-old history)
             var h1Direction = ""
             var chochLevel = 0.0
             var chochIndex = -1
             var protectedHighIdx = -1
             var protectedLowIdx = -1
 
-            // Check most recent Bearish CHoCH (Bullish -> Bearish)
-            for (lIdx in lows.lastIndex downTo 1) {
-                val hl = lows[lIdx]
-                val prevL = lows[lIdx - 1]
-                val hh = highs.lastOrNull { it.first < hl.first } ?: continue
-                val prevH = highs.lastOrNull { it.first < hh.first } ?: continue
-                if (hh.second > prevH.second && hl.second > prevL.second) {
-                    // Found prior Bullish trend (HH + HL); look for H1 close breaking below HL (Stage 1 Bearish CHoCH)
+            // Most recent Bearish CHoCH (Bullish HH+HL -> H1 candle closes below latest HL)
+            run {
+                val hl = lows.last()
+                val prevL = lows[lows.lastIndex - 1]
+                val hh = highs.lastOrNull { it.first < hl.first }
+                val prevH = if (hh != null) highs.lastOrNull { it.first < hh.first } else null
+                if (hh != null && prevH != null && hh.second > prevH.second && hl.second > prevL.second) {
                     val brkIdx = (hl.first + 1..closed.lastIndex).firstOrNull { idx ->
                         closed[idx].close < hl.second && closed[idx].epoch > invalidatedAfter
-                    } ?: continue
-                    val swingHighAfterChoch = highs.lastOrNull { it.first >= hl.first } ?: hh
-                    h1Direction = "FALL"
-                    chochLevel = hl.second
-                    chochIndex = brkIdx
-                    protectedHighIdx = swingHighAfterChoch.first
-                    break
+                    }
+                    if (brkIdx != null && closed.drop(brkIdx + 1).none { it.close > hl.second }) {
+                        val swingHighAfterChoch = highs.lastOrNull { it.first >= hl.first } ?: hh
+                        h1Direction = "FALL"
+                        chochLevel = hl.second
+                        chochIndex = brkIdx
+                        protectedHighIdx = swingHighAfterChoch.first
+                    }
                 }
             }
 
-            // Check most recent Bullish CHoCH (Bearish -> Bullish) and pick whichever occurred more recently
-            for (hIdx in highs.lastIndex downTo 1) {
-                val lh = highs[hIdx]
-                val prevH = highs[hIdx - 1]
-                val ll = lows.lastOrNull { it.first < lh.first } ?: continue
-                val prevL = lows.lastOrNull { it.first < ll.first } ?: continue
-                if (lh.second < prevH.second && ll.second < prevL.second) {
+            // Most recent Bullish CHoCH (Bearish LH+LL -> H1 candle closes above latest LH)
+            run {
+                val lh = highs.last()
+                val prevH = highs[highs.lastIndex - 1]
+                val ll = lows.lastOrNull { it.first < lh.first }
+                val prevL = if (ll != null) lows.lastOrNull { it.first < ll.first } else null
+                if (ll != null && prevL != null && lh.second < prevH.second && ll.second < prevL.second) {
                     val brkIdx = (lh.first + 1..closed.lastIndex).firstOrNull { idx ->
                         closed[idx].close > lh.second && closed[idx].epoch > invalidatedAfter
-                    } ?: continue
-                    if (brkIdx > chochIndex) {
+                    }
+                    if (brkIdx != null && brkIdx > chochIndex && closed.drop(brkIdx + 1).none { it.close < lh.second }) {
                         val swingLowAfterChoch = lows.lastOrNull { it.first >= lh.first } ?: ll
                         h1Direction = "RISE"
                         chochLevel = lh.second
                         chochIndex = brkIdx
                         protectedLowIdx = swingLowAfterChoch.first
                     }
-                    break
                 }
             }
 
             if (h1Direction.isBlank() || chochIndex < 0) return
+            
 
             val chochEpoch = closed[chochIndex].epoch
             val structureLabel = if (h1Direction == "FALL") "BEARISH (BULLISH → BEARISH CHoCH)" else "BULLISH (BEARISH → BULLISH CHoCH)"
