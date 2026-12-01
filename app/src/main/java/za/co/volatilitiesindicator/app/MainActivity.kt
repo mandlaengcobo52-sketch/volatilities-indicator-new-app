@@ -1630,18 +1630,24 @@ indexStatusViews[symbol]?.apply {
         val directions = running.map { it.direction }.distinct()
         return "TRADE RUNNING · " + directions.joinToString(" + ")
     }
-            private fun reconcileRestoredOriginalPairs() {
+                private fun reconcileRestoredOriginalPairs(symbolHint: String = "") {
         synchronized(orderBlocks) {
-            positions.filter { it.status == "OPEN" || it.status == "CLOSING" }.forEach { pos ->
-                orderBlocks[pos.symbol]?.let { ob ->
-                    if (!ob.consumed && pos.direction == ob.direction) {
-                        ob.consumed = true
-                        saveOrderBlockState(pos.symbol)
+            val targetSymbols = if (symbolHint.isNotBlank()) listOf(symbolHint) else indexes
+            targetSymbols.forEach { sym ->
+                val activeList = positions[sym].orEmpty()
+                val hasActive = activeList.any { it.status == "OPEN" || it.status == "CLOSING" }
+                if (hasActive) {
+                    orderBlocks[sym]?.let { ob ->
+                        if (!ob.consumed) {
+                            ob.consumed = true
+                            saveOrderBlockState(sym)
+                        }
                     }
                 }
             }
         }
-    }
+                }
+                
 
     private fun formatAuditTimestamp(epochSeconds: Long): String {
         if (epochSeconds <= 0L) return "TIME NOT RECORDED"
