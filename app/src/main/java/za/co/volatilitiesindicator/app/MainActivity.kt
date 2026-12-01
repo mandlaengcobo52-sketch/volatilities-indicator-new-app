@@ -2402,8 +2402,9 @@ indexStatusViews[symbol]?.apply {
             val closed = candles.sortedBy { it.epoch }.dropLast(1)
             if (closed.size < 11) return
 
-            // FIX 1: Use radius = 1 (confirmedSwings) so recent 1-bar swings are not ignored
-            val (highs, lows) = confirmedSwings(closed)
+             // Use radius = 2 (structuralSwings) so H1 CHoCH detects major swing levels
+            val (highs, lows) = structuralSwings(closed, radius = 2)
+            
             val latestClosed = closed.last()
 
             val staleOb = orderBlocks[symbol]
@@ -2582,19 +2583,32 @@ indexStatusViews[symbol]?.apply {
                 .putLong("h1_structure_epoch_$symbol", chochEpoch)
                 .apply()
 
-            // FIX 4: STAGE 2 (H1 BOS) - Break of the new swing formed AFTER Stage 1 CHoCH
+                        // 2. STAGE 2 (H1 BOS): Must break the actual extreme swing formed after the CHoCH
             var bosLevel = 0.0
             var bosIndex = -1
 
             if (h1Direction == "FALL") {
-// Find first swing low formed at or after the CHoCH break, then look for a close below it
-val postChochLow = lows.firstOrNull { it.first >= chochIndex }
-if (postChochLow != null) {
-bosLevel = postChochLow.second
-bosIndex = (postChochLow.first + 1..closed.lastIndex).firstOrNull { idx ->
-closed[idx].close < bosLevel
-} ?: -1
-}
+                // Find the lowest structural swing low after the CHoCH break, then wait for a close below it
+                val postChochLows = lows.filter { it.first >= chochIndex && it.first < closed.lastIndex }
+                val targetLow = postChochLows.minByOrNull { it.second }
+                if (targetLow != null) {
+                    bosLevel = targetLow.second
+                    bosIndex = (targetLow.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close < bosLevel
+                    } ?: -1
+                }
+            } else {
+                // Find the highest structural swing high after the CHoCH break, then wait for a close above it
+                val postChochHighs = highs.filter { it.first >= chochIndex && it.first < closed.lastIndex }
+                val targetHigh = postChochHighs.maxByOrNull { it.second }
+                if (targetHigh != null) {
+                    bosLevel = targetHigh.second
+                    bosIndex = (targetHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close > bosLevel
+                    } ?: -1
+                }
+            }
+            
 } else {
 // Find first swing high formed at or after the CHoCH break, then look for a close above it
 val postChochHigh = highs.firstOrNull { it.first >= chochIndex }
