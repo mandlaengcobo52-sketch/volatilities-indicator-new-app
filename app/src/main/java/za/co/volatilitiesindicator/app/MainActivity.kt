@@ -101,34 +101,56 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val recoveryMssPrice = mutableMapOf<String, Double>()
     private val recoveryChochPrice = mutableMapOf<String, Double>()
     private val recoverySignalClosePrice = mutableMapOf<String, Double>()
-
-    // Eight-stage strategy state is isolated and persisted independently for each index.
+    // Eight-stage SMC strategy state persisted independently per index.
     private data class OrderBlockState(
-        val direction: String, val low: Double, val high: Double, val identifiedEpoch: Long,
+        val direction: String,
+        val low: Double,
+        val high: Double,
+        val identifiedEpoch: Long,
         val originEpoch: Long = identifiedEpoch,
         var marketStructure: String = "",
-        var touched: Boolean = false, var touchedEpoch: Long = 0L,
-        var m15SwingPrice: Double = 0.0, var m15SwingEpoch: Long = 0L,
-        var chochEpoch: Long = 0L, var chochPrice: Double = 0.0,
-        var entryObLow: Double = 0.0, var entryObHigh: Double = 0.0,
-        var entryObEpoch: Long = 0L, var fvgLow: Double = 0.0, var fvgHigh: Double = 0.0,
-        var fvgEpoch: Long = 0L, var entryPrice: Double = 0.0,
-        var marketStructureEpoch: Long = 0L,
-        var swingHighPrice: Double = 0.0, var swingHighEpoch: Long = 0L,
-        var swingLowPrice: Double = 0.0, var swingLowEpoch: Long = 0L,
-        var h1FvgLow: Double = 0.0, var h1FvgHigh: Double = 0.0, var h1FvgEpoch: Long = 0L,
-        var touchedCandleHigh: Double = 0.0, var touchedCandleLow: Double = 0.0,
-        var chochClosePrice: Double = 0.0, var entryEpoch: Long = 0L,
-        var consumed: Boolean = false, var invalidated: Boolean = false
+        // Stage 1: H1 CHoCH (Bullish -> Bearish or Bearish -> Bullish)
+        var h1ChochPrice: Double = 0.0,
+        var h1ChochEpoch: Long = 0L,
+        // Stage 2: H1 Break of Structure (BOS)
+        var h1BosPrice: Double = 0.0,
+        var h1BosEpoch: Long = 0L,
+        // Stage 4: Touch H1 OB
+        var touched: Boolean = false,
+        var touchedEpoch: Long = 0L,
+        var touchedCandleHigh: Double = 0.0,
+        var touchedCandleLow: Double = 0.0,
+        // Stage 5: Initial M15 CHoCH inside H1 OB
+        var m15SwingPrice: Double = 0.0,
+        var m15SwingEpoch: Long = 0L,
+        // Stage 6: Identify M15 OB
+        var entryObLow: Double = 0.0,
+        var entryObHigh: Double = 0.0,
+        var entryObEpoch: Long = 0L,
+        // Stage 7: Retest M15 OB & CHoCH from M15 OB
+        var m15ObTouched: Boolean = false,
+        var m15ObTouchEpoch: Long = 0L,
+        var chochEpoch: Long = 0L,
+        var chochPrice: Double = 0.0,
+        var chochClosePrice: Double = 0.0,
+        // Stage 8: Execution
+        var entryPrice: Double = 0.0,
+        var entryEpoch: Long = 0L,
+        var consumed: Boolean = false,
+        var invalidated: Boolean = false
     )
+
     private val orderBlocks = mutableMapOf<String, OrderBlockState>()
     private val h1MarketStructure = mutableMapOf<String, String>()
+    private val h1ChochLevel = mutableMapOf<String, Double>()
+    private val h1ChochTime = mutableMapOf<String, Long>()
+    private val h1BosLevel = mutableMapOf<String, Double>()
+    private val h1BosTime = mutableMapOf<String, Long>()
     private val h1SwingHighPrice = mutableMapOf<String, Double>()
     private val h1SwingHighEpoch = mutableMapOf<String, Long>()
     private val h1SwingLowPrice = mutableMapOf<String, Double>()
     private val h1SwingLowEpoch = mutableMapOf<String, Long>()
     private val h1StructureEpoch = mutableMapOf<String, Long>()
-    // After a confirmed structure break, require both replacement swings to form later.
     private val h1StructureInvalidatedAfterEpoch = mutableMapOf<String, Long>()
     private val obStatus = mutableMapOf<String, String>()
     private val freshChochDirection = mutableMapOf<String, String>()
@@ -138,27 +160,38 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private fun saveOrderBlockState(symbol: String) {
         val ob = orderBlocks[symbol]
         val e = obPrefs.edit()
-        if (ob == null) e.remove("ob_state_$symbol") else {
+        if (ob == null) {
+            e.remove("ob_state_$symbol")
+        } else {
             val json = JSONObject()
-                .put("direction", ob.direction).put("low", ob.low).put("high", ob.high)
-                .put("identifiedEpoch", ob.identifiedEpoch).put("originEpoch", ob.originEpoch)
+                .put("direction", ob.direction)
+                .put("low", ob.low)
+                .put("high", ob.high)
+                .put("identifiedEpoch", ob.identifiedEpoch)
+                .put("originEpoch", ob.originEpoch)
                 .put("marketStructure", ob.marketStructure)
-                .put("touched", ob.touched).put("touchedEpoch", ob.touchedEpoch)
-                .put("m15SwingPrice", ob.m15SwingPrice).put("m15SwingEpoch", ob.m15SwingEpoch)
-                .put("chochEpoch", ob.chochEpoch).put("chochPrice", ob.chochPrice)
-                .put("entryObLow", ob.entryObLow).put("entryObHigh", ob.entryObHigh)
-                .put("entryObEpoch", ob.entryObEpoch).put("fvgLow", ob.fvgLow)
-                .put("fvgHigh", ob.fvgHigh).put("fvgEpoch", ob.fvgEpoch)
-                .put("entryPrice", ob.entryPrice)
-                .put("marketStructureEpoch", ob.marketStructureEpoch)
-                .put("swingHighPrice", ob.swingHighPrice).put("swingHighEpoch", ob.swingHighEpoch)
-                .put("swingLowPrice", ob.swingLowPrice).put("swingLowEpoch", ob.swingLowEpoch)
-                .put("h1FvgLow", ob.h1FvgLow).put("h1FvgHigh", ob.h1FvgHigh)
-                .put("h1FvgEpoch", ob.h1FvgEpoch)
+                .put("h1ChochPrice", ob.h1ChochPrice)
+                .put("h1ChochEpoch", ob.h1ChochEpoch)
+                .put("h1BosPrice", ob.h1BosPrice)
+                .put("h1BosEpoch", ob.h1BosEpoch)
+                .put("touched", ob.touched)
+                .put("touchedEpoch", ob.touchedEpoch)
                 .put("touchedCandleHigh", ob.touchedCandleHigh)
                 .put("touchedCandleLow", ob.touchedCandleLow)
-                .put("chochClosePrice", ob.chochClosePrice).put("entryEpoch", ob.entryEpoch)
-                .put("consumed", ob.consumed).put("invalidated", ob.invalidated)
+                .put("m15SwingPrice", ob.m15SwingPrice)
+                .put("m15SwingEpoch", ob.m15SwingEpoch)
+                .put("entryObLow", ob.entryObLow)
+                .put("entryObHigh", ob.entryObHigh)
+                .put("entryObEpoch", ob.entryObEpoch)
+                .put("m15ObTouched", ob.m15ObTouched)
+                .put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
+                .put("chochEpoch", ob.chochEpoch)
+                .put("chochPrice", ob.chochPrice)
+                .put("chochClosePrice", ob.chochClosePrice)
+                .put("entryPrice", ob.entryPrice)
+                .put("entryEpoch", ob.entryEpoch)
+                .put("consumed", ob.consumed)
+                .put("invalidated", ob.invalidated)
             e.putString("ob_state_$symbol", json.toString())
         }
         e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
@@ -168,68 +201,85 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             .commit()
     }
 
-        private fun loadOrderBlockStates() {
-                    if (obPrefs.getInt("ob_logic_version", 0) < 2) {
-            obPrefs.edit().clear().putInt("ob_logic_version", 2).commit()
-                    }
-        orderBlocks.clear(); h1MarketStructure.clear(); obStatus.clear()
+    private fun loadOrderBlockStates() {
+        if (obPrefs.getInt("ob_logic_version", 0) < 3) {
+            obPrefs.edit().clear().putInt("ob_logic_version", 3).commit()
+        }
+        orderBlocks.clear()
+        h1MarketStructure.clear()
+        h1ChochLevel.clear(); h1ChochTime.clear()
+        h1BosLevel.clear(); h1BosTime.clear()
+        obStatus.clear()
         h1SwingHighPrice.clear(); h1SwingHighEpoch.clear()
-        h1SwingLowPrice.clear(); h1SwingLowEpoch.clear(); h1StructureEpoch.clear()
+        h1SwingLowPrice.clear(); h1SwingLowEpoch.clear()
+        h1StructureEpoch.clear()
         h1StructureInvalidatedAfterEpoch.clear()
         freshChochDirection.clear(); freshChochEpoch.clear(); freshChochPrice.clear()
+
         indexes.forEach { symbol ->
             tradePrefs.getString("h1_structure_$symbol", null)?.takeIf { it.isNotBlank() }?.let {
                 h1MarketStructure[symbol] = it
             }
+            tradePrefs.getString("h1_choch_price_$symbol", null)?.toDoubleOrNull()?.let { h1ChochLevel[symbol] = it }
+            tradePrefs.getLong("h1_choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1ChochTime[symbol] = it }
+            tradePrefs.getString("h1_bos_price_$symbol", null)?.toDoubleOrNull()?.let { h1BosLevel[symbol] = it }
+            tradePrefs.getLong("h1_bos_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1BosTime[symbol] = it }
             tradePrefs.getString("h1_swing_high_price_$symbol", null)?.toDoubleOrNull()?.let { h1SwingHighPrice[symbol] = it }
             tradePrefs.getLong("h1_swing_high_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1SwingHighEpoch[symbol] = it }
             tradePrefs.getString("h1_swing_low_price_$symbol", null)?.toDoubleOrNull()?.let { h1SwingLowPrice[symbol] = it }
             tradePrefs.getLong("h1_swing_low_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1SwingLowEpoch[symbol] = it }
             tradePrefs.getLong("h1_structure_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1StructureEpoch[symbol] = it }
             tradePrefs.getLong("h1_structure_invalidated_after_$symbol", 0L).takeIf { it > 0L }?.let { h1StructureInvalidatedAfterEpoch[symbol] = it }
+
             val raw = obPrefs.getString("ob_state_$symbol", null)
-            if (!raw.isNullOrBlank()) try {
-                val j = JSONObject(raw)
-                val savedStructure = j.optString("marketStructure")
-                if (savedStructure.isBlank()) {
+            if (!raw.isNullOrBlank()) {
+                try {
+                    val j = JSONObject(raw)
+                    val savedStructure = j.optString("marketStructure")
+                    if (savedStructure.isBlank()) {
+                        obPrefs.edit().remove("ob_state_$symbol").apply()
+                        return@forEach
+                    }
+                    orderBlocks[symbol] = OrderBlockState(
+                        direction = j.getString("direction"),
+                        low = j.getDouble("low"),
+                        high = j.getDouble("high"),
+                        identifiedEpoch = j.getLong("identifiedEpoch"),
+                        originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
+                        marketStructure = savedStructure,
+                        h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
+                        h1ChochEpoch = j.optLong("h1ChochEpoch", 0L),
+                        h1BosPrice = j.optDouble("h1BosPrice", 0.0),
+                        h1BosEpoch = j.optLong("h1BosEpoch", 0L),
+                        touched = j.optBoolean("touched", false),
+                        touchedEpoch = j.optLong("touchedEpoch", 0L),
+                        touchedCandleHigh = j.optDouble("touchedCandleHigh", 0.0),
+                        touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
+                        m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
+                        m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
+                        entryObLow = j.optDouble("entryObLow", 0.0),
+                        entryObHigh = j.optDouble("entryObHigh", 0.0),
+                        entryObEpoch = j.optLong("entryObEpoch", 0L),
+                        m15ObTouched = j.optBoolean("m15ObTouched", false),
+                        m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
+                        chochEpoch = j.optLong("chochEpoch", 0L),
+                        chochPrice = j.optDouble("chochPrice", 0.0),
+                        chochClosePrice = j.optDouble("chochClosePrice", 0.0),
+                        entryPrice = j.optDouble("entryPrice", 0.0),
+                        entryEpoch = j.optLong("entryEpoch", 0L),
+                        consumed = j.optBoolean("consumed", false),
+                        invalidated = j.optBoolean("invalidated", false)
+                    )
+                } catch (_: Exception) {
                     obPrefs.edit().remove("ob_state_$symbol").apply()
-                    return@forEach
                 }
-                orderBlocks[symbol] = OrderBlockState(
-                    direction = j.getString("direction"), low = j.getDouble("low"),
-                    high = j.getDouble("high"), identifiedEpoch = j.getLong("identifiedEpoch"),
-                    originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
-                    marketStructure = savedStructure,
-                    touched = j.optBoolean("touched", false), touchedEpoch = j.optLong("touchedEpoch"),
-                    m15SwingPrice = j.optDouble("m15SwingPrice"),
-                    m15SwingEpoch = j.optLong("m15SwingEpoch"),
-                    chochEpoch = j.optLong("chochEpoch"), chochPrice = j.optDouble("chochPrice"),
-                    entryObLow = j.optDouble("entryObLow"), entryObHigh = j.optDouble("entryObHigh"),
-                    entryObEpoch = j.optLong("entryObEpoch"), fvgLow = j.optDouble("fvgLow"),
-                    fvgHigh = j.optDouble("fvgHigh"), fvgEpoch = j.optLong("fvgEpoch"),
-                    entryPrice = j.optDouble("entryPrice"),
-                    marketStructureEpoch = j.optLong("marketStructureEpoch"),
-                    swingHighPrice = j.optDouble("swingHighPrice"),
-                    swingHighEpoch = j.optLong("swingHighEpoch"),
-                    swingLowPrice = j.optDouble("swingLowPrice"),
-                    swingLowEpoch = j.optLong("swingLowEpoch"),
-                    h1FvgLow = j.optDouble("h1FvgLow"), h1FvgHigh = j.optDouble("h1FvgHigh"),
-                    h1FvgEpoch = j.optLong("h1FvgEpoch"),
-                    touchedCandleHigh = j.optDouble("touchedCandleHigh"),
-                    touchedCandleLow = j.optDouble("touchedCandleLow"),
-                    chochClosePrice = j.optDouble("chochClosePrice"),
-                    entryEpoch = j.optLong("entryEpoch"),
-                    consumed = j.optBoolean("consumed"), invalidated = j.optBoolean("invalidated")
-                )
-            } catch (_: Exception) { obPrefs.edit().remove("ob_state_$symbol").apply() }
+            }
             obPrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
             obPrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
             obPrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
             obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
         }
-        }
-        
-
+    }
     private data class AppNotification(
         val id: Long,
         val page: String,
@@ -2482,7 +2532,6 @@ indexStatusViews[symbol]?.apply {
                 } ?: return
                 bosLevel = postChochLow.second
                 bosIndex = bosCandleIdx
-Use code with caution.
 val originHigh = highs.lastOrNull { it.first in chochIndex..bosIndex }
 if (originHigh != null) {
 protectedHighIdx = originHigh.first
