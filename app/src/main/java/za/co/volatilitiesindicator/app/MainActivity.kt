@@ -1630,6 +1630,25 @@ indexStatusViews[symbol]?.apply {
         val directions = running.map { it.direction }.distinct()
         return "TRADE RUNNING · " + directions.joinToString(" + ")
     }
+            private fun reconcileRestoredOriginalPairs() {
+        synchronized(orderBlocks) {
+            positions.filter { it.status == "OPEN" || it.status == "CLOSING" }.forEach { pos ->
+                orderBlocks[pos.symbol]?.let { ob ->
+                    if (!ob.consumed && pos.direction == ob.direction) {
+                        ob.consumed = true
+                        saveOrderBlockState(pos.symbol)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun formatAuditTimestamp(epochSeconds: Long): String {
+        if (epochSeconds <= 0L) return "TIME NOT RECORDED"
+        val formatter = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+        return formatter.format(java.util.Date(epochSeconds * 1000L))
+    }
+    
     private fun masterDecisionText(symbol: String): String {
         val running = runningDirectionText(symbol)
         if (running != null) return "TRADE RUNNING · $running. Contract is active on Deriv."
