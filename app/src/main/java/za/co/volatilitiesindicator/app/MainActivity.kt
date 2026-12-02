@@ -156,102 +156,43 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val freshChochDirection = mutableMapOf<String, String>()
     private val freshChochEpoch = mutableMapOf<String, Long>()
     private val freshChochPrice = mutableMapOf<String, Double>()
-    private fun obKey(symbol: String, direction: String): String = "$symbol|$direction"
-
-    private fun activeOrderBlocksFor(symbol: String): List<OrderBlockState> =
-        listOf("RISE", "FALL").mapNotNull { dir ->
-            orderBlocks[obKey(symbol, dir)]?.takeIf { !it.invalidated }
-        }
-
-    private fun primaryOrderBlock(symbol: String): OrderBlockState? {
-        val list = activeOrderBlocksFor(symbol)
-        return list.firstOrNull { !it.consumed && it.chochEpoch > 0L }
-            ?: list.firstOrNull { !it.consumed && it.m15SwingEpoch > 0L }
-            ?: list.firstOrNull { !it.consumed && it.touched }
-            ?: list.filter { !it.consumed }.maxByOrNull { it.identifiedEpoch }
-            ?: list.maxByOrNull { it.identifiedEpoch }
-    }
-
-    private fun secondaryOrderBlock(symbol: String): OrderBlockState? {
-        val primary = primaryOrderBlock(symbol) ?: return null
-        return activeOrderBlocksFor(symbol).firstOrNull {
-            !it.consumed && it.direction != primary.direction
-        }
-    }
-
-    private fun serializeOb(ob: OrderBlockState): String = JSONObject()
-        .put("direction", ob.direction)
-        .put("low", ob.low)
-        .put("high", ob.high)
-        .put("identifiedEpoch", ob.identifiedEpoch)
-        .put("originEpoch", ob.originEpoch)
-        .put("marketStructure", ob.marketStructure)
-        .put("h1ChochPrice", ob.h1ChochPrice)
-        .put("h1ChochEpoch", ob.h1ChochEpoch)
-        .put("h1BosPrice", ob.h1BosPrice)
-        .put("h1BosEpoch", ob.h1BosEpoch)
-        .put("touched", ob.touched)
-        .put("touchedEpoch", ob.touchedEpoch)
-        .put("touchedCandleHigh", ob.touchedCandleHigh)
-        .put("touchedCandleLow", ob.touchedCandleLow)
-        .put("m15SwingPrice", ob.m15SwingPrice)
-        .put("m15SwingEpoch", ob.m15SwingEpoch)
-        .put("entryObLow", ob.entryObLow)
-        .put("entryObHigh", ob.entryObHigh)
-        .put("entryObEpoch", ob.entryObEpoch)
-        .put("m15ObTouched", ob.m15ObTouched)
-        .put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
-        .put("chochEpoch", ob.chochEpoch)
-        .put("chochPrice", ob.chochPrice)
-        .put("chochClosePrice", ob.chochClosePrice)
-        .put("entryPrice", ob.entryPrice)
-        .put("entryEpoch", ob.entryEpoch)
-        .put("consumed", ob.consumed)
-        .put("invalidated", ob.invalidated)
-        .toString()
-
-    private fun deserializeOb(raw: String): OrderBlockState? = try {
-        val j = JSONObject(raw)
-        val savedStructure = j.optString("marketStructure")
-        if (savedStructure.isBlank()) null else OrderBlockState(
-            direction = j.getString("direction"),
-            low = j.getDouble("low"),
-            high = j.getDouble("high"),
-            identifiedEpoch = j.getLong("identifiedEpoch"),
-            originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
-            marketStructure = savedStructure,
-            h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
-            h1ChochEpoch = j.optLong("h1ChochEpoch", 0L),
-            h1BosPrice = j.optDouble("h1BosPrice", 0.0),
-            h1BosEpoch = j.optLong("h1BosEpoch", 0L),
-            touched = j.optBoolean("touched", false),
-            touchedEpoch = j.optLong("touchedEpoch", 0L),
-            touchedCandleHigh = j.optDouble("touchedCandleHigh", 0.0),
-            touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
-            m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
-            m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
-            entryObLow = j.optDouble("entryObLow", 0.0),
-            entryObHigh = j.optDouble("entryObHigh", 0.0),
-            entryObEpoch = j.optLong("entryObEpoch", 0L),
-            m15ObTouched = j.optBoolean("m15ObTouched", false),
-            m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
-            chochEpoch = j.optLong("chochEpoch", 0L),
-            chochPrice = j.optDouble("chochPrice", 0.0),
-            chochClosePrice = j.optDouble("chochClosePrice", 0.0),
-            entryPrice = j.optDouble("entryPrice", 0.0),
-            entryEpoch = j.optLong("entryEpoch", 0L),
-            consumed = j.optBoolean("consumed", false),
-            invalidated = j.optBoolean("invalidated", false)
-        )
-    } catch (_: Exception) { null }
 
     private fun saveOrderBlockState(symbol: String) {
+        val ob = orderBlocks[symbol]
         val e = obPrefs.edit()
-        e.remove("ob_state_$symbol")
-        listOf("RISE", "FALL").forEach { dir ->
-            val ob = orderBlocks[obKey(symbol, dir)]
-            if (ob == null) e.remove("ob_state_${symbol}_$dir")
-            else e.putString("ob_state_${symbol}_$dir", serializeOb(ob))
+        if (ob == null) {
+            e.remove("ob_state_$symbol")
+        } else {
+            val json = JSONObject()
+                .put("direction", ob.direction)
+                .put("low", ob.low)
+                .put("high", ob.high)
+                .put("identifiedEpoch", ob.identifiedEpoch)
+                .put("originEpoch", ob.originEpoch)
+                .put("marketStructure", ob.marketStructure)
+                .put("h1ChochPrice", ob.h1ChochPrice)
+                .put("h1ChochEpoch", ob.h1ChochEpoch)
+                .put("h1BosPrice", ob.h1BosPrice)
+                .put("h1BosEpoch", ob.h1BosEpoch)
+                .put("touched", ob.touched)
+                .put("touchedEpoch", ob.touchedEpoch)
+                .put("touchedCandleHigh", ob.touchedCandleHigh)
+                .put("touchedCandleLow", ob.touchedCandleLow)
+                .put("m15SwingPrice", ob.m15SwingPrice)
+                .put("m15SwingEpoch", ob.m15SwingEpoch)
+                .put("entryObLow", ob.entryObLow)
+                .put("entryObHigh", ob.entryObHigh)
+                .put("entryObEpoch", ob.entryObEpoch)
+                .put("m15ObTouched", ob.m15ObTouched)
+                .put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
+                .put("chochEpoch", ob.chochEpoch)
+                .put("chochPrice", ob.chochPrice)
+                .put("chochClosePrice", ob.chochClosePrice)
+                .put("entryPrice", ob.entryPrice)
+                .put("entryEpoch", ob.entryEpoch)
+                .put("consumed", ob.consumed)
+                .put("invalidated", ob.invalidated)
+            e.putString("ob_state_$symbol", json.toString())
         }
         e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
             .putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
@@ -261,19 +202,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     }
 
     private fun loadOrderBlockStates() {
-        if (obPrefs.getInt("ob_logic_version", 0) < 9) {
-            obPrefs.edit().clear().putInt("ob_logic_version", 9).commit()
-            val editor = tradePrefs.edit()
-            indexes.forEach { sym ->
-                editor.remove("h1_structure_$sym")
-                    .remove("h1_choch_price_$sym").remove("h1_choch_epoch_$sym")
-                    .remove("h1_bos_price_$sym").remove("h1_bos_epoch_$sym")
-                    .remove("h1_swing_high_price_$sym").remove("h1_swing_high_epoch_$sym")
-                    .remove("h1_swing_low_price_$sym").remove("h1_swing_low_epoch_$sym")
-                    .remove("h1_structure_epoch_$sym")
-                    .remove("h1_structure_invalidated_after_$sym")
-            }
-            editor.commit()
+        if (obPrefs.getInt("ob_logic_version", 0) < 3) {
+            obPrefs.edit().clear().putInt("ob_logic_version", 3).commit()
         }
         orderBlocks.clear()
         h1MarketStructure.clear()
@@ -301,12 +231,47 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             tradePrefs.getLong("h1_structure_epoch_$symbol", 0L).takeIf { it > 0L }?.let { h1StructureEpoch[symbol] = it }
             tradePrefs.getLong("h1_structure_invalidated_after_$symbol", 0L).takeIf { it > 0L }?.let { h1StructureInvalidatedAfterEpoch[symbol] = it }
 
-            listOf("RISE", "FALL").forEach { dir ->
-                val raw = obPrefs.getString("ob_state_${symbol}_$dir", null)
-                if (!raw.isNullOrBlank()) {
-                    val parsed = deserializeOb(raw)
-                    if (parsed != null) orderBlocks[obKey(symbol, dir)] = parsed
-                    else obPrefs.edit().remove("ob_state_${symbol}_$dir").apply()
+            val raw = obPrefs.getString("ob_state_$symbol", null)
+            if (!raw.isNullOrBlank()) {
+                try {
+                    val j = JSONObject(raw)
+                    val savedStructure = j.optString("marketStructure")
+                    if (savedStructure.isBlank()) {
+                        obPrefs.edit().remove("ob_state_$symbol").apply()
+                        return@forEach
+                    }
+                    orderBlocks[symbol] = OrderBlockState(
+                        direction = j.getString("direction"),
+                        low = j.getDouble("low"),
+                        high = j.getDouble("high"),
+                        identifiedEpoch = j.getLong("identifiedEpoch"),
+                        originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
+                        marketStructure = savedStructure,
+                        h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
+                        h1ChochEpoch = j.optLong("h1ChochEpoch", 0L),
+                        h1BosPrice = j.optDouble("h1BosPrice", 0.0),
+                        h1BosEpoch = j.optLong("h1BosEpoch", 0L),
+                        touched = j.optBoolean("touched", false),
+                        touchedEpoch = j.optLong("touchedEpoch", 0L),
+                        touchedCandleHigh = j.optDouble("touchedCandleHigh", 0.0),
+                        touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
+                        m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
+                        m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
+                        entryObLow = j.optDouble("entryObLow", 0.0),
+                        entryObHigh = j.optDouble("entryObHigh", 0.0),
+                        entryObEpoch = j.optLong("entryObEpoch", 0L),
+                        m15ObTouched = j.optBoolean("m15ObTouched", false),
+                        m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
+                        chochEpoch = j.optLong("chochEpoch", 0L),
+                        chochPrice = j.optDouble("chochPrice", 0.0),
+                        chochClosePrice = j.optDouble("chochClosePrice", 0.0),
+                        entryPrice = j.optDouble("entryPrice", 0.0),
+                        entryEpoch = j.optLong("entryEpoch", 0L),
+                        consumed = j.optBoolean("consumed", false),
+                        invalidated = j.optBoolean("invalidated", false)
+                    )
+                } catch (_: Exception) {
+                    obPrefs.edit().remove("ob_state_$symbol").apply()
                 }
             }
             obPrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
@@ -315,7 +280,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
         }
     }
-    
     private data class AppNotification(
         val id: Long,
         val page: String,
@@ -1666,15 +1630,15 @@ indexStatusViews[symbol]?.apply {
         val directions = running.map { it.direction }.distinct()
         return "TRADE RUNNING · " + directions.joinToString(" + ")
     }
-            private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
+        private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         synchronized(orderBlocks) {
             val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
             targetSymbols.forEach { sym ->
-                val runningDirs = positions.values.filter { pos ->
+                val hasActive = positions.values.any { pos ->
                     pos.symbol == sym && (pos.status == "OPEN" || pos.status == "CLOSING")
-                }.map { it.direction }.toSet()
-                runningDirs.forEach { dir ->
-                    orderBlocks[obKey(sym, dir)]?.let { ob ->
+                }
+                if (hasActive) {
+                    orderBlocks[sym]?.let { ob ->
                         if (!ob.consumed) {
                             ob.consumed = true
                             saveOrderBlockState(sym)
@@ -1683,23 +1647,17 @@ indexStatusViews[symbol]?.apply {
                 }
             }
         }
-            }
-            
+        }
     private fun formatAuditTimestamp(epochSeconds: Long): String {
         if (epochSeconds <= 0L) return "TIME NOT RECORDED"
         val formatter = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
         return formatter.format(java.util.Date(epochSeconds * 1000L))
     }
     
-        private fun masterDecisionText(symbol: String): String {
+    private fun masterDecisionText(symbol: String): String {
         val running = runningDirectionText(symbol)
         if (running != null) return "TRADE RUNNING · $running. Contract is active on Deriv."
-        val ob = primaryOrderBlock(symbol)
-        val otherOb = secondaryOrderBlock(symbol)
-        val otherTag = if (otherOb != null) {
-            val otherLabel = if (otherOb.direction == "RISE") "BULLISH" else "BEARISH"
-            " · ALSO VALID: $otherLabel 1H OB (${formatPrice(symbol, otherOb.low)}–${formatPrice(symbol, otherOb.high)})"
-        } else ""
+        val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val h1ChochOk = (h1ChochTime[symbol] ?: ob?.h1ChochEpoch ?: 0L) > 0L
         val h1BosOk = (h1BosTime[symbol] ?: ob?.h1BosEpoch ?: 0L) > 0L
         val obTypeLabel = when (ob?.direction) {
@@ -1718,18 +1676,18 @@ indexStatusViews[symbol]?.apply {
                 h1ChochOk -> "STAGE 1 H1 CHoCH CONFIRMED · WAITING FOR STAGE 2 H1 BOS"
                 else -> "WAITING FOR STAGE 1 H1 CHoCH (BULLISH ↔ BEARISH)"
             }
-            ob.consumed -> "$obTypeLabel EXECUTED · WAITING FOR NEXT H1 SETUP$otherTag"
-            ob.chochEpoch > 0L -> "STAGE 7 CHoCH FROM $m15ObLabel CONFIRMED · EXECUTING ${ob.direction}$otherTag"
-            ob.entryObEpoch > 0L && ob.m15ObTouched -> "STAGE 6–7 $m15ObLabel TOUCHED · WAITING FOR CHoCH FROM 15M OB$otherTag"
-            ob.entryObEpoch > 0L -> "STAGE 6 $m15ObLabel IDENTIFIED (${formatPrice(symbol, ob.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)}) · WAITING FOR TOUCH$otherTag"
-            ob.m15SwingEpoch > 0L -> "STAGE 5 15M CHoCH CONFIRMED · IDENTIFYING 15M OB$otherTag"
-            ob.touched -> "STAGE 4 $obTypeLabel TOUCHED · WAITING FOR STAGE 5 15M CHoCH$otherTag"
-            else -> "STAGE 3 $obTypeLabel IDENTIFIED (${formatPrice(symbol, ob.low)}–${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH$otherTag"
+            ob.consumed -> "$obTypeLabel EXECUTED · WAITING FOR NEXT H1 SETUP"
+            ob.chochEpoch > 0L -> "STAGE 7 CHoCH FROM $m15ObLabel CONFIRMED · EXECUTING ${ob.direction}"
+            ob.entryObEpoch > 0L && ob.m15ObTouched -> "STAGE 6–7 $m15ObLabel TOUCHED · WAITING FOR CHoCH FROM 15M OB"
+            ob.entryObEpoch > 0L -> "STAGE 6 $m15ObLabel IDENTIFIED (${formatPrice(symbol, ob.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)}) · WAITING FOR TOUCH"
+            ob.m15SwingEpoch > 0L -> "STAGE 5 15M CHoCH CONFIRMED · IDENTIFYING 15M OB"
+            ob.touched -> "STAGE 4 $obTypeLabel TOUCHED · WAITING FOR STAGE 5 15M CHoCH"
+            else -> "STAGE 3 $obTypeLabel IDENTIFIED (${formatPrice(symbol, ob.low)}–${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
         }
-        }
-        
+    }
+
     private fun recoveryStatusText(symbol: String): String {
-        val ob = primaryOrderBlock(symbol)
+        val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
         val chochLvl = ob?.h1ChochPrice?.takeIf { it > 0.0 } ?: h1ChochLevel[symbol] ?: 0.0
@@ -1848,11 +1806,6 @@ indexStatusViews[symbol]?.apply {
         if (s6) confirmed.add("✓ STAGE 6: $m15ObLabel (${formatPrice(symbol, ob!!.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)})")
         if (s7) confirmed.add("✓ STAGE 7: CHoCH FROM $m15ObLabel (${formatPrice(symbol, ob!!.chochClosePrice)})")
         if (s8) confirmed.add("✓ STAGE 8: EXECUTED ${ob?.direction.orEmpty()}")
-        secondaryOrderBlock(symbol)?.let { other ->
-    val otherType = if (other.direction == "RISE") "BULLISH 1H OB" else "BEARISH 1H OB"
-    confirmed.add("◆ OPPOSITE VALID $otherType: ${formatPrice(symbol, other.low)}–${formatPrice(symbol, other.high)} (${if (other.touched) "TOUCHED" else "UNTOUCHED"})")
-        }
-        
 
         return confirmed.joinToString("\n")
     }
@@ -1989,13 +1942,13 @@ indexStatusViews[symbol]?.apply {
             .map { tradeGroupId(it) }
             .toSet()
     }
-
-        private fun evaluateOriginalEntries(symbol: String, quote: Double) {
+    private fun evaluateOriginalEntries(symbol: String, quote: Double) {
         if (!autoTradingEnabled || !accountConnected || dailyCapital <= 0.0 || !quote.isFinite()) return
-        val ob = activeOrderBlocksFor(symbol).firstOrNull { !it.consumed && it.chochEpoch > 0L } ?: return
+        val ob = orderBlocks[symbol] ?: return
+        if (ob.consumed || ob.invalidated || ob.chochEpoch <= 0L) return
 
         val today = utcDayKey(System.currentTimeMillis() / 1000L)
-        val tradeKey = "$today|$symbol|${ob.direction}|H1_M15_CHOCH_EXECUTION"
+        val tradeKey = "$today|$symbol|H1_M15_CHOCH_EXECUTION"
         if (tradeKey in originalTriggered) return
         if (positions.values.any { it.symbol == symbol && it.status != "CLOSED" &&
                 !it.status.startsWith("ERROR") && it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") }) return
@@ -2009,7 +1962,7 @@ indexStatusViews[symbol]?.apply {
             return
         }
 
-        val originalId = "H1-M15-CHOCH-${today}-${symbol}-${ob.direction}-${UUID.randomUUID()}"
+        val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
         val submitted = openPosition(
             symbol, ob.direction, "ORIGINAL", stake, originalId,
             entryMssDirection = ob.marketStructure,
@@ -2028,14 +1981,14 @@ indexStatusViews[symbol]?.apply {
             return
         }
         ob.consumed = true
-        obStatus[symbol] = "M15 CHoCH CONFIRMED · ${ob.direction} ENTRY SUBMITTED"
+        obStatus[symbol] = "M15 CHoCH CONFIRMED · MARKET ENTRY SUBMITTED"
         saveOrderBlockState(symbol)
         originalTriggered.add(tradeKey)
         tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
         addNotification("Trade", "${displayIndexName(symbol)} ${ob.direction} entry submitted",
-            "All eight stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
-        }
-        
+            "All five stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
+    }
+    
     private fun roundStake(value: Double): Double =
         BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
 
@@ -2416,43 +2369,349 @@ indexStatusViews[symbol]?.apply {
     }
         private val touchedOrderBlockEpochs = mutableMapOf<String, Long>()
         private val touchedOrderBlockRange = mutableMapOf<String, Pair<Double, Double>>()  
-private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
-        var anyTouchedNow = false
+        private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         synchronized(orderBlocks) {
-            if (!quote.isFinite()) return
+            val ob = orderBlocks[symbol] ?: return
+            if (ob.invalidated || ob.consumed || ob.touched) return
+            if (!quote.isFinite() || quote < ob.low || quote > ob.high) return
+
             val liveM15 = m15CandlesByIndex[symbol]?.lastOrNull()
             val liveH1 = candlesByIndex[symbol]?.lastOrNull()
             val touchEpoch = (liveM15?.epoch ?: liveH1?.epoch ?: epoch).takeIf { it > 0L }
                 ?: (System.currentTimeMillis() / 1000L)
 
-            listOf("RISE", "FALL").forEach { dir ->
-                val ob = orderBlocks[obKey(symbol, dir)] ?: return@forEach
-                if (ob.invalidated || ob.consumed || ob.touched) return@forEach
-                if (quote >= ob.low && quote <= ob.high) {
-                    ob.touched = true
-                    touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = touchEpoch
-                    touchedOrderBlockRange["$symbol|${ob.identifiedEpoch}"] = ob.touchedCandleHigh to ob.touchedCandleLow
-                    ob.touchedEpoch = touchEpoch
-                    ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
-                    ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
-                    anyTouchedNow = true
-                }
-            }
-            if (anyTouchedNow) saveOrderBlockState(symbol)
+            ob.touched = true
+            touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = touchEpoch
+            touchedOrderBlockRange["$symbol|${ob.identifiedEpoch}"] = ob.touchedCandleHigh to ob.touchedCandleLow
+            ob.touchedEpoch = touchEpoch
+            ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
+            ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
+            saveOrderBlockState(symbol)
         }
 
-        if (anyTouchedNow) {
-            m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-            runOnUiThread {
-                updateRecoveryStatusView(symbol)
-                updateMasterDecisionViews(symbol)
-            }
+        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        runOnUiThread {
+            updateRecoveryStatusView(symbol)
+            updateMasterDecisionViews(symbol)
         }
-}
-saveOrderBlockState(symbol)
-runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-return
-}
+        }
+
+    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+        synchronized(orderBlocks) {
+            if (candles.size < 12) return
+            val closed = candles.sortedBy { it.epoch }.dropLast(1)
+            if (closed.size < 11) return
+
+            // FIX 1: Use radius = 1 (confirmedSwings) so recent 1-bar swings are not ignored
+            val (highs, lows) = structuralSwings(closed, radius = 4)
+            val latestClosed = closed.last()
+
+            val staleOb = orderBlocks[symbol]
+            if (staleOb != null && (staleOb.invalidated || staleOb.high <= staleOb.low)) {
+                orderBlocks.remove(symbol)
+                saveOrderBlockState(symbol)
+            }
+
+            // Invalidate existing H1 structure/OB if 1 completed H1 candle closes beyond the protected strong swing
+            val previousStructure = h1MarketStructure[symbol].orEmpty()
+            val structureBreaksOpposite = when {
+                previousStructure.startsWith("BEARISH") ->
+                    (h1SwingHighPrice[symbol] ?: Double.NaN).let { strongHigh ->
+                        strongHigh.isFinite() && latestClosed.close > strongHigh
+                    }
+                previousStructure.startsWith("BULLISH") ->
+                    (h1SwingLowPrice[symbol] ?: Double.NaN).let { strongLow ->
+                        strongLow.isFinite() && latestClosed.close < strongLow
+                    }
+                else -> false
+            }
+
+            if (structureBreaksOpposite && latestClosed.epoch > (h1StructureEpoch[symbol] ?: 0L)) {
+                h1StructureInvalidatedAfterEpoch[symbol] = latestClosed.epoch
+                h1MarketStructure.remove(symbol)
+                h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                h1SwingHighPrice.remove(symbol); h1SwingHighEpoch.remove(symbol)
+                h1SwingLowPrice.remove(symbol); h1SwingLowEpoch.remove(symbol)
+                h1StructureEpoch.remove(symbol)
+                tradePrefs.edit()
+                    .remove("h1_structure_$symbol")
+                    .remove("h1_choch_price_$symbol").remove("h1_choch_epoch_$symbol")
+                    .remove("h1_bos_price_$symbol").remove("h1_bos_epoch_$symbol")
+                    .remove("h1_swing_high_price_$symbol").remove("h1_swing_high_epoch_$symbol")
+                    .remove("h1_swing_low_price_$symbol").remove("h1_swing_low_epoch_$symbol")
+                    .remove("h1_structure_epoch_$symbol")
+                    .putLong("h1_structure_invalidated_after_$symbol", latestClosed.epoch)
+                    .apply()
+                if (orderBlocks.remove(symbol) != null) {
+                    obStatus[symbol] = "H1 STRONG SWING BROKEN · OLD H1 OB INVALIDATED"
+                    freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
+                    saveOrderBlockState(symbol)
+                }
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+            }
+
+            // Stage 4: Check H1 OB Touch & Invalidation
+            val active = orderBlocks[symbol]
+            if (active != null && !active.consumed) {
+                val subsequentCandles = closed.filter { it.epoch > active.identifiedEpoch }
+                var invalidatedNow = false
+                for (candle in subsequentCandles) {
+                    val broken = if (active.direction == "RISE") candle.close < active.low else candle.close > active.high
+                    if (broken) {
+                        invalidatedNow = true
+                        break
+                    }
+                    if (!active.touched && candle.high >= active.low && candle.low <= active.high) {
+                        active.touched = true
+                        active.touchedEpoch = candle.epoch
+                        active.touchedCandleHigh = candle.high
+                        active.touchedCandleLow = candle.low
+                        saveOrderBlockState(symbol)
+                    }
+                }
+
+                if (invalidatedNow) {
+                    orderBlocks.remove(symbol)
+                    obStatus[symbol] = "H1 ORDER BLOCK INVALIDATED · SCANNING FOR NEW H1 CHOCH"
+                    freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
+                    saveOrderBlockState(symbol)
+                    runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                } else if (active.touched) {
+                    m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+                    runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                }
+            }
+
+            if (orderBlocks[symbol]?.touched == true) {
+                val cachedM15 = m15CandlesByIndex[symbol]
+                if (!cachedM15.isNullOrEmpty()) evaluateFreshM15Choch(symbol, cachedM15)
+                else derivService?.client?.requestHistoricalCandles()
+            }
+
+            if (highs.size < 3 || lows.size < 3) return
+            val invalidatedAfter = h1StructureInvalidatedAfterEpoch[symbol] ?: 0L
+
+            // FIX 2 & 3: Scan recent swing transitions (last 8 swings) instead of only .last()
+            var h1Direction = ""
+            var chochLevel = 0.0
+            var chochIndex = -1
+            var protectedHighIdx = -1
+            var protectedLowIdx = -1
+            // Bearish CHoCH: True Bullish trend has HL BEFORE HH (hl.first < hh.first), then price breaks below HL
+            for (i in lows.lastIndex downTo maxOf(1, lows.lastIndex - 12)) {
+                val hl = lows[i]
+                val prevL = lows[i - 1]
+                val hh = highs.firstOrNull { it.first > hl.first } ?: continue
+                val prevH = highs.lastOrNull { it.first < hl.first } ?: continue
+
+                if (hh.second > prevH.second && hl.second > prevL.second) {
+                    val brkIdx = (hh.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close < hl.second && closed[idx].epoch > invalidatedAfter
+                    } ?: continue
+
+                    val protectedHighPrice = closed[hh.first].high
+                    if (closed.drop(brkIdx + 1).none { it.close > protectedHighPrice }) {
+                        h1Direction = "FALL"
+                        chochLevel = hl.second
+                        chochIndex = brkIdx
+                        protectedHighIdx = hh.first
+                        break
+                    }
+                }
+            }
+
+            // Bullish CHoCH: True Bearish trend has LH BEFORE LL (lh.first < ll.first), then price breaks above LH
+            for (i in highs.lastIndex downTo maxOf(1, highs.lastIndex - 12)) {
+                val lh = highs[i]
+                val prevH = highs[i - 1]
+                val ll = lows.firstOrNull { it.first > lh.first } ?: continue
+                val prevL = lows.lastOrNull { it.first < lh.first } ?: continue
+
+                if (lh.second < prevH.second && ll.second < prevL.second) {
+                    val brkIdx = (ll.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close > lh.second && closed[idx].epoch > invalidatedAfter
+                    } ?: continue
+
+                    if (brkIdx <= chochIndex) break
+
+                    val protectedLowPrice = closed[ll.first].low
+                    if (closed.drop(brkIdx + 1).none { it.close < protectedLowPrice }) {
+                        h1Direction = "RISE"
+                        chochLevel = lh.second
+                        chochIndex = brkIdx
+                        protectedLowIdx = ll.first
+                        protectedHighIdx = -1
+                        break
+                    }
+                }
+            }
+            
+            if (h1Direction.isBlank() || chochIndex < 0) return
+
+            val chochEpoch = closed[chochIndex].epoch
+            val structureLabel = if (h1Direction == "FALL") {
+                "BEARISH (BULLISH → BEARISH CHoCH)"
+            } else {
+                "BULLISH (BEARISH → BULLISH CHoCH)"
+            }
+
+            h1MarketStructure[symbol] = structureLabel
+            h1ChochLevel[symbol] = chochLevel
+            h1ChochTime[symbol] = chochEpoch
+            h1StructureEpoch[symbol] = chochEpoch
+            if (protectedHighIdx >= 0) {
+                h1SwingHighPrice[symbol] = closed[protectedHighIdx].high
+                h1SwingHighEpoch[symbol] = closed[protectedHighIdx].epoch
+            }
+            if (protectedLowIdx >= 0) {
+                h1SwingLowPrice[symbol] = closed[protectedLowIdx].low
+                h1SwingLowEpoch[symbol] = closed[protectedLowIdx].epoch
+            }
+            tradePrefs.edit()
+                .putString("h1_structure_$symbol", structureLabel)
+                .putString("h1_choch_price_$symbol", chochLevel.toString())
+                .putLong("h1_choch_epoch_$symbol", chochEpoch)
+                .putLong("h1_structure_epoch_$symbol", chochEpoch)
+                .apply()         
+            // STAGE 2 (H1 BOS): Must occur strictly AFTER Stage 1 CHoCH (chochIndex + 1)
+            var bosLevel = 0.0
+            var bosIndex = -1
+
+            if (h1Direction == "FALL") {
+                val postChochLows = lows.filter { it.first > chochIndex && it.first < closed.lastIndex }
+                val targetLow = postChochLows.minByOrNull { it.second }
+                if (targetLow != null) {
+                    bosLevel = targetLow.second
+                    bosIndex = (targetLow.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close < bosLevel
+                    } ?: -1
+                }
+                if (bosIndex < 0) {
+                    val priorMajorLow = lows.lastOrNull { it.first < chochIndex && it.second < chochLevel }
+                    if (priorMajorLow != null) {
+                        val majorBreakIdx = (chochIndex + 1..closed.lastIndex).firstOrNull { idx ->
+                            closed[idx].close < priorMajorLow.second
+                        } ?: -1
+                        if (majorBreakIdx > chochIndex) {
+                            bosLevel = priorMajorLow.second
+                            bosIndex = majorBreakIdx
+                        }
+                    }
+                }
+            } else {
+                val postChochHighs = highs.filter { it.first > chochIndex && it.first < closed.lastIndex }
+                val targetHigh = postChochHighs.maxByOrNull { it.second }
+                if (targetHigh != null) {
+                    bosLevel = targetHigh.second
+                    bosIndex = (targetHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
+                        closed[idx].close > bosLevel
+                    } ?: -1
+                }
+                if (bosIndex < 0) {
+                    val priorMajorHigh = highs.lastOrNull { it.first < chochIndex && it.second > chochLevel }
+                    if (priorMajorHigh != null) {
+                        val majorBreakIdx = (chochIndex + 1..closed.lastIndex).firstOrNull { idx ->
+                            closed[idx].close > priorMajorHigh.second
+                        } ?: -1
+                        if (majorBreakIdx > chochIndex) {
+                            bosLevel = priorMajorHigh.second
+                            bosIndex = majorBreakIdx
+                        }
+                    }
+                }
+            }
+
+            if (bosIndex <= chochIndex) {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+
+            val bosEpoch = closed[bosIndex].epoch
+            h1BosLevel[symbol] = bosLevel
+            h1BosTime[symbol] = bosEpoch
+            tradePrefs.edit()
+                .putString("h1_bos_price_$symbol", bosLevel.toString())
+                .putLong("h1_bos_epoch_$symbol", bosEpoch)
+                .apply()
+
+            val existing = orderBlocks[symbol]
+            if (existing != null && !existing.invalidated && !existing.consumed) {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+
+            // STAGE 3: Scan backward from BOS to find the most recent UNMITIGATED 1H OB
+            val obSearchStart = (bosIndex - 16).coerceAtLeast(0)
+            var foundOb: OrderBlockState? = null
+            var obLow = 0.0
+            var obHigh = 0.0
+
+            for (i in bosIndex - 1 downTo obSearchStart) {
+                val c = closed[i]
+                val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+                if (!isOpposing) continue
+
+                val prevC = closed.getOrNull(i - 1)
+                val mergePrev = prevC != null && (i - 1) >= obSearchStart && (
+                    (h1Direction == "FALL" && prevC.close > prevC.open) ||
+                    (h1Direction == "RISE" && prevC.close < prevC.open)
+                )
+                val candidateLow = if (mergePrev) minOf(c.low, prevC!!.low) else c.low
+                val candidateHigh = if (mergePrev) maxOf(c.high, prevC!!.high) else c.high
+
+                val closedThrough = closed.drop(bosIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
+                }
+                if (closedThrough) continue
+
+                val alreadyMitigated = closed.drop(bosIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.high >= candidateLow else later.low <= candidateHigh
+                }
+                if (alreadyMitigated) continue
+
+                obLow = candidateLow
+                obHigh = candidateHigh
+                foundOb = OrderBlockState(
+                    direction = h1Direction,
+                    low = obLow,
+                    high = obHigh,
+                    identifiedEpoch = bosEpoch,
+                    originEpoch = c.epoch,
+                    marketStructure = structureLabel,
+                    h1ChochPrice = chochLevel,
+                    h1ChochEpoch = chochEpoch,
+                    h1BosPrice = bosLevel,
+                    h1BosEpoch = bosEpoch
+                )
+                break
+            }
+
+                        val created = foundOb ?: run {
+                // All 1H OBs for this CHoCH + BOS leg have already been mitigated; invalidate stale CHoCH
+                h1StructureInvalidatedAfterEpoch[symbol] = latestClosed.epoch
+                h1MarketStructure.remove(symbol)
+                h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                h1SwingHighPrice.remove(symbol); h1SwingHighEpoch.remove(symbol)
+                h1SwingLowPrice.remove(symbol); h1SwingLowEpoch.remove(symbol)
+                h1StructureEpoch.remove(symbol)
+                tradePrefs.edit()
+                    .remove("h1_structure_$symbol")
+                    .remove("h1_choch_price_$symbol").remove("h1_choch_epoch_$symbol")
+                    .remove("h1_bos_price_$symbol").remove("h1_bos_epoch_$symbol")
+                    .remove("h1_swing_high_price_$symbol").remove("h1_swing_high_epoch_$symbol")
+                    .remove("h1_swing_low_price_$symbol").remove("h1_swing_low_epoch_$symbol")
+                    .remove("h1_structure_epoch_$symbol")
+                    .putLong("h1_structure_invalidated_after_$symbol", latestClosed.epoch)
+                    .apply()
+                obStatus[symbol] = "ALL 1H OBs MITIGATED · CHoCH INVALIDATED"
+                saveOrderBlockState(symbol)
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+                        }
+                        
+            
 for (c in closed.drop(bosIndex + 1)) {
 if (c.high >= obLow && c.low <= obHigh) {
 created.touched = true
@@ -2462,47 +2721,179 @@ created.touchedCandleLow = c.low
 break
 }
 }
-ob.m15ObTouched = true
-ob.m15ObTouchEpoch = touchCandle?.epoch ?: closed.last().epoch
-anyChanged = true
-}
-if (ob.m15ObTouched && ob.m15ObTouchEpoch > 0L) {
-val fromM15Touch = afterM15Ob.filter { it.epoch >= ob.m15ObTouchEpoch }
-if (fromM15Touch.size >= 2) {
-val reactionLevel = if (ob.direction == "FALL") {
-val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
-(if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).minOf { it.low }
+orderBlocks[symbol] = created
+obStatus[symbol] = if (h1Direction == "FALL") {
+"STAGE 1–3 CONFIRMED · BEARISH 1H OB IDENTIFIED"
 } else {
-val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
-(if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).maxOf { it.high }
+"STAGE 1–3 CONFIRMED · BULLISH 1H OB IDENTIFIED"
 }
-val chochFromObCandle = fromM15Touch.firstOrNull { c ->
-c.epoch >= ob.m15ObTouchEpoch &&
-if (ob.direction == "FALL") c.close < reactionLevel
-else c.close > reactionLevel
-}
-if (chochFromObCandle != null) {
-ob.chochEpoch = chochFromObCandle.epoch
-ob.chochPrice = reactionLevel
-ob.chochClosePrice = chochFromObCandle.close
-ob.entryPrice = chochFromObCandle.close
-ob.entryEpoch = chochFromObCandle.epoch
-freshChochDirection[symbol] = ob.direction
-freshChochEpoch[symbol] = chochFromObCandle.epoch
-freshChochPrice[symbol] = reactionLevel
-anyChanged = true
-}
-}
-}
-}
-if (ob.chochEpoch > 0L) anyReadyToExecute = true
-}
-if (anyChanged) saveOrderBlockState(symbol)
-if (anyReadyToExecute) {
-evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
+freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
+saveOrderBlockState(symbol)
+if (created.touched) {
+m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 }
 runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
 }
+}
+
+    private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
+        val ob = orderBlocks[symbol] ?: return
+        if (ob.consumed || ob.invalidated || candles.size < 6) return
+
+        val closed = candles.sortedBy { it.epoch }.dropLast(1)
+        if (closed.size < 5) return
+        var changed = false
+
+        val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
+        if (!ob.touched && lockedTouchEpoch > 0L) {
+            ob.touched = true
+            ob.touchedEpoch = lockedTouchEpoch
+        }
+        if (!ob.touched || ob.touchedEpoch <= 0L) return
+
+        // Evaluate completed M15 candles from Stage 4 (Touch H1 OB) onwards
+        val afterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(64)
+        if (afterTouch.size < 4) return
+
+        val (m15Highs, m15Lows) = confirmedSwings(afterTouch)
+
+        // STAGE 5: CHoCH on 15m (first internal M15 structure shift in direction of H1 OB)
+        if (ob.m15SwingEpoch == 0L) {
+            val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
+            var choch1Swing: Pair<Int, Double>? = null
+            var choch1Idx = -1
+
+            for (sw in internalSwings.asReversed()) {
+                val swCandle = afterTouch[sw.first]
+                val brkIdx = (sw.first + 1..afterTouch.lastIndex).firstOrNull { idx ->
+                    afterTouch[idx].epoch > swCandle.epoch &&
+                        if (ob.direction == "FALL") afterTouch[idx].close < sw.second
+                        else afterTouch[idx].close > sw.second
+                }
+                if (brkIdx != null) {
+                    choch1Swing = sw
+                    choch1Idx = brkIdx
+                    break
+                }
+            }
+
+            if (choch1Swing != null && choch1Idx > 0) {
+                ob.m15SwingPrice = choch1Swing.second
+                ob.m15SwingEpoch = afterTouch[choch1Idx].epoch
+                changed = true
+
+                // STAGE 6: Identify 15m OB at the origin of the Stage 5 M15 CHoCH leg
+                val originSearchEnd = choch1Swing.first.coerceAtLeast(0)
+                val originSearchStart = (originSearchEnd - 6).coerceAtLeast(0)
+                val m15OriginIdx = (choch1Idx - 1 downTo originSearchStart).firstOrNull { idx ->
+                    val c = afterTouch[idx]
+                    if (ob.direction == "FALL") c.close > c.open else c.close < c.open
+                }
+                if (m15OriginIdx != null) {
+                    val m15Orig = afterTouch[m15OriginIdx]
+                    ob.entryObLow = m15Orig.low
+                    ob.entryObHigh = m15Orig.high
+                    ob.entryObEpoch = m15Orig.epoch
+                }
+            }
+        }
+
+        // Fallback Stage 6 if Stage 5 locked earlier without M15 OB
+        if (ob.m15SwingEpoch > 0L && ob.entryObEpoch == 0L) {
+            val choch1Idx = afterTouch.indexOfFirst { it.epoch == ob.m15SwingEpoch }
+            if (choch1Idx > 0) {
+                val m15OriginIdx = (choch1Idx - 1 downTo (choch1Idx - 6).coerceAtLeast(0)).firstOrNull { idx ->
+                    val c = afterTouch[idx]
+                    if (ob.direction == "FALL") c.close > c.open else c.close < c.open
+                }
+                if (m15OriginIdx != null) {
+                    val m15Orig = afterTouch[m15OriginIdx]
+                    ob.entryObLow = m15Orig.low
+                    ob.entryObHigh = m15Orig.high
+                    ob.entryObEpoch = m15Orig.epoch
+                    changed = true
+                }
+            }
+        }
+
+        // STAGE 7: Retest 15m OB & CHoCH from 15m OB
+        if (ob.entryObEpoch > 0L && ob.entryObHigh > ob.entryObLow && ob.chochEpoch == 0L) {
+            val afterM15Ob = afterTouch.filter { it.epoch > ob.m15SwingEpoch }
+
+            // Check if M15 OB was broken completely without holding
+            val m15ObInvalidated = afterM15Ob.any { c ->
+                if (ob.direction == "FALL") c.close > ob.entryObHigh else c.close < ob.entryObLow
+            }
+            if (m15ObInvalidated) {
+                // Reset Stages 5–7 to scan for a fresh M15 CHoCH + 15m OB inside the H1 OB
+                ob.m15SwingPrice = 0.0
+                ob.m15SwingEpoch = 0L
+                ob.entryObLow = 0.0
+                ob.entryObHigh = 0.0
+                ob.entryObEpoch = 0L
+                ob.m15ObTouched = false
+                ob.m15ObTouchEpoch = 0L
+                saveOrderBlockState(symbol)
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+
+            // Check if price tapped the 15m OB (either on a closed M15 candle or live tick)
+            val touchCandle = afterM15Ob.firstOrNull { c ->
+                c.high >= ob.entryObLow && c.low <= ob.entryObHigh
+            }
+            val livePrice = latestPrices[symbol] ?: Double.NaN
+            val liveTapped = livePrice.isFinite() && livePrice >= ob.entryObLow && livePrice <= ob.entryObHigh
+
+            if (!ob.m15ObTouched && (touchCandle != null || liveTapped)) {
+                ob.m15ObTouched = true
+                ob.m15ObTouchEpoch = touchCandle?.epoch ?: closed.last().epoch
+                changed = true
+            }
+
+            // Once 15m OB is touched, confirm CHoCH from 15m OB (M15 candle closes past the reaction swing after touching 15m OB)
+            if (ob.m15ObTouched && ob.m15ObTouchEpoch > 0L) {
+                val fromM15Touch = afterM15Ob.filter { it.epoch >= ob.m15ObTouchEpoch }
+                if (fromM15Touch.size >= 2) {
+                    val reactionLevel = if (ob.direction == "FALL") {
+                        // Lowest low between Stage 5 break and Stage 7 15m OB touch (or within touch leg)
+                        val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
+                        (if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).minOf { it.low }
+                    } else {
+                        val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
+                        (if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).maxOf { it.high }
+                    }
+
+                    val chochFromObCandle = fromM15Touch.firstOrNull { c ->
+                        c.epoch >= ob.m15ObTouchEpoch &&
+                            if (ob.direction == "FALL") c.close < reactionLevel
+                            else c.close > reactionLevel
+                    }
+
+                    if (chochFromObCandle != null) {
+                        ob.chochEpoch = chochFromObCandle.epoch
+                        ob.chochPrice = reactionLevel
+                        ob.chochClosePrice = chochFromObCandle.close
+                        ob.entryPrice = chochFromObCandle.close
+                        ob.entryEpoch = chochFromObCandle.epoch
+                        freshChochDirection[symbol] = ob.direction
+                        freshChochEpoch[symbol] = chochFromObCandle.epoch
+                        freshChochPrice[symbol] = reactionLevel
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        if (changed) saveOrderBlockState(symbol)
+
+        // STAGE 8: Execution
+        if (ob.chochEpoch > 0L) {
+            evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
+        }
+        runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+    }
+    
     private fun activateAccountMode(mode: String) {
         val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
         if (executionMode == normalized && tradingDayKey.isNotBlank()) return
