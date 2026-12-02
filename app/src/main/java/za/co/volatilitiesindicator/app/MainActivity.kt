@@ -68,21 +68,15 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val pageColor: Int get() = if (darkInterface) Color.rgb(0, 7, 5) else Color.rgb(245, 247, 250)
     private val cardColor: Int get() = if (darkInterface) Color.rgb(5, 25, 18) else Color.WHITE
     private val lineColor: Int get() = green
-
     private lateinit var content: LinearLayout
     private var selectedTab = "Home"
     private var renderedTab = ""
     private var pageScrollView: ScrollView? = null
     private val scrollPositions = mutableMapOf<String, Int>()
     private val settingsPrefs by lazy { getSharedPreferences("vi_settings", MODE_PRIVATE) }
-    // Auto trading defaults ON to preserve the existing automatic execution behaviour.
-    // OFF pauses new original entries but does not affect open contracts.
     private var autoTradingEnabled = true
-
     private val indexes = listOf("R_10", "R_25", "R_50", "R_75", "R_100")
     private val latestPrices = mutableMapOf<String, Double>()
-    // Prevent an older tick from a parallel WebSocket subscription overwriting
-    // a newer quote for the same index.
     private val latestTickEpochs = mutableMapOf<String, Long>()
     private val priceViews = mutableMapOf<String, TextView>()
     private val h1ChartAuditViews = mutableMapOf<String, TextView>()
@@ -97,12 +91,10 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val tradeRecoveryStatusViews = mutableMapOf<String, LinearLayout>()
     private val mssStatusViews = mutableMapOf<String, TextView>()
     private val chochStatusViews = mutableMapOf<String, TextView>()
-    // Structural break prices captured from the completed H1 candle's confirmed swing levels.
     private val recoveryMssPrice = mutableMapOf<String, Double>()
     private val recoveryChochPrice = mutableMapOf<String, Double>()
     private val recoverySignalClosePrice = mutableMapOf<String, Double>()
-    // Eight-stage SMC strategy state persisted independently per index.
-        private data class OrderBlockState(
+    private data class OrderBlockState(
         val direction: String,
         val low: Double,
         val high: Double,
@@ -341,7 +333,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private var codeVerifier = ""
     private var feedPillView: TextView? = null
     private var notificationBellView: TextView? = null
-
     private var derivService: DerivConnectionService? = null
     private var serviceBound = false
     private val candleRefreshHandler = Handler(Looper.getMainLooper())
@@ -368,7 +359,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         var expiryEpoch: Long = 0L,
         var openedAtEpoch: Long = 0L,
         var originalSignalDirection: String = "",
-        // Immutable entry audit: M15 candle epochs are stored as candle-close times.
         var entryMssDirection: String = "",
         var entryMssCloseEpoch: Long = 0L,
         var entryChochDirection: String = "",
@@ -378,15 +368,12 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         var entryLastCandleClosePrice: Double = 0.0,
         var entryLastCandleCloseEpoch: Long = 0L,
         var executionEpoch: Long = 0L,
-        // Trailing state is isolated to this individual Deriv contract.
+
         var trailingActivated: Boolean = false,
         var trailingPeakPercent: Double = 0.0,
         var trailingStopPercent: Double = 0.0,
         var trailingClosePending: Boolean = false,
-        // Latch a rejected protected sale. Do not resubmit on every contract tick;
-        // re-arm only after this contract's P/L recovers above its trailing threshold.
         var trailingCloseRejected: Boolean = false,
-        // Minimum Deriv sale price requested to preserve the protected P/L.
         var trailingCloseFloorPrice: Double = 0.0
     )
 
@@ -397,12 +384,9 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val originalSweepStatus = mutableMapOf<String, String>()
     private val candlesByIndex = mutableMapOf<String, List<DerivApiClient.Candle>>()
     private val originalTriggered = mutableSetOf<String>()
-    // Signal identity is independent for each index and engine and survives rollover/restart.
     private val consumedEngineSignals = mutableSetOf<String>()
     private val recoveryMss = mutableMapOf<String, String>()
     private val recoveryChoch = mutableMapOf<String, String>()
-    // Candle epochs are retained so a pre-existing qualification cannot trigger
-    // recovery before a fresh new direction change is confirmed.
     private val recoveryMssEpoch = mutableMapOf<String, Long>()
     private val recoveryChochEpoch = mutableMapOf<String, Long>()
     private var requestCounter = 7000
@@ -423,7 +407,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     }
     private val insufficientFundsNotified = mutableSetOf<String>()
 
-    // Each Deriv environment has an independent ledger and capital store.
     private val tradePrefs get() = getSharedPreferences(
         "vi_trade_engine_${executionMode.lowercase(Locale.US)}", MODE_PRIVATE
     )
@@ -444,9 +427,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             val tokenKey = if (executionMode == "REAL") "real_token" else "demo_token"
             val savedToken = prefs.getString(tokenKey, "").orEmpty()
 
-            // The foreground service owns the Deriv client, so an Activity recreation
-            // (including device rotation) must restore the UI from the existing socket
-            // instead of treating the account as disconnected.
+         
             if (service.client.isConnected()) {
                 val activeAccountId = service.client.getAccountId()
                 val activeMode = service.client.getAccountType()
