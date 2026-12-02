@@ -1672,7 +1672,7 @@ indexStatusViews[symbol]?.apply {
         return formatter.format(java.util.Date(epochSeconds * 1000L))
         }
         
-    private fun masterDecisionText(symbol: String): String {
+        private fun masterDecisionText(symbol: String): String {
         val running = runningDirectionText(symbol)
         if (running != null) return "TRADE RUNNING · $running. Contract is active on Deriv."
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
@@ -1684,11 +1684,6 @@ indexStatusViews[symbol]?.apply {
             "FALL" -> "BEARISH 1H OB"
             else -> "1H OB"
         }
-        val m15ObLabel = when (ob?.direction) {
-            "RISE" -> "BULLISH 15M OB"
-            "FALL" -> "BEARISH 15M OB"
-            else -> "15M OB"
-        }
         return when {
             ob == null -> when {
                 h1BosOk -> "STAGE 1–3 SWEEP + H1 CHoCH + BOS CONFIRMED · SCANNING FOR 1H OB"
@@ -1697,16 +1692,13 @@ indexStatusViews[symbol]?.apply {
                 else -> "WAITING FOR STAGE 1 H1 LIQUIDITY SWEEP"
             }
             ob.consumed -> "$obTypeLabel EXECUTED · WAITING FOR NEXT H1 SETUP"
-            ob.chochEpoch > 0L -> "STAGE 9 CHoCH FROM $m15ObLabel CONFIRMED · EXECUTING ${ob.direction}"
-            ob.entryObEpoch > 0L && ob.m15ObTouched -> "STAGE 8 $m15ObLabel TOUCHED · WAITING FOR STAGE 9 CHoCH FROM 15M OB"
-            ob.entryObEpoch > 0L -> "STAGE 7 $m15ObLabel IDENTIFIED (${formatPrice(symbol, ob.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)}) · WAITING FOR STAGE 8 TOUCH"
-            ob.m15SwingEpoch > 0L -> "STAGE 6 15M CHoCH CONFIRMED · IDENTIFYING STAGE 7 15M OB"
+            ob.chochEpoch > 0L -> "STAGE 6 15M CHoCH CONFIRMED · EXECUTING ${ob.direction}"
             ob.touched -> "STAGE 5 $obTypeLabel TOUCHED · WAITING FOR STAGE 6 15M CHoCH"
             else -> "STAGE 4 $obTypeLabel IDENTIFIED (${formatPrice(symbol, ob.low)}–${formatPrice(symbol, ob.high)}) · WAITING FOR STAGE 5 TOUCH"
         }
-    }
-
-    private fun recoveryStatusText(symbol: String): String {
+        }
+        
+                private fun recoveryStatusText(symbol: String): String {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
@@ -1723,21 +1715,13 @@ indexStatusViews[symbol]?.apply {
         val s4 = s3 && ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
         val lockedTouchEpoch = ob?.let { touchedOrderBlockEpochs["$symbol|${it.identifiedEpoch}"] } ?: 0L
         val s5 = s4 && (ob?.touched == true || lockedTouchEpoch > 0L)
-        val s6 = s5 && (ob?.m15SwingEpoch ?: 0L) > 0L
-        val s7 = s6 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
-        val s8 = s7 && (ob?.m15ObTouched == true || (ob?.chochEpoch ?: 0L) > 0L)
-        val s9 = s8 && (ob?.chochEpoch ?: 0L) > 0L
-        val s10 = s9 && (ob?.consumed == true || runningDirectionText(symbol) != null)
+        val s6 = s5 && (ob?.chochEpoch ?: 0L) > 0L
+        val s7 = s6 && (ob?.consumed == true || runningDirectionText(symbol) != null)
 
         val obTypeLabel = when (ob?.direction) {
             "RISE" -> "BULLISH 1H OB"
             "FALL" -> "BEARISH 1H OB"
             else -> "1H OB"
-        }
-        val m15ObLabel = when (ob?.direction) {
-            "RISE" -> "BULLISH 15M OB"
-            "FALL" -> "BEARISH 15M OB"
-            else -> "15M OB"
         }
 
         val s1Detail = if (s1) {
@@ -1762,26 +1746,13 @@ indexStatusViews[symbol]?.apply {
         } else "WAITING"
 
         val s6Detail = if (s6) {
-            "15M CHoCH LEVEL ${formatPrice(symbol, ob!!.m15SwingPrice)} @ ${formatAuditTimestamp(ob.m15SwingEpoch)}"
+            "15M CHoCH LEVEL ${formatPrice(symbol, ob!!.chochPrice)} · CLOSE ${formatPrice(symbol, ob.chochClosePrice)} @ ${formatAuditTimestamp(ob.chochEpoch)}"
         } else "WAITING"
 
-        val s7Detail = if (s7) {
-            "$m15ObLabel ${formatPrice(symbol, ob!!.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)} @ ${formatAuditTimestamp(ob.entryObEpoch)}"
-        } else "WAITING"
-
-        val s8Detail = if (s8) {
-            val touchTime = if ((ob?.m15ObTouchEpoch ?: 0L) > 0L) formatAuditTimestamp(ob!!.m15ObTouchEpoch) else formatAuditTimestamp(ob!!.chochEpoch)
-            "$m15ObLabel TOUCHED @ $touchTime"
-        } else "WAITING"
-
-        val s9Detail = if (s9) {
-            "CHoCH CLOSE ${formatPrice(symbol, ob!!.chochClosePrice)} @ ${formatAuditTimestamp(ob.chochEpoch)}"
-        } else "WAITING"
-
-        val s10Detail = when {
+        val s7Detail = when {
             runningDirectionText(symbol) != null -> "EXECUTED & RUNNING (${runningDirectionText(symbol)})"
             ob?.consumed == true -> "EXECUTED AT ${formatPrice(symbol, ob.entryPrice)} @ ${formatAuditTimestamp(ob.entryEpoch)}"
-            s9 -> "READY TO EXECUTE ${ob?.direction.orEmpty()}"
+            s6 -> "READY TO EXECUTE ${ob?.direction.orEmpty()}"
             else -> "WAITING"
         }
 
@@ -1792,14 +1763,11 @@ indexStatusViews[symbol]?.apply {
             "4. IDENTIFY 1H OB ${if (s4) "[✓]" else "[ ]"} $s4Detail",
             "5. TOUCH 1H OB ${if (s5) "[✓]" else "[ ]"} $s5Detail",
             "6. CHoCH ON 15M ${if (s6) "[✓]" else "[ ]"} $s6Detail",
-            "7. IDENTIFY 15M OB ${if (s7) "[✓]" else "[ ]"} $s7Detail",
-            "8. TOUCH 15M OB ${if (s8) "[✓]" else "[ ]"} $s8Detail",
-            "9. CHoCH FROM 15M OB ${if (s9) "[✓]" else "[ ]"} $s9Detail",
-            "10. EXECUTION ${if (s10) "[✓]" else "[ ]"} $s10Detail"
+            "7. EXECUTION ${if (s7) "[✓]" else "[ ]"} $s7Detail"
         ).joinToString("\n")
-    }
-
-    private fun qualifiedStagesSummaryText(symbol: String): String {
+                }
+                
+        private fun qualifiedStagesSummaryText(symbol: String): String {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
@@ -1816,21 +1784,13 @@ indexStatusViews[symbol]?.apply {
         val s4 = s3 && ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
         val lockedTouchEpoch = ob?.let { touchedOrderBlockEpochs["$symbol|${it.identifiedEpoch}"] } ?: 0L
         val s5 = s4 && (ob?.touched == true || lockedTouchEpoch > 0L)
-        val s6 = s5 && (ob?.m15SwingEpoch ?: 0L) > 0L
-        val s7 = s6 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
-        val s8 = s7 && (ob?.m15ObTouched == true || (ob?.chochEpoch ?: 0L) > 0L)
-        val s9 = s8 && (ob?.chochEpoch ?: 0L) > 0L
-        val s10 = s9 && (ob?.consumed == true || runningDirectionText(symbol) != null)
+        val s6 = s5 && (ob?.chochEpoch ?: 0L) > 0L
+        val s7 = s6 && (ob?.consumed == true || runningDirectionText(symbol) != null)
 
         val obTypeLabel = when (ob?.direction) {
             "RISE" -> "BULLISH 1H OB"
             "FALL" -> "BEARISH 1H OB"
             else -> "1H OB"
-        }
-        val m15ObLabel = when (ob?.direction) {
-            "RISE" -> "BULLISH 15M OB"
-            "FALL" -> "BEARISH 15M OB"
-            else -> "15M OB"
         }
 
         val confirmed = mutableListOf<String>()
@@ -1839,38 +1799,12 @@ indexStatusViews[symbol]?.apply {
         if (s3) confirmed.add("✓ STAGE 3: H1 BOS (${formatPrice(symbol, bosLvl)})")
         if (s4) confirmed.add("✓ STAGE 4: $obTypeLabel (${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)})")
         if (s5) confirmed.add("✓ STAGE 5: $obTypeLabel TOUCHED")
-        if (s6) confirmed.add("✓ STAGE 6: 15M CHoCH (${formatPrice(symbol, ob!!.m15SwingPrice)})")
-        if (s7) confirmed.add("✓ STAGE 7: $m15ObLabel (${formatPrice(symbol, ob!!.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)})")
-        if (s8) confirmed.add("✓ STAGE 8: $m15ObLabel TOUCHED")
-        if (s9) confirmed.add("✓ STAGE 9: CHoCH FROM $m15ObLabel (${formatPrice(symbol, ob!!.chochClosePrice)})")
-        if (s10) confirmed.add("✓ STAGE 10: EXECUTED ${ob?.direction.orEmpty()}")
+        if (s6) confirmed.add("✓ STAGE 6: 15M CHoCH (${formatPrice(symbol, ob!!.chochPrice)})")
+        if (s7) confirmed.add("✓ STAGE 7: EXECUTED ${ob?.direction.orEmpty()}")
 
         return confirmed.joinToString("\n")
-    }
-    private fun updateMasterDecisionViews(symbol: String) {
-        val levels = dailyLevels[symbol]
-        highLevelViews[symbol]?.text = "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
-        lowLevelViews[symbol]?.text = "PREVIOUS DAY LOW: ${levels?.second?.let { formatPrice(symbol, it) } ?: "--"}"
-        val running = runningDirectionText(symbol)
-        masterDecisionViews[symbol]?.apply {
-            val decision = masterDecisionText(symbol)
-            text = decision
-            setTextColor(if (running != null || !decision.startsWith("WAITING")) green else amber)
         }
-        qualifiedStagesViews[symbol]?.apply {
-            val summary = qualifiedStagesSummaryText(symbol)
-            if (summary.isBlank()) {
-                text = ""
-                visibility = View.GONE
-            } else {
-                text = summary
-                setTextColor(green)
-                visibility = View.VISIBLE
-            }
-        }
-        h1ChartAuditViews[symbol]?.text = h1ChartAuditText(symbol)
-    }
-    
+        
 
     private fun signalQualificationText(signal: String?): String {
         return if (signal.isNullOrBlank()) "NOT QUALIFIED" else "QUALIFIED · $signal"
@@ -2709,11 +2643,10 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
 
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
         val ob = orderBlocks[symbol] ?: return
-        if (ob.consumed || ob.invalidated || candles.size < 6) return
+        if (ob.consumed || ob.invalidated || candles.size < 4) return
 
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
-        if (closed.size < 5) return
-        var changed = false
+        if (closed.size < 3) return
 
         val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
         if (!ob.touched && lockedTouchEpoch > 0L) {
@@ -2722,17 +2655,35 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
         }
         if (!ob.touched || ob.touchedEpoch <= 0L) return
 
-        // Evaluate completed M15 candles from Stage 4 (Touch H1 OB) onwards
+        // Evaluate completed M15 candles from Stage 5 (Touch 1H OB) onwards
         val afterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(64)
-        if (afterTouch.size < 4) return
+        if (afterTouch.size < 2) return
 
-        val (m15Highs, m15Lows) = confirmedSwings(afterTouch)
+        // Build immediate 3-bar M15 pivots (works as soon as 3 bars exist)
+        val m15Highs = mutableListOf<Pair<Int, Double>>()
+        val m15Lows = mutableListOf<Pair<Int, Double>>()
+        for (i in 1 until afterTouch.lastIndex) {
+            if (afterTouch[i].high >= afterTouch[i - 1].high && afterTouch[i].high > afterTouch[i + 1].high) {
+                m15Highs.add(i to afterTouch[i].high)
+            }
+            if (afterTouch[i].low <= afterTouch[i - 1].low && afterTouch[i].low < afterTouch[i + 1].low) {
+                m15Lows.add(i to afterTouch[i].low)
+            }
+        }
+        // Allow the touch candle itself (index 0) as a valid pivot if candle 1 pulled back from it
+        if (afterTouch.size >= 2) {
+            if (ob.direction == "FALL" && afterTouch[0].low < afterTouch[1].low && m15Lows.none { it.first == 0 }) {
+                m15Lows.add(0, 0 to afterTouch[0].low)
+            } else if (ob.direction == "RISE" && afterTouch[0].high > afterTouch[1].high && m15Highs.none { it.first == 0 }) {
+                m15Highs.add(0, 0 to afterTouch[0].high)
+            }
+        }
 
-        // STAGE 5: CHoCH on 15m (first internal M15 structure shift in direction of H1 OB)
-        if (ob.m15SwingEpoch == 0L) {
+        // STAGE 6: CHoCH on 15m -> Immediately triggers Stage 7 Execution
+        if (ob.chochEpoch == 0L) {
             val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
-            var choch1Swing: Pair<Int, Double>? = null
-            var choch1Idx = -1
+            var chochSwing: Pair<Int, Double>? = null
+            var chochIdx = -1
 
             for (sw in internalSwings.asReversed()) {
                 val swCandle = afterTouch[sw.first]
@@ -2742,123 +2693,29 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
                         else afterTouch[idx].close > sw.second
                 }
                 if (brkIdx != null) {
-                    choch1Swing = sw
-                    choch1Idx = brkIdx
+                    chochSwing = sw
+                    chochIdx = brkIdx
                     break
                 }
             }
 
-            if (choch1Swing != null && choch1Idx > 0) {
-                ob.m15SwingPrice = choch1Swing.second
-                ob.m15SwingEpoch = afterTouch[choch1Idx].epoch
-                changed = true
-
-                // STAGE 6: Identify 15m OB at the origin of the Stage 5 M15 CHoCH leg
-                val originSearchEnd = choch1Swing.first.coerceAtLeast(0)
-                val originSearchStart = (originSearchEnd - 6).coerceAtLeast(0)
-                val m15OriginIdx = (choch1Idx - 1 downTo originSearchStart).firstOrNull { idx ->
-                    val c = afterTouch[idx]
-                    if (ob.direction == "FALL") c.close > c.open else c.close < c.open
-                }
-                if (m15OriginIdx != null) {
-                    val m15Orig = afterTouch[m15OriginIdx]
-                    ob.entryObLow = m15Orig.low
-                    ob.entryObHigh = m15Orig.high
-                    ob.entryObEpoch = m15Orig.epoch
-                }
-            }
-        }
-
-        // Fallback Stage 6 if Stage 5 locked earlier without M15 OB
-        if (ob.m15SwingEpoch > 0L && ob.entryObEpoch == 0L) {
-            val choch1Idx = afterTouch.indexOfFirst { it.epoch == ob.m15SwingEpoch }
-            if (choch1Idx > 0) {
-                val m15OriginIdx = (choch1Idx - 1 downTo (choch1Idx - 6).coerceAtLeast(0)).firstOrNull { idx ->
-                    val c = afterTouch[idx]
-                    if (ob.direction == "FALL") c.close > c.open else c.close < c.open
-                }
-                if (m15OriginIdx != null) {
-                    val m15Orig = afterTouch[m15OriginIdx]
-                    ob.entryObLow = m15Orig.low
-                    ob.entryObHigh = m15Orig.high
-                    ob.entryObEpoch = m15Orig.epoch
-                    changed = true
-                }
-            }
-        }
-
-        // STAGE 7: Retest 15m OB & CHoCH from 15m OB
-        if (ob.entryObEpoch > 0L && ob.entryObHigh > ob.entryObLow && ob.chochEpoch == 0L) {
-            val afterM15Ob = afterTouch.filter { it.epoch > ob.m15SwingEpoch }
-
-            // Check if M15 OB was broken completely without holding
-            val m15ObInvalidated = afterM15Ob.any { c ->
-                if (ob.direction == "FALL") c.close > ob.entryObHigh else c.close < ob.entryObLow
-            }
-            if (m15ObInvalidated) {
-                // Reset Stages 5–7 to scan for a fresh M15 CHoCH + 15m OB inside the H1 OB
-                ob.m15SwingPrice = 0.0
-                ob.m15SwingEpoch = 0L
-                ob.entryObLow = 0.0
-                ob.entryObHigh = 0.0
-                ob.entryObEpoch = 0L
-                ob.m15ObTouched = false
-                ob.m15ObTouchEpoch = 0L
+            if (chochSwing != null && chochIdx > 0) {
+                val breakCandle = afterTouch[chochIdx]
+                ob.m15SwingPrice = chochSwing.second
+                ob.m15SwingEpoch = breakCandle.epoch
+                ob.chochPrice = chochSwing.second
+                ob.chochClosePrice = breakCandle.close
+                ob.chochEpoch = breakCandle.epoch
+                ob.entryPrice = breakCandle.close
+                ob.entryEpoch = breakCandle.epoch
+                freshChochDirection[symbol] = ob.direction
+                freshChochEpoch[symbol] = breakCandle.epoch
+                freshChochPrice[symbol] = chochSwing.second
                 saveOrderBlockState(symbol)
-                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
-                return
-            }
-
-            // Check if price tapped the 15m OB (either on a closed M15 candle or live tick)
-            val touchCandle = afterM15Ob.firstOrNull { c ->
-                c.high >= ob.entryObLow && c.low <= ob.entryObHigh
-            }
-            val livePrice = latestPrices[symbol] ?: Double.NaN
-            val liveTapped = livePrice.isFinite() && livePrice >= ob.entryObLow && livePrice <= ob.entryObHigh
-
-            if (!ob.m15ObTouched && (touchCandle != null || liveTapped)) {
-                ob.m15ObTouched = true
-                ob.m15ObTouchEpoch = touchCandle?.epoch ?: closed.last().epoch
-                changed = true
-            }
-
-            // Once 15m OB is touched, confirm CHoCH from 15m OB (M15 candle closes past the reaction swing after touching 15m OB)
-            if (ob.m15ObTouched && ob.m15ObTouchEpoch > 0L) {
-                val fromM15Touch = afterM15Ob.filter { it.epoch >= ob.m15ObTouchEpoch }
-                if (fromM15Touch.size >= 2) {
-                    val reactionLevel = if (ob.direction == "FALL") {
-                        // Lowest low between Stage 5 break and Stage 7 15m OB touch (or within touch leg)
-                        val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
-                        (if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).minOf { it.low }
-                    } else {
-                        val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
-                        (if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).maxOf { it.high }
-                    }
-
-                    val chochFromObCandle = fromM15Touch.firstOrNull { c ->
-                        c.epoch >= ob.m15ObTouchEpoch &&
-                            if (ob.direction == "FALL") c.close < reactionLevel
-                            else c.close > reactionLevel
-                    }
-
-                    if (chochFromObCandle != null) {
-                        ob.chochEpoch = chochFromObCandle.epoch
-                        ob.chochPrice = reactionLevel
-                        ob.chochClosePrice = chochFromObCandle.close
-                        ob.entryPrice = chochFromObCandle.close
-                        ob.entryEpoch = chochFromObCandle.epoch
-                        freshChochDirection[symbol] = ob.direction
-                        freshChochEpoch[symbol] = chochFromObCandle.epoch
-                        freshChochPrice[symbol] = reactionLevel
-                        changed = true
-                    }
-                }
             }
         }
 
-        if (changed) saveOrderBlockState(symbol)
-
-        // STAGE 8: Execution
+        // STAGE 7: Execution
         if (ob.chochEpoch > 0L) {
             evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
         }
