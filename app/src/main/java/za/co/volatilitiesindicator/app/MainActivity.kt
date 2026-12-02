@@ -1959,7 +1959,7 @@ indexStatusViews[symbol]?.apply {
         originalTriggered.add(tradeKey)
         tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
         addNotification("Trade", "${displayIndexName(symbol)} ${ob.direction} entry submitted",
-            "All five stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
+            "All five stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 20% stake.")
     }
     
     private fun roundStake(value: Double): Double =
@@ -3241,7 +3241,7 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
             indexCard.addView(space(8))
             indexCard.addView(divider())
             indexCard.addView(space(8))
-            indexCard.addView(text("10-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
+            indexCard.addView(text("7-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
             val recoveryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             renderChecklistRows(recoveryBox, recoveryStatusText(symbol), 11f, false)
             recoveryStatusViews[symbol] = recoveryBox
@@ -3262,7 +3262,7 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
         summary.addView(text("DAILY STARTING CAPITAL", 12f, gold, true))
         summary.addView(text(String.format(Locale.US, "%.2f %s", dailyCapital, accountCurrency), 18f, blue, true))
         summary.addView(text("ACCOUNT MODE: $executionMode", 12f, if (executionMode == "REAL") blue else red, true))
-        summary.addView(text("ORIGINAL TRADE STAKE: 50% OF FIXED DAILY STARTING CAPITAL", 12f, gold))
+        summary.addView(text("ORIGINAL TRADE STAKE:20% OF FIXED DAILY STARTING CAPITAL", 12f, gold))
         content.addView(summary)
         content.addView(space(16))
 
