@@ -2409,7 +2409,33 @@ indexStatusViews[symbol]?.apply {
 
         
 
+    private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+        synchronized(orderBlocks) {
+            val ob = orderBlocks[symbol] ?: return
+            if (ob.invalidated || ob.consumed || ob.touched) return
+            if (!quote.isFinite() || quote < ob.low || quote > ob.high) return
 
+            val liveM15 = m15CandlesByIndex[symbol]?.lastOrNull()
+            val liveH1 = candlesByIndex[symbol]?.lastOrNull()
+            val touchEpoch = (liveM15?.epoch ?: liveH1?.epoch ?: epoch).takeIf { it > 0L }
+                ?: (System.currentTimeMillis() / 1000L)
+
+            ob.touched = true
+            touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = touchEpoch
+            touchedOrderBlockRange["$symbol|${ob.identifiedEpoch}"] = ob.touchedCandleHigh to ob.touchedCandleLow
+            ob.touchedEpoch = touchEpoch
+            ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
+            ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
+            saveOrderBlockState(symbol)
+        }
+
+        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        runOnUiThread {
+            updateRecoveryStatusView(symbol)
+            updateMasterDecisionViews(symbol)
+        }
+    }
+    
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(orderBlocks) {
             if (candles.size < 12) return
