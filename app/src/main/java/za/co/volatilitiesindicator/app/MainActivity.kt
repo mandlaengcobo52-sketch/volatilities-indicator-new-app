@@ -102,38 +102,33 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val recoveryChochPrice = mutableMapOf<String, Double>()
     private val recoverySignalClosePrice = mutableMapOf<String, Double>()
     // Eight-stage SMC strategy state persisted independently per index.
-    private data class OrderBlockState(
+        private data class OrderBlockState(
         val direction: String,
         val low: Double,
         val high: Double,
         val identifiedEpoch: Long,
         val originEpoch: Long = identifiedEpoch,
         var marketStructure: String = "",
-        // Stage 1: H1 CHoCH (Bullish -> Bearish or Bearish -> Bullish)
+        var h1SweepPrice: Double = 0.0,
+        var h1SweepEpoch: Long = 0L,
         var h1ChochPrice: Double = 0.0,
         var h1ChochEpoch: Long = 0L,
-        // Stage 2: H1 Break of Structure (BOS)
         var h1BosPrice: Double = 0.0,
         var h1BosEpoch: Long = 0L,
-        // Stage 4: Touch H1 OB
         var touched: Boolean = false,
         var touchedEpoch: Long = 0L,
         var touchedCandleHigh: Double = 0.0,
         var touchedCandleLow: Double = 0.0,
-        // Stage 5: Initial M15 CHoCH inside H1 OB
         var m15SwingPrice: Double = 0.0,
         var m15SwingEpoch: Long = 0L,
-        // Stage 6: Identify M15 OB
         var entryObLow: Double = 0.0,
         var entryObHigh: Double = 0.0,
         var entryObEpoch: Long = 0L,
-        // Stage 7: Retest M15 OB & CHoCH from M15 OB
         var m15ObTouched: Boolean = false,
         var m15ObTouchEpoch: Long = 0L,
         var chochEpoch: Long = 0L,
         var chochPrice: Double = 0.0,
         var chochClosePrice: Double = 0.0,
-        // Stage 8: Execution
         var entryPrice: Double = 0.0,
         var entryEpoch: Long = 0L,
         var consumed: Boolean = false,
