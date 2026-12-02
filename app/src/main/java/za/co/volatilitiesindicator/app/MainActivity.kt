@@ -142,6 +142,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
 
     private val orderBlocks = mutableMapOf<String, OrderBlockState>()
     private val h1MarketStructure = mutableMapOf<String, String>()
+    private val h1SweepLevel = mutableMapOf<String, Double>()
+    private val h1SweepTime = mutableMapOf<String, Long>()
     private val h1ChochLevel = mutableMapOf<String, Double>()
     private val h1ChochTime = mutableMapOf<String, Long>()
     private val h1BosLevel = mutableMapOf<String, Double>()
@@ -2717,12 +2719,15 @@ created.touchedCandleLow = c.low
 break
 }
 }
-orderBlocks[symbol] = created
-obStatus[symbol] = if (h1Direction == "FALL") {
-} else {
-}
-freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
-saveOrderBlockState(symbol)
+            orderBlocks[symbol] = created
+            obStatus[symbol] = if (h1Direction == "FALL") {
+                "STAGE 1–4 CONFIRMED · BEARISH 1H OB IDENTIFIED"
+            } else {
+                "STAGE 1–4 CONFIRMED · BULLISH 1H OB IDENTIFIED"
+            }
+            freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
+            saveOrderBlockState(symbol)
+            
 if (created.touched) {
 m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 }
