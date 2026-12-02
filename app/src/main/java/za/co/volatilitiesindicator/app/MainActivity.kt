@@ -1655,11 +1655,11 @@ indexStatusViews[symbol]?.apply {
         val formatter = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
         return formatter.format(java.util.Date(epochSeconds * 1000L))
     }
-    
     private fun masterDecisionText(symbol: String): String {
         val running = runningDirectionText(symbol)
         if (running != null) return "TRADE RUNNING · $running. Contract is active on Deriv."
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
+        val h1SweepOk = (h1SweepTime[symbol] ?: ob?.h1SweepEpoch ?: 0L) > 0L
         val h1ChochOk = (h1ChochTime[symbol] ?: ob?.h1ChochEpoch ?: 0L) > 0L
         val h1BosOk = (h1BosTime[symbol] ?: ob?.h1BosEpoch ?: 0L) > 0L
         val obTypeLabel = when (ob?.direction) {
@@ -1674,17 +1674,18 @@ indexStatusViews[symbol]?.apply {
         }
         return when {
             ob == null -> when {
-                h1BosOk -> "STAGE 1–2 H1 CHoCH + BOS CONFIRMED · SCANNING FOR 1H OB"
-                h1ChochOk -> "STAGE 1 H1 CHoCH CONFIRMED · WAITING FOR STAGE 2 H1 BOS"
-                else -> "WAITING FOR STAGE 1 H1 CHoCH (BULLISH ↔ BEARISH)"
+                h1BosOk -> "STAGE 1–3 SWEEP + H1 CHoCH + BOS CONFIRMED · SCANNING FOR 1H OB"
+                h1ChochOk -> "STAGE 1–2 SWEEP + H1 CHoCH CONFIRMED · WAITING FOR STAGE 3 H1 BOS"
+                h1SweepOk -> "STAGE 1 H1 LIQUIDITY SWEEP CONFIRMED · WAITING FOR STAGE 2 H1 CHoCH"
+                else -> "WAITING FOR STAGE 1 H1 LIQUIDITY SWEEP"
             }
             ob.consumed -> "$obTypeLabel EXECUTED · WAITING FOR NEXT H1 SETUP"
-            ob.chochEpoch > 0L -> "STAGE 7 CHoCH FROM $m15ObLabel CONFIRMED · EXECUTING ${ob.direction}"
-            ob.entryObEpoch > 0L && ob.m15ObTouched -> "STAGE 6–7 $m15ObLabel TOUCHED · WAITING FOR CHoCH FROM 15M OB"
-            ob.entryObEpoch > 0L -> "STAGE 6 $m15ObLabel IDENTIFIED (${formatPrice(symbol, ob.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)}) · WAITING FOR TOUCH"
-            ob.m15SwingEpoch > 0L -> "STAGE 5 15M CHoCH CONFIRMED · IDENTIFYING 15M OB"
-            ob.touched -> "STAGE 4 $obTypeLabel TOUCHED · WAITING FOR STAGE 5 15M CHoCH"
-            else -> "STAGE 3 $obTypeLabel IDENTIFIED (${formatPrice(symbol, ob.low)}–${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
+            ob.chochEpoch > 0L -> "STAGE 9 CHoCH FROM $m15ObLabel CONFIRMED · EXECUTING ${ob.direction}"
+            ob.entryObEpoch > 0L && ob.m15ObTouched -> "STAGE 8 $m15ObLabel TOUCHED · WAITING FOR STAGE 9 CHoCH FROM 15M OB"
+            ob.entryObEpoch > 0L -> "STAGE 7 $m15ObLabel IDENTIFIED (${formatPrice(symbol, ob.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)}) · WAITING FOR STAGE 8 TOUCH"
+            ob.m15SwingEpoch > 0L -> "STAGE 6 15M CHoCH CONFIRMED · IDENTIFYING STAGE 7 15M OB"
+            ob.touched -> "STAGE 5 $obTypeLabel TOUCHED · WAITING FOR STAGE 6 15M CHoCH"
+            else -> "STAGE 4 $obTypeLabel IDENTIFIED (${formatPrice(symbol, ob.low)}–${formatPrice(symbol, ob.high)}) · WAITING FOR STAGE 5 TOUCH"
         }
     }
 
@@ -1692,20 +1693,24 @@ indexStatusViews[symbol]?.apply {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
+        val sweepLvl = ob?.h1SweepPrice?.takeIf { it > 0.0 } ?: h1SweepLevel[symbol] ?: 0.0
+        val sweepEp = ob?.h1SweepEpoch?.takeIf { it > 0L } ?: h1SweepTime[symbol] ?: 0L
         val chochLvl = ob?.h1ChochPrice?.takeIf { it > 0.0 } ?: h1ChochLevel[symbol] ?: 0.0
         val chochEp = ob?.h1ChochEpoch?.takeIf { it > 0L } ?: h1ChochTime[symbol] ?: 0L
         val bosLvl = ob?.h1BosPrice?.takeIf { it > 0.0 } ?: h1BosLevel[symbol] ?: 0.0
         val bosEp = ob?.h1BosEpoch?.takeIf { it > 0L } ?: h1BosTime[symbol] ?: 0L
 
-        val s1 = chochEp > 0L && chochLvl > 0.0
-        val s2 = s1 && bosEp > 0L && bosLvl > 0.0
-        val s3 = s2 && ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
+        val s1 = sweepEp > 0L && sweepLvl > 0.0
+        val s2 = s1 && chochEp > 0L && chochLvl > 0.0
+        val s3 = s2 && bosEp > 0L && bosLvl > 0.0
+        val s4 = s3 && ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
         val lockedTouchEpoch = ob?.let { touchedOrderBlockEpochs["$symbol|${it.identifiedEpoch}"] } ?: 0L
-        val s4 = s3 && (ob?.touched == true || lockedTouchEpoch > 0L)
-        val s5 = s4 && (ob?.m15SwingEpoch ?: 0L) > 0L
-        val s6 = s5 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
-        val s7 = s6 && (ob?.chochEpoch ?: 0L) > 0L
-        val s8 = s7 && (ob?.consumed == true || runningDirectionText(symbol) != null)
+        val s5 = s4 && (ob?.touched == true || lockedTouchEpoch > 0L)
+        val s6 = s5 && (ob?.m15SwingEpoch ?: 0L) > 0L
+        val s7 = s6 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
+        val s8 = s7 && (ob?.m15ObTouched == true || (ob?.chochEpoch ?: 0L) > 0L)
+        val s9 = s8 && (ob?.chochEpoch ?: 0L) > 0L
+        val s10 = s9 && (ob?.consumed == true || runningDirectionText(symbol) != null)
 
         val obTypeLabel = when (ob?.direction) {
             "RISE" -> "BULLISH 1H OB"
@@ -1719,53 +1724,61 @@ indexStatusViews[symbol]?.apply {
         }
 
         val s1Detail = if (s1) {
-            "$structure · BROKEN LEVEL ${formatPrice(symbol, chochLvl)} @ ${formatAuditTimestamp(chochEp)}"
+            "SWEPT LEVEL ${formatPrice(symbol, sweepLvl)} @ ${formatAuditTimestamp(sweepEp)}"
         } else "WAITING"
 
         val s2Detail = if (s2) {
-            "1H BOS LEVEL ${formatPrice(symbol, bosLvl)} @ ${formatAuditTimestamp(bosEp)}"
+            "$structure · BROKEN LEVEL ${formatPrice(symbol, chochLvl)} @ ${formatAuditTimestamp(chochEp)}"
         } else "WAITING"
 
         val s3Detail = if (s3) {
-            "$obTypeLabel ${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)} · ORIGIN ${formatAuditTimestamp(ob.originEpoch)}"
+            "1H BOS LEVEL ${formatPrice(symbol, bosLvl)} @ ${formatAuditTimestamp(bosEp)}"
         } else "WAITING"
 
         val s4Detail = if (s4) {
+            "$obTypeLabel ${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)} · ORIGIN ${formatAuditTimestamp(ob.originEpoch)}"
+        } else "WAITING"
+
+        val s5Detail = if (s5) {
             val touchTime = formatAuditTimestamp(if ((ob?.touchedEpoch ?: 0L) > 0L) ob!!.touchedEpoch else lockedTouchEpoch)
             "$obTypeLabel TOUCHED · HIGH ${formatPrice(symbol, ob!!.touchedCandleHigh)} / LOW ${formatPrice(symbol, ob.touchedCandleLow)} · $touchTime"
         } else "WAITING"
 
-        val s5Detail = if (s5) {
+        val s6Detail = if (s6) {
             "15M CHoCH LEVEL ${formatPrice(symbol, ob!!.m15SwingPrice)} @ ${formatAuditTimestamp(ob.m15SwingEpoch)}"
         } else "WAITING"
 
-        val s6Detail = if (s6) {
+        val s7Detail = if (s7) {
             "$m15ObLabel ${formatPrice(symbol, ob!!.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)} @ ${formatAuditTimestamp(ob.entryObEpoch)}"
         } else "WAITING"
 
-        val s7Detail = if (s7) {
-            val touchTag = if ((ob?.m15ObTouchEpoch ?: 0L) > 0L) "TOUCHED ${formatAuditTimestamp(ob!!.m15ObTouchEpoch)} · " else ""
-            "${touchTag}CHoCH CLOSE ${formatPrice(symbol, ob!!.chochClosePrice)} @ ${formatAuditTimestamp(ob.chochEpoch)}"
-        } else if (s6 && ob?.m15ObTouched == true) {
-            "$m15ObLabel TOUCHED @ ${formatAuditTimestamp(ob.m15ObTouchEpoch)} · WAITING FOR CHoCH CLOSE"
+        val s8Detail = if (s8) {
+            val touchTime = if ((ob?.m15ObTouchEpoch ?: 0L) > 0L) formatAuditTimestamp(ob!!.m15ObTouchEpoch) else formatAuditTimestamp(ob!!.chochEpoch)
+            "$m15ObLabel TOUCHED @ $touchTime"
         } else "WAITING"
 
-        val s8Detail = when {
+        val s9Detail = if (s9) {
+            "CHoCH CLOSE ${formatPrice(symbol, ob!!.chochClosePrice)} @ ${formatAuditTimestamp(ob.chochEpoch)}"
+        } else "WAITING"
+
+        val s10Detail = when {
             runningDirectionText(symbol) != null -> "EXECUTED & RUNNING (${runningDirectionText(symbol)})"
             ob?.consumed == true -> "EXECUTED AT ${formatPrice(symbol, ob.entryPrice)} @ ${formatAuditTimestamp(ob.entryEpoch)}"
-            s7 -> "READY TO EXECUTE ${ob?.direction.orEmpty()}"
+            s9 -> "READY TO EXECUTE ${ob?.direction.orEmpty()}"
             else -> "WAITING"
         }
 
         return listOf(
-            "1. H1 CHoCH ${if (s1) "[✓]" else "[ ]"} $s1Detail",
-            "2. H1 BREAK OF STRUCTURE ${if (s2) "[✓]" else "[ ]"} $s2Detail",
-            "3. IDENTIFY 1H OB ${if (s3) "[✓]" else "[ ]"} $s3Detail",
-            "4. TOUCH 1H OB ${if (s4) "[✓]" else "[ ]"} $s4Detail",
-            "5. CHoCH ON 15M ${if (s5) "[✓]" else "[ ]"} $s5Detail",
-            "6. IDENTIFY 15M OB ${if (s6) "[✓]" else "[ ]"} $s6Detail",
-            "7. CHoCH FROM 15M OB ${if (s7) "[✓]" else "[ ]"} $s7Detail",
-            "8. EXECUTION ${if (s8) "[✓]" else "[ ]"} $s8Detail"
+            "1. LIQUIDITY SWEEP H1 ${if (s1) "[✓]" else "[ ]"} $s1Detail",
+            "2. H1 CHoCH ${if (s2) "[✓]" else "[ ]"} $s2Detail",
+            "3. H1 BREAK OF STRUCTURE ${if (s3) "[✓]" else "[ ]"} $s3Detail",
+            "4. IDENTIFY 1H OB ${if (s4) "[✓]" else "[ ]"} $s4Detail",
+            "5. TOUCH 1H OB ${if (s5) "[✓]" else "[ ]"} $s5Detail",
+            "6. CHoCH ON 15M ${if (s6) "[✓]" else "[ ]"} $s6Detail",
+            "7. IDENTIFY 15M OB ${if (s7) "[✓]" else "[ ]"} $s7Detail",
+            "8. TOUCH 15M OB ${if (s8) "[✓]" else "[ ]"} $s8Detail",
+            "9. CHoCH FROM 15M OB ${if (s9) "[✓]" else "[ ]"} $s9Detail",
+            "10. EXECUTION ${if (s10) "[✓]" else "[ ]"} $s10Detail"
         ).joinToString("\n")
     }
 
@@ -1773,20 +1786,24 @@ indexStatusViews[symbol]?.apply {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
         val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
             ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
+        val sweepLvl = ob?.h1SweepPrice?.takeIf { it > 0.0 } ?: h1SweepLevel[symbol] ?: 0.0
+        val sweepEp = ob?.h1SweepEpoch?.takeIf { it > 0L } ?: h1SweepTime[symbol] ?: 0L
         val chochLvl = ob?.h1ChochPrice?.takeIf { it > 0.0 } ?: h1ChochLevel[symbol] ?: 0.0
         val chochEp = ob?.h1ChochEpoch?.takeIf { it > 0L } ?: h1ChochTime[symbol] ?: 0L
         val bosLvl = ob?.h1BosPrice?.takeIf { it > 0.0 } ?: h1BosLevel[symbol] ?: 0.0
         val bosEp = ob?.h1BosEpoch?.takeIf { it > 0L } ?: h1BosTime[symbol] ?: 0L
 
-        val s1 = chochEp > 0L && chochLvl > 0.0
-        val s2 = s1 && bosEp > 0L && bosLvl > 0.0
-        val s3 = s2 && ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
+        val s1 = sweepEp > 0L && sweepLvl > 0.0
+        val s2 = s1 && chochEp > 0L && chochLvl > 0.0
+        val s3 = s2 && bosEp > 0L && bosLvl > 0.0
+        val s4 = s3 && ob != null && ob.low.isFinite() && ob.high.isFinite() && ob.high > ob.low
         val lockedTouchEpoch = ob?.let { touchedOrderBlockEpochs["$symbol|${it.identifiedEpoch}"] } ?: 0L
-        val s4 = s3 && (ob?.touched == true || lockedTouchEpoch > 0L)
-        val s5 = s4 && (ob?.m15SwingEpoch ?: 0L) > 0L
-        val s6 = s5 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
-        val s7 = s6 && (ob?.chochEpoch ?: 0L) > 0L
-        val s8 = s7 && (ob?.consumed == true || runningDirectionText(symbol) != null)
+        val s5 = s4 && (ob?.touched == true || lockedTouchEpoch > 0L)
+        val s6 = s5 && (ob?.m15SwingEpoch ?: 0L) > 0L
+        val s7 = s6 && (ob?.entryObEpoch ?: 0L) > 0L && (ob?.entryObHigh ?: 0.0) > (ob?.entryObLow ?: 0.0)
+        val s8 = s7 && (ob?.m15ObTouched == true || (ob?.chochEpoch ?: 0L) > 0L)
+        val s9 = s8 && (ob?.chochEpoch ?: 0L) > 0L
+        val s10 = s9 && (ob?.consumed == true || runningDirectionText(symbol) != null)
 
         val obTypeLabel = when (ob?.direction) {
             "RISE" -> "BULLISH 1H OB"
@@ -1800,18 +1817,19 @@ indexStatusViews[symbol]?.apply {
         }
 
         val confirmed = mutableListOf<String>()
-        if (s1) confirmed.add("✓ STAGE 1: H1 CHoCH ($structure @ ${formatPrice(symbol, chochLvl)})")
-        if (s2) confirmed.add("✓ STAGE 2: H1 BOS (${formatPrice(symbol, bosLvl)})")
-        if (s3) confirmed.add("✓ STAGE 3: $obTypeLabel (${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)})")
-        if (s4) confirmed.add("✓ STAGE 4: $obTypeLabel TOUCHED")
-        if (s5) confirmed.add("✓ STAGE 5: 15M CHoCH (${formatPrice(symbol, ob!!.m15SwingPrice)})")
-        if (s6) confirmed.add("✓ STAGE 6: $m15ObLabel (${formatPrice(symbol, ob!!.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)})")
-        if (s7) confirmed.add("✓ STAGE 7: CHoCH FROM $m15ObLabel (${formatPrice(symbol, ob!!.chochClosePrice)})")
-        if (s8) confirmed.add("✓ STAGE 8: EXECUTED ${ob?.direction.orEmpty()}")
+        if (s1) confirmed.add("✓ STAGE 1: H1 LIQUIDITY SWEEP (${formatPrice(symbol, sweepLvl)})")
+        if (s2) confirmed.add("✓ STAGE 2: H1 CHoCH ($structure @ ${formatPrice(symbol, chochLvl)})")
+        if (s3) confirmed.add("✓ STAGE 3: H1 BOS (${formatPrice(symbol, bosLvl)})")
+        if (s4) confirmed.add("✓ STAGE 4: $obTypeLabel (${formatPrice(symbol, ob!!.low)}–${formatPrice(symbol, ob.high)})")
+        if (s5) confirmed.add("✓ STAGE 5: $obTypeLabel TOUCHED")
+        if (s6) confirmed.add("✓ STAGE 6: 15M CHoCH (${formatPrice(symbol, ob!!.m15SwingPrice)})")
+        if (s7) confirmed.add("✓ STAGE 7: $m15ObLabel (${formatPrice(symbol, ob!!.entryObLow)}–${formatPrice(symbol, ob.entryObHigh)})")
+        if (s8) confirmed.add("✓ STAGE 8: $m15ObLabel TOUCHED")
+        if (s9) confirmed.add("✓ STAGE 9: CHoCH FROM $m15ObLabel (${formatPrice(symbol, ob!!.chochClosePrice)})")
+        if (s10) confirmed.add("✓ STAGE 10: EXECUTED ${ob?.direction.orEmpty()}")
 
         return confirmed.joinToString("\n")
     }
-
     private fun updateMasterDecisionViews(symbol: String) {
         val levels = dailyLevels[symbol]
         highLevelViews[symbol]?.text = "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
@@ -3410,7 +3428,7 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
             indexCard.addView(space(8))
             indexCard.addView(divider())
             indexCard.addView(space(8))
-            indexCard.addView(text("8-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
+            indexCard.addView(text("10-STAGE STRATEGY CHECKLIST", 11f, whiteText, true))
             val recoveryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             renderChecklistRows(recoveryBox, recoveryStatusText(symbol), 11f, false)
             recoveryStatusViews[symbol] = recoveryBox
