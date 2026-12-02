@@ -2449,22 +2449,60 @@ private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: 
             }
         }
 }
-
-
-
-
-
-
-    
-
-            
-               
-                
-
-
-
-
-    
+saveOrderBlockState(symbol)
+runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+return
+}
+for (c in closed.drop(bosIndex + 1)) {
+if (c.high >= obLow && c.low <= obHigh) {
+created.touched = true
+created.touchedEpoch = c.epoch
+created.touchedCandleHigh = c.high
+created.touchedCandleLow = c.low
+break
+}
+}
+ob.m15ObTouched = true
+ob.m15ObTouchEpoch = touchCandle?.epoch ?: closed.last().epoch
+anyChanged = true
+}
+if (ob.m15ObTouched && ob.m15ObTouchEpoch > 0L) {
+val fromM15Touch = afterM15Ob.filter { it.epoch >= ob.m15ObTouchEpoch }
+if (fromM15Touch.size >= 2) {
+val reactionLevel = if (ob.direction == "FALL") {
+val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
+(if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).minOf { it.low }
+} else {
+val legBetween = afterM15Ob.filter { it.epoch <= ob.m15ObTouchEpoch }
+(if (legBetween.isNotEmpty()) legBetween else fromM15Touch.dropLast(1)).maxOf { it.high }
+}
+val chochFromObCandle = fromM15Touch.firstOrNull { c ->
+c.epoch >= ob.m15ObTouchEpoch &&
+if (ob.direction == "FALL") c.close < reactionLevel
+else c.close > reactionLevel
+}
+if (chochFromObCandle != null) {
+ob.chochEpoch = chochFromObCandle.epoch
+ob.chochPrice = reactionLevel
+ob.chochClosePrice = chochFromObCandle.close
+ob.entryPrice = chochFromObCandle.close
+ob.entryEpoch = chochFromObCandle.epoch
+freshChochDirection[symbol] = ob.direction
+freshChochEpoch[symbol] = chochFromObCandle.epoch
+freshChochPrice[symbol] = reactionLevel
+anyChanged = true
+}
+}
+}
+}
+if (ob.chochEpoch > 0L) anyReadyToExecute = true
+}
+if (anyChanged) saveOrderBlockState(symbol)
+if (anyReadyToExecute) {
+evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
+}
+runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+}
     private fun activateAccountMode(mode: String) {
         val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
         if (executionMode == normalized && tradingDayKey.isNotBlank()) return
