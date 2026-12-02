@@ -2407,25 +2407,7 @@ indexStatusViews[symbol]?.apply {
         private val touchedOrderBlockEpochs = mutableMapOf<String, Long>()
         private val touchedOrderBlockRange = mutableMapOf<String, Pair<Double, Double>>()  
 
-        Thank you for sharing the complete MainActivity.kt file. Seeing the full implementation makes the exact root causes of the VIX 50 and VIX 75 sweep discrepancies completely clear: [1]
-
-Why Your Current Code Picked Old/Wrong Sweeps
-
-1. The radius = 4 Swing Lag (Why 20:00 became 03:00 on VIX 50):
-In evaluateH1OrderBlock, you used structuralSwings(closed, radius = 4). A swing pivot with radius = 4 cannot exist until 4 full H1 candles close after the peak, and your code recorded sweepEpoch = closed[hh.first].epoch (the top of the spike) instead of the exact candle that broke prevH.second. [1]
-2. No Rejection Filter (Why VIX 75 41,918.96 Triggered on a Crash):
-val sweptSellSideLiquidity = closed[ll.first].low < prevL.second only checked if a low went below prevL.second. Even if price crashed straight through support and never came back above it, it marked it as a sweep. [1]
-3. Missing Persistence for h1SweepPrice / h1SweepEpoch:
-In saveOrderBlockState and loadOrderBlockStates, h1SweepPrice and h1SweepEpoch were declared on OrderBlockState but omitted from JSON serialization, and ob_logic_version wasn't bumped to clear stale data. [1]
-
-Exact Updates for MainActivity.kt
-
-Here are the three clean replacements so your 10-stage checklist uses the most recent valid liquidity sweep and records the exact candle that broke and rejected the level:
-
-1. Update saveOrderBlockState & loadOrderBlockStates (Lines 145–252) [1]
-
-Bump ob_logic_version to 4 (to wipe old stale sweeps on launch) and persist h1SweepPrice and h1SweepEpoch:
-kotlin
+        
     private fun saveOrderBlockState(symbol: String) {
         val ob = orderBlocks[symbol]
         val e = obPrefs.edit()
@@ -2568,12 +2550,7 @@ kotlin
             obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
         }
     }
-Use code with caution.
 
-2. Fix formatAuditTimestamp (Line 530) [1]
-
-Ensure formatAuditTimestamp uses TimeZone.getDefault() so every stage timestamp matches formatAuditDateTime:
-kotlin
     private fun formatAuditTimestamp(epochSeconds: Long): String {
         if (epochSeconds <= 0L) return "TIME NOT RECORDED"
         val formatter = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
@@ -2780,7 +2757,6 @@ kotlin
             val bosEpoch = closed[bosIndex].epoch
             h1BosLevel[symbol] = bosLevel
             h1BosTime[symbol] = bosEpoch
-Use code with caution.
 tradePrefs.edit()
 .putString("h1_bos_price_$symbol", bosLevel.toString())
 .putLong("h1_bos_epoch_$symbol", bosEpoch)
