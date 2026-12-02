@@ -1766,6 +1766,27 @@ indexStatusViews[symbol]?.apply {
             "7. EXECUTION ${if (s7) "[✓]" else "[ ]"} $s7Detail"
         ).joinToString("\n")
                 }
+
+                    private fun updateMasterDecisionViews(symbol: String) {
+        val decisionText = masterDecisionText(symbol)
+        masterDecisionViews[symbol]?.apply {
+            text = decisionText
+            setTextColor(
+                if (runningDirectionText(symbol) != null || !decisionText.startsWith("WAITING")) green else amber
+            )
+        }
+        val qualifiedText = qualifiedStagesSummaryText(symbol)
+        qualifiedStagesViews[symbol]?.apply {
+            text = qualifiedText
+            visibility = if (qualifiedText.isBlank()) View.GONE else View.VISIBLE
+        }
+        val levels = dailyLevels[symbol]
+        highLevelViews[symbol]?.text =
+            "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
+        lowLevelViews[symbol]?.text =
+            "PREVIOUS DAY LOW: ${levels?.second?.let { formatPrice(symbol, it) } ?: "--"}"
+    }
+
                 
         private fun qualifiedStagesSummaryText(symbol: String): String {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
