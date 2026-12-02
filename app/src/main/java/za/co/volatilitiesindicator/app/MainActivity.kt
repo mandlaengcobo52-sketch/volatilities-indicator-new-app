@@ -2687,10 +2687,30 @@ indexStatusViews[symbol]?.apply {
                 break
             }
 
-            val created = foundOb ?: run {
+                        val created = foundOb ?: run {
+                // All 1H OBs for this CHoCH + BOS leg have already been mitigated; invalidate stale CHoCH
+                h1StructureInvalidatedAfterEpoch[symbol] = latestClosed.epoch
+                h1MarketStructure.remove(symbol)
+                h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                h1SwingHighPrice.remove(symbol); h1SwingHighEpoch.remove(symbol)
+                h1SwingLowPrice.remove(symbol); h1SwingLowEpoch.remove(symbol)
+                h1StructureEpoch.remove(symbol)
+                tradePrefs.edit()
+                    .remove("h1_structure_$symbol")
+                    .remove("h1_choch_price_$symbol").remove("h1_choch_epoch_$symbol")
+                    .remove("h1_bos_price_$symbol").remove("h1_bos_epoch_$symbol")
+                    .remove("h1_swing_high_price_$symbol").remove("h1_swing_high_epoch_$symbol")
+                    .remove("h1_swing_low_price_$symbol").remove("h1_swing_low_epoch_$symbol")
+                    .remove("h1_structure_epoch_$symbol")
+                    .putLong("h1_structure_invalidated_after_$symbol", latestClosed.epoch)
+                    .apply()
+                obStatus[symbol] = "ALL 1H OBs MITIGATED · CHoCH INVALIDATED"
+                saveOrderBlockState(symbol)
                 runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
                 return
-            }
+                        }
+                        
             
 for (c in closed.drop(bosIndex + 1)) {
 if (c.high >= obLow && c.low <= obHigh) {
