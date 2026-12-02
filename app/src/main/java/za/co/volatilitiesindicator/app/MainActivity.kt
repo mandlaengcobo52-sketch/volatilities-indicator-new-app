@@ -1211,6 +1211,7 @@ indexStatusViews[symbol]?.apply {
                 position.openedAtEpoch = buy.optLong("purchase_time", System.currentTimeMillis() / 1000L)
                 position.executionEpoch = position.openedAtEpoch
                 savePositions()
+                vibrateTradeExecuted()
                 addNotification("Trade", "${displayIndexName(position.symbol)} ${position.role.lowercase(Locale.US)} opened", "${position.direction} contract opened. Stake: ${formatMoney(position.stake)}.")
                 subscribePosition(position.contractId)
                 runOnUiThread {
@@ -4528,4 +4529,24 @@ content.addView(space(8))
     private fun toast(message: String) {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
     }
+    @Suppress("DEPRECATION")
+    private fun vibrateTradeExecuted() {
+        try {
+            val pattern = longArrayOf(0L, 250L, 150L, 250L, 150L, 250L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = getSystemService(android.os.VibratorManager::class.java)
+                manager?.defaultVibrator?.vibrate(
+                    android.os.VibrationEffect.createWaveform(pattern, -1)
+                )
+            } else {
+                val vibrator = getSystemService(VIBRATOR_SERVICE) as? android.os.Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    vibrator?.vibrate(pattern, -1)
+                }
+            }
+        } catch (_: Exception) { }
+    }
 }
+    
