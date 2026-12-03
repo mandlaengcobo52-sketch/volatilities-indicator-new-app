@@ -2554,12 +2554,12 @@ indexStatusViews[symbol]?.apply {
                 h1SwingLowEpoch[symbol] = sweepEpoch
             }
 
-                        // 4. Stage 3: Find H1 BOS after CHoCH (use 1-bar confirmedSwings so a 1-candle pullback counts)
+                                    // 4. Stage 3: Find H1 BOS after CHoCH (use >= chochIndex so a peak on the CHoCH candle counts)
             val (bosHighs, bosLows) = confirmedSwings(closed)
             var bosLevel = 0.0
             var bosIndex = -1
             if (h1Direction == "FALL") {
-                val postChochLow = bosLows.firstOrNull { it.first > chochIndex && it.first < closed.lastIndex }
+                val postChochLow = bosLows.firstOrNull { it.first >= chochIndex && it.first < closed.lastIndex }
                 if (postChochLow != null) {
                     bosLevel = postChochLow.second
                     bosIndex = (postChochLow.first + 1..closed.lastIndex).firstOrNull { idx ->
@@ -2567,7 +2567,7 @@ indexStatusViews[symbol]?.apply {
                     } ?: -1
                 }
             } else {
-                val postChochHigh = bosHighs.firstOrNull { it.first > chochIndex && it.first < closed.lastIndex }
+                val postChochHigh = bosHighs.firstOrNull { it.first >= chochIndex && it.first < closed.lastIndex }
                 if (postChochHigh != null) {
                     bosLevel = postChochHigh.second
                     bosIndex = (postChochHigh.first + 1..closed.lastIndex).firstOrNull { idx ->
@@ -2575,6 +2575,7 @@ indexStatusViews[symbol]?.apply {
                     } ?: -1
                 }
             }
+            
             
             tradePrefs.edit()
                 .putString("h1_structure_$symbol", structureLabel)
