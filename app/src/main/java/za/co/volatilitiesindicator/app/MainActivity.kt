@@ -1982,33 +1982,6 @@ indexStatusViews[symbol]?.apply {
         addNotification("Trade", "${displayIndexName(symbol)} ${ob.direction} entry submitted",
             "All seven stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
         }
-        
-        val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
-        val submitted = openPosition(
-            symbol, ob.direction, "ORIGINAL", stake, originalId,
-            entryMssDirection = ob.marketStructure,
-            entryMssCloseEpoch = ob.originEpoch,
-            entryChochDirection = ob.direction,
-            entryChochCloseEpoch = ob.chochEpoch,
-            entryMssPrice = ob.low,
-            entryChochPrice = ob.chochPrice,
-            entryLastCandleClosePrice = quote,
-            entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
-            engineType = "RISE_FALL_7_STAGE"
-        )
-        if (!submitted) {
-            addNotification("Trade", "${displayIndexName(symbol)} entry not submitted",
-                "M15 CHoCH confirmed, but Deriv did not accept the market proposal.")
-            return
-        }
-        ob.consumed = true
-        obStatus[symbol] = "M15 CHoCH CONFIRMED · MARKET ENTRY SUBMITTED"
-        saveOrderBlockState(symbol)
-        originalTriggered.add(tradeKey)
-        tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
-        addNotification("Trade", "${displayIndexName(symbol)} ${ob.direction} entry submitted",
-            "All five stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
-    }
     
     private fun roundStake(value: Double): Double =
         BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
