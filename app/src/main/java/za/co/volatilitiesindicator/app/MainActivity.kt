@@ -445,9 +445,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                         render()
                     }
                 } else {
-                    // The service still owns a socket for the other environment.
-                    // Disconnect that authenticated session before restoring the
-                    // token selected in oauth_mode.
                     accountConnected = false
                     try { service.client.disconnectAccount() } catch (_: Exception) {}
                     if (savedToken.isNotBlank()) {
@@ -1947,7 +1944,7 @@ indexStatusViews[symbol]?.apply {
             entryChochPrice = ob.chochPrice,
             entryLastCandleClosePrice = quote,
             entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
-            engineType = "RISE_FALL_5_STAGE"
+            engineType = "RISE_FALL_7_STAGE"
         )
         if (!submitted) {
             addNotification("Trade", "${displayIndexName(symbol)} entry not submitted",
@@ -1960,7 +1957,7 @@ indexStatusViews[symbol]?.apply {
         originalTriggered.add(tradeKey)
         tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
         addNotification("Trade", "${displayIndexName(symbol)} ${ob.direction} entry submitted",
-            "All five stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 20% stake.")
+            "All five stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
     }
     
     private fun roundStake(value: Double): Double =
@@ -3256,14 +3253,14 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
     private fun showTrade() {
         countdownHandler.removeCallbacks(countdownTask)
         countdownHandler.post(countdownTask)
-        pageHeading("RUNNING TRADES", "Five-stage H1/M15 strategy executions.")
+        pageHeading("RUNNING TRADES", "Seven-stage H1/M15 strategy executions.")
         content.addView(autoTradingButton())
         content.addView(space(10))
         val summary = card()
         summary.addView(text("DAILY STARTING CAPITAL", 12f, gold, true))
         summary.addView(text(String.format(Locale.US, "%.2f %s", dailyCapital, accountCurrency), 18f, blue, true))
         summary.addView(text("ACCOUNT MODE: $executionMode", 12f, if (executionMode == "REAL") blue else red, true))
-        summary.addView(text("ORIGINAL TRADE STAKE:20% OF FIXED DAILY STARTING CAPITAL", 12f, gold))
+        summary.addView(text("ORIGINAL TRADE STAKE:50% OF FIXED DAILY STARTING CAPITAL", 12f, gold))
         content.addView(summary)
         content.addView(space(16))
 
