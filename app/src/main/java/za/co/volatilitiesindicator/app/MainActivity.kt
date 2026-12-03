@@ -1626,7 +1626,7 @@ indexStatusViews[symbol]?.apply {
         val directions = running.map { it.direction }.distinct()
         return "TRADE RUNNING · " + directions.joinToString(" + ")
     }
-        private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
+            private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         synchronized(orderBlocks) {
             val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
             targetSymbols.forEach { sym ->
@@ -1635,15 +1635,25 @@ indexStatusViews[symbol]?.apply {
                 }
                 if (hasActive) {
                     orderBlocks[sym]?.let { ob ->
+                        val setupKey = "$sym|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
+                        var changed = false
                         if (!ob.consumed) {
                             ob.consumed = true
+                            changed = true
+                        }
+                        if (consumedEngineSignals.add(setupKey)) {
+                            changed = true
+                        }
+                        if (changed) {
                             saveOrderBlockState(sym)
+                            savePositions()
                         }
                     }
                 }
             }
         }
-        }
+            }
+            
         private fun formatAuditTimestamp(epochSeconds: Long): String {
         if (epochSeconds <= 0L) return "TIME NOT RECORDED"
         val formatter = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
@@ -1913,10 +1923,18 @@ indexStatusViews[symbol]?.apply {
             .map { tradeGroupId(it) }
             .toSet()
     }
-    private fun evaluateOriginalEntries(symbol: String, quote: Double) {
+        private fun evaluateOriginalEntries(symbol: String, quote: Double) {
         if (!autoTradingEnabled || !accountConnected || dailyCapital <= 0.0 || !quote.isFinite()) return
         val ob = orderBlocks[symbol] ?: return
         if (ob.consumed || ob.invalidated || ob.chochEpoch <= 0L) return
+
+        // Permanently block this specific H1 Order Block / Sweep setup from ever executing twice
+        val setupKey = "$symbol|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
+        if (setupKey in consumedEngineSignals) {
+            ob.consumed = true
+            saveOrderBlockState(symbol)
+            return
+        }
 
         val today = utcDayKey(System.currentTimeMillis() / 1000L)
         val tradeKey = "$today|$symbol|H1_M15_CHOCH_EXECUTION"
@@ -1933,6 +1951,38 @@ indexStatusViews[symbol]?.apply {
             return
         }
 
+        val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
+        val submitted = openPosition(
+            symbol, ob.direction, "ORIGINAL", stake, originalId,
+            entryMssDirection = ob.marketStructure,
+            entryMssCloseEpoch = ob.originEpoch,
+            entryChochDirection = ob.direction,
+            entryChochCloseEpoch = ob.chochEpoch,
+            entryMssPrice = ob.low,
+            entryChochPrice = ob.chochPrice,
+            entryLastCandleClosePrice = quote,
+            entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
+            engineType = "RISE_FALL_7_STAGE"
+        )
+        if (!submitted) {
+            addNotification("Trade", "${displayIndexName(symbol)} entry not submitted",
+                "M15 CHoCH confirmed, but Deriv did not accept the market proposal.")
+            return
+        }
+
+        // Lock this setup permanently so it can NEVER re-enter after closing or app updates
+        ob.consumed = true
+        consumedEngineSignals.add(setupKey)
+        obStatus[symbol] = "STAGE 7 EXECUTED · WAITING FOR NEW H1 SWEEP"
+        saveOrderBlockState(symbol)
+        savePositions()
+
+        originalTriggered.add(tradeKey)
+        tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
+        addNotification("Trade", "${displayIndexName(symbol)} ${ob.direction} entry submitted",
+            "All seven stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
+        }
+        
         val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
         val submitted = openPosition(
             symbol, ob.direction, "ORIGINAL", stake, originalId,
