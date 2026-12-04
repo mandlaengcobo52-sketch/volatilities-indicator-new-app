@@ -1047,7 +1047,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         }
         runOnUiThread {
             accountBalanceView?.text = accountBalanceLabel
-            renderIfHome()
+                        if (selectedTab == "Home" && renderedTab != "Home") render()
         }
     }
 
@@ -1782,26 +1782,26 @@ indexStatusViews[symbol]?.apply {
         ).joinToString("\n")
                 }
 
-                    private fun updateMasterDecisionViews(symbol: String) {
+                        private fun updateMasterDecisionViews(symbol: String) {
         val decisionText = masterDecisionText(symbol)
         masterDecisionViews[symbol]?.apply {
-            text = decisionText
+            if (text.toString() != decisionText) text = decisionText
             setTextColor(
                 if (runningDirectionText(symbol) != null || !decisionText.startsWith("WAITING")) green else amber
             )
         }
         val qualifiedText = qualifiedStagesSummaryText(symbol)
         qualifiedStagesViews[symbol]?.apply {
-            text = qualifiedText
-            visibility = if (qualifiedText.isBlank()) View.GONE else View.VISIBLE
+            if (text.toString() != qualifiedText) text = qualifiedText
+            val targetVisibility = if (qualifiedText.isBlank()) View.GONE else View.VISIBLE
+            if (visibility != targetVisibility) visibility = targetVisibility
         }
         val levels = dailyLevels[symbol]
-        highLevelViews[symbol]?.text =
-            "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
-        lowLevelViews[symbol]?.text =
-            "PREVIOUS DAY LOW: ${levels?.second?.let { formatPrice(symbol, it) } ?: "--"}"
-    }
-
+        val highStr = "PREVIOUS DAY HIGH: ${levels?.first?.let { formatPrice(symbol, it) } ?: "--"}"
+        val lowStr = "PREVIOUS DAY LOW: ${levels?.second?.let { formatPrice(symbol, it) } ?: "--"}"
+        highLevelViews[symbol]?.apply { if (text.toString() != highStr) text = highStr }
+        lowLevelViews[symbol]?.apply { if (text.toString() != lowStr) text = lowStr }
+                        }
                 
         private fun qualifiedStagesSummaryText(symbol: String): String {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
@@ -1858,14 +1858,26 @@ indexStatusViews[symbol]?.apply {
         return sb
     }
     
-        private fun renderChecklistRows(container: LinearLayout?, raw: String, fontSize: Float, bold: Boolean = false) {
+            private fun renderChecklistRows(container: LinearLayout?, raw: String, fontSize: Float, bold: Boolean = false) {
         if (container == null) return
-        container.removeAllViews()
-        raw.split("\n").forEach { line ->
-            val qualified = line.contains("[✓]")
-            container.addView(text(line, fontSize, if (qualified) green else amber, bold || qualified))
+        if (container.tag == raw) return
+        container.tag = raw
+        val lines = raw.split("\n")
+        if (container.childCount != lines.size) {
+            container.removeAllViews()
+            lines.forEach { line ->
+                val qualified = line.contains("[✓]")
+                container.addView(text(line, fontSize, if (qualified) green else amber, bold || qualified))
+            }
+        } else {
+            lines.forEachIndexed { index, line ->
+                val qualified = line.contains("[✓]")
+                val tv = container.getChildAt(index) as? TextView ?: return@forEachIndexed
+                if (tv.text.toString() != line) tv.text = line
+                tv.setTextColor(if (qualified) green else amber)
+            }
         }
-    }
+            }
 
     private fun updateRecoveryStatusView(symbol: String) {
         val raw = recoveryStatusText(symbol)
