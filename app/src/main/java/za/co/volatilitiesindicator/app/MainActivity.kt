@@ -2265,16 +2265,20 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         val protectedText = String.format(Locale.US, "+%.2f%%", protectedPercent)
         return "TRAILING STOP: ${if (position.trailingClosePending) "CLOSING" else "ACTIVE"} · CURRENT: $currentText · PEAK: $peakText · PROTECTED: $protectedText"
     }
-
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
-            position.trailingClosePending) return
+            position.trailingClosePending || !position.canSell) return
+
+        // Guard 1: Ignore initial contract-creation packets in the first 5 seconds after opening
+        // before Deriv's pricing engine settles bid_price and profit.
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
 
         val currentPercent = (position.profit / position.stake) * 100.0
-        if (!currentPercent.isFinite()) return
+        if (!currentPercent.isFinite() || currentPercent > 95.0) return
 
-        // Step 1: Activate only once profit reaches +20.00% of stake (locks +10.00% profit).
+        // Step 1: Activate only once real profit reaches +20.00% of stake (locks +10.00% profit).
         if (!position.trailingActivated) {
             if (currentPercent < 20.0) return
             position.trailingActivated = true
@@ -2294,13 +2298,11 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
         savePositions()
 
-        // Step 3: Only close when profit is strictly positive and reverses down to the protected +10% step.
-        // Never close at a loss (position.profit <= 0.0).
+        // Step 3: Only close when profit reverses down to the protected +10% step.
         if (position.profit > 0.0 &&
             currentPercent > 0.0 &&
             currentPercent <= position.trailingStopPercent &&
             currentPercent < position.trailingPeakPercent) {
-            if (!position.canSell) return
 
             position.trailingClosePending = true
             position.trailingCloseRejected = false
@@ -2308,8 +2310,9 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             savePositions()
             val req = nextRequestId()
             pendingRequests[req] = position.localId
-            // Require at least stake + 1% minimum payout so Deriv can never fill at a loss.
-            val minimumPayout = roundStake(position.stake * 1.01)
+            // Enforce the actual protected trailing stop percentage (with a 2% execution buffer)
+            val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(1.0)
+            val minimumPayout = roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
             position.trailingCloseFloorPrice = minimumPayout
             savePositions()
             val request = JSONObject()
