@@ -1122,6 +1122,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                 h1ChartAuditViews[symbol]?.apply { if (text.toString() != auditStr) text = auditStr }
                 updateRecoveryStatusView(symbol)
                         }
+        }
     }
 
     override fun onM15Candles(symbol: String, candles: List<DerivApiClient.Candle>) {
