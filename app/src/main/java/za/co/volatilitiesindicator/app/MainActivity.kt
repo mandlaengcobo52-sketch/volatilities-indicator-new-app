@@ -1067,24 +1067,29 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                 
         marketFeedConnected = true
         if (accountConnected) evaluateOriginalEntries(symbol, quote)
-        runOnUiThread {
-            // This was missing: the TextView was only populated during render(),
-            // so the stored live quote did not refresh on incoming ticks.
-            priceViews[symbol]?.text = formatPrice(symbol, quote)
-
-            feedPillView?.apply {
-                text = "LIVE"
-                setTextColor(Color.BLACK)
-                background = rounded(green, green, 20)
+                runOnUiThread {
+            val formattedQuote = formatPrice(symbol, quote)
+            priceViews[symbol]?.apply {
+                if (text.toString() != formattedQuote) text = formattedQuote
             }
 
-            indexStatusViews[symbol]?.apply {
-                text = "LIVE"
-                setTextColor(Color.BLACK)
-                background = rounded(green, green, 20)
+            if (feedPillView?.text?.toString() != "LIVE") {
+                feedPillView?.apply {
+                    text = "LIVE"
+                    setTextColor(Color.BLACK)
+                    background = rounded(green, green, 20)
+                }
+            }
+
+            if (indexStatusViews[symbol]?.text?.toString() != "LIVE") {
+                indexStatusViews[symbol]?.apply {
+                    text = "LIVE"
+                    setTextColor(Color.BLACK)
+                    background = rounded(green, green, 20)
+                }
             }
             updateMasterDecisionViews(symbol)
-        }
+                }      
     }
 
     override fun onCandles(symbol: String, candles: List<DerivApiClient.Candle>) {
@@ -1097,23 +1102,26 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             reconcileRestoredOriginalPairs(symbol)
             val lastClose = candles.last().close
             if (!latestPrices.containsKey(symbol)) latestPrices[symbol] = lastClose
-            runOnUiThread {
-                feedPillView?.apply {
-    text = "LIVE"
-    setTextColor(Color.BLACK)
-    background = rounded(green, green, 20)
-}
-
-indexStatusViews[symbol]?.apply {
-    text = "LIVE"
-    setTextColor(Color.BLACK)
-    background = rounded(green, green, 20)
-}
+                        runOnUiThread {
+                if (feedPillView?.text?.toString() != "LIVE") {
+                    feedPillView?.apply {
+                        text = "LIVE"
+                        setTextColor(Color.BLACK)
+                        background = rounded(green, green, 20)
+                    }
+                }
+                if (indexStatusViews[symbol]?.text?.toString() != "LIVE") {
+                    indexStatusViews[symbol]?.apply {
+                        text = "LIVE"
+                        setTextColor(Color.BLACK)
+                        background = rounded(green, green, 20)
+                    }
+                }
                 updateMasterDecisionViews(symbol)
-                h1ChartAuditViews[symbol]?.text = h1ChartAuditText(symbol)
+                val auditStr = h1ChartAuditText(symbol)
+                h1ChartAuditViews[symbol]?.apply { if (text.toString() != auditStr) text = auditStr }
                 updateRecoveryStatusView(symbol)
-            }
-        }
+                        }
     }
 
     override fun onM15Candles(symbol: String, candles: List<DerivApiClient.Candle>) {
