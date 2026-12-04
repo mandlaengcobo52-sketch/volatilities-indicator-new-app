@@ -319,7 +319,12 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private var accountBalanceView: TextView? = null
     private var accountIdView: TextView? = null
     private val prefs by lazy { getSharedPreferences("deriv_oauth", MODE_PRIVATE) }
-    private val httpClient = OkHttpClient()
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()  
     private val platformPrefs by lazy { getSharedPreferences("vi_platform_auth", MODE_PRIVATE) }
     private val platformAuthUrl = "https://www.volatilitiesindicator.org.za/mobile-auth.php"
     private val investmentApiUrl = "https://www.volatilitiesindicator.org.za/investment-api.php"
@@ -495,66 +500,141 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         handleOAuthCallback(intent)
     }
 
-    private fun verifyPlatformSession() {
+        private fun verifyPlatformSession() {
         platformAuthBusy = true
-        val request = Request.Builder()
-            .url(platformAuthUrl)
-            .header("Authorization", "Bearer $platformAuthToken")
-            .post(FormBody.Builder().add("action", "profile").build())
-            .build()
-        httpClient.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                runOnUiThread {
-                    platformAuthBusy = false
-                    showPlatformAuthScreen(false, "Unable to verify your account. Check your internet connection and try again.")
-                }
-            }
-            override fun onResponse(call: Call, response: Response) {
-                val raw = response.body?.string().orEmpty()
-                val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
-                runOnUiThread {
-                    platformAuthBusy = false
-                    if (response.isSuccessful && json.optBoolean("ok")) {
-                        platformAuthenticated = true
-                        platformUser = json.optJSONObject("user") ?: JSONObject()
-                        platformUserName = platformUser.optString("full_name")
-                        platformUserRole = platformUser.optString("role", "user").lowercase(Locale.US)
-                        // Activity recreation (including screen rotation) runs
-                        // platform-session verification again. If a Deriv OAuth
-                        // token is already saved, rebind to the foreground service
-                        // that owns the socket instead of showing the first-connect
-                        // screen and waiting for the user to connect again.
-                        val savedMode = if (prefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
-                        val savedTokenKey = if (savedMode == "REAL") "real_token" else "demo_token"
-                        val hasSavedDerivToken = prefs.getString(savedTokenKey, "").orEmpty().isNotBlank()
-                        if (hasSavedDerivToken) {
-                            executionMode = savedMode
-                            startMarketFeedService()
-                        }
 
-                        when (platformUserRole) {
-                            "admin" -> {
-                                if (hasSavedDerivToken) showDerivRestoringScreen()
-                                else showDerivRequiredScreen()
-                            }
-                            "investor" -> {
-                                if (hasSavedDerivToken) showDerivRestoringScreen()
-                                else showInvestorDerivScreen()
-                            }
-                            else -> openUserProfile()
-                        }
-                    } else {
-                        platformPrefs.edit().remove("token").apply()
-                        platformAuthToken = ""
-                        platformAuthenticated = false
-                        showPlatformAuthScreen(false, json.optString("message", "Please sign in again."))
+        fun attemptVerify(attempt: Int) {
+            val request = Request.Builder()
+                .url(platformAuthUrl)
+                .header("Authorization", "Bearer $platformAuthToken")
+                .post(FormBody.Builder().add("action", "profile").build())
+                .build()
+            httpClient.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (attempt < 4) {
+                        Handler(Looper.getMainLooper()).postDelayed({ attemptVerify(attempt + 1) }, 1000L)
+                        return
                     }
-                    response.close()
+                    runOnUiThread {
+                        platformAuthBusy = false
+                        showPlatformAuthScreen(false, "Unable to verify your account. Check your internet connection and try again.")
+                    }
                 }
-            }
-        })
+
+                override fun onResponse(call: Call, response: Response) {
+                    val raw = response.body?.string().orEmpty()
+                    val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    runOnUiThread {
+                        platformAuthBusy = false
+                        if (response.isSuccessful && json.optBoolean("ok")) {
+                            platformAuthenticated = true
+                            platformUser = json.optJSONObject("user") ?: JSONObject()
+                            platformUserName = platformUser.optString("full_name")
+                            platformUserRole = platformUser.optString("role", "user").lowercase(Locale.US)
+                            val savedMode = if (prefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
+                            val savedTokenKey = if (savedMode == "REAL") "real_token" else "demo_token"
+                            val hasSavedDerivToken = prefs.getString(savedTokenKey, "").orEmpty().isNotBlank()
+                            if (hasSavedDerivToken) {
+                                executionMode = savedMode
+                                startMarketFeedService()
+                            }
+
+                            when (platformUserRole) {
+                                "admin" -> {
+                                    if (hasSavedDerivToken) showDerivRestoringScreen()
+                                    else showDerivRequiredScreen()
+                                }
+                                "investor" -> {
+                                    if (hasSavedDerivToken) showDerivRestoringScreen()
+                                    else showInvestorDerivScreen()
+                                }
+                                else -> openUserProfile()
+                            }
+                        } else {
+                            platformPrefs.edit().remove("token").apply()
+                            platformAuthToken = ""
+                            platformAuthenticated = false
+                            showPlatformAuthScreen(false, json.optString("message", "Please sign in again."))
+                        }
+                        response.close()
+                    }
+                }
+            })
+        }
+
+        attemptVerify(1)
     }
 
+    private fun submitPlatformAuth(isRegister: Boolean, fields: List<EditText>, status: TextView, submit: Button, selectedRole: String = "user") {
+        if (platformAuthBusy) return
+        val values = fields.map { it.text.toString().trim() }
+        val bodyBuilder = FormBody.Builder().add("action", if (isRegister) "register" else "login")
+        if (isRegister) {
+            if (values.size != 6 || values.any { it.isBlank() }) { status.text = "Please complete every field."; return }
+            bodyBuilder.add("first_name", values[0]).add("surname", values[1]).add("email", values[2])
+                .add("phone", values[3]).add("password", values[4]).add("password_confirm", values[5])
+                .add("role", selectedRole)
+        } else {
+            if (values.size != 2 || values.any { it.isBlank() }) { status.text = "Enter your email and password."; return }
+            bodyBuilder.add("email", values[0]).add("password", values[1])
+        }
+        val formBody = bodyBuilder.build()
+        platformAuthBusy = true
+        submit.isEnabled = false
+        status.text = if (isRegister) "Submitting registration…" else "Signing in…"
+
+        fun attemptAuth(attempt: Int) {
+            val request = Request.Builder().url(platformAuthUrl).post(formBody).build()
+            httpClient.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (attempt < 4) {
+                        runOnUiThread { status.text = "Reconnecting (attempt ${attempt + 1}/4)…" }
+                        Handler(Looper.getMainLooper()).postDelayed({ attemptAuth(attempt + 1) }, 1000L)
+                        return
+                    }
+                    runOnUiThread {
+                        platformAuthBusy = false
+                        submit.isEnabled = true
+                        status.text = "Connection failed. Please check your signal and try again."
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val raw = response.body?.string().orEmpty()
+                    val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    runOnUiThread {
+                        platformAuthBusy = false
+                        submit.isEnabled = true
+                        val message = json.optString("message", "The request could not be completed.")
+                        if (response.isSuccessful && json.optBoolean("ok")) {
+                            if (isRegister) {
+                                status.text = message
+                                fields.forEach { it.text.clear() }
+                            } else {
+                                platformAuthToken = json.optString("token")
+                                platformPrefs.edit().putString("token", platformAuthToken).apply()
+                                platformAuthenticated = platformAuthToken.isNotBlank()
+                                platformUser = json.optJSONObject("user") ?: JSONObject()
+                                platformUserName = platformUser.optString("full_name")
+                                platformUserRole = platformUser.optString("role", "user").lowercase(Locale.US)
+                                if (platformAuthenticated) {
+                                    when (platformUserRole) {
+                                        "admin" -> showDerivRequiredScreen()
+                                        "investor" -> showInvestorDerivScreen()
+                                        else -> openUserProfile()
+                                    }
+                                } else status.text = "Login did not return a valid session."
+                            }
+                        } else status.text = message
+                        response.close()
+                    }
+                }
+            })
+        }
+
+        attemptAuth(1)
+    }
+    
     private fun submitPlatformAuth(isRegister: Boolean, fields: List<EditText>, status: TextView, submit: Button, selectedRole: String = "user") {
         if (platformAuthBusy) return
         val values = fields.map { it.text.toString().trim() }
