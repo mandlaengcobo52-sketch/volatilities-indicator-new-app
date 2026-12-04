@@ -634,9 +634,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
 
         attemptAuth(1)
     }
-    
-    
-    }
 
     private fun showPlatformAuthScreen(register: Boolean, message: String = "") {
         platformAuthenticated = false
