@@ -2027,7 +2027,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         originalTriggered.add(tradeKey)
         tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
         addNotification("Trade", "${displayIndexName(symbol)} ${ob.direction} entry submitted",
-            "All seven stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 50% stake.")
+            "All seven stages confirmed. M15 CHoCH closed at ${formatPrice(symbol, ob.chochClosePrice)}; 3-day market contract submitted with 25% stake.")
         }
     
     private fun roundStake(value: Double): Double =
@@ -3332,7 +3332,7 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
         summary.addView(text("DAILY STARTING CAPITAL", 12f, gold, true))
         summary.addView(text(String.format(Locale.US, "%.2f %s", dailyCapital, accountCurrency), 18f, blue, true))
         summary.addView(text("ACCOUNT MODE: $executionMode", 12f, if (executionMode == "REAL") blue else red, true))
-        summary.addView(text("ORIGINAL TRADE STAKE:50% OF FIXED DAILY STARTING CAPITAL", 12f, gold))
+        summary.addView(text("ORIGINAL TRADE STAKE:25% OF FIXED DAILY STARTING CAPITAL", 12f, gold))
         content.addView(summary)
         content.addView(space(16))
 
