@@ -1353,7 +1353,7 @@ private fun startMarketDataWatchdog() {
                 return@scheduleAtFixedRate
             }
             val now = System.currentTimeMillis()
-            if (lastMarketDataMessageAt > 0L && now - lastMarketDataMessageAt > 45_000L) {
+            if (lastMarketDataMessageAt > 0L && now - lastMarketDataMessageAt > 15_000L) {
                 android.util.Log.w("DerivCandles", "Market-data socket stalled >45s; forcing reconnect")
                 marketDataSocket = null
                 candleRequestSymbols.clear()
@@ -1363,22 +1363,20 @@ private fun startMarketDataWatchdog() {
                 try { socket.cancel() } catch (_: Exception) {}
                 connectMarketDataEndpoint()
             }
-        } catch (_: Exception) {
+                } catch (_: Exception) {
         }
-    }, 25, 25, TimeUnit.SECONDS)
+    }, 5, 5, TimeUnit.SECONDS)
 }
 
-         }, 5, 5, TimeUnit.SECONDS)
-}
-  fun forceReconnectNow() {
-    if (manuallyDisconnected) return
-    marketDataAttempt = 0
-     if (marketDataSocket == null) {
-         connectMarketDataEndpoint()
-     }
-     refreshHistoricalCandles()
-  }
-
+    fun forceReconnectNow() {
+        if (manuallyDisconnected) return
+        marketDataAttempt = 0
+        if (marketDataSocket == null) {
+            connectMarketDataEndpoint()
+        }
+        refreshHistoricalCandles()
+    }
+    
 // =============================================================
 // REFRESH HISTORICAL CANDLES
 // =============================================================
@@ -1928,7 +1926,7 @@ if (tick != null) {
         reconnectScheduled = true
         // Back off repeated resets instead of hammering the OAuth/account/WebSocket flow.
         // Delay sequence: 5s, 10s, 20s, then 30s maximum. Successful connection resets it.
-        val delaySeconds = minOf(30L, 5L shl reconnectAttempt.coerceAtMost(3))
+        val delaySeconds = minOf(5L, 1L + reconnectAttempt.coerceAtMost(3))
         reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(4)
         reconnectFuture = scheduler.schedule({
             reconnectScheduled = false
