@@ -169,13 +169,14 @@ class DerivApiClient(
      * 1. Getting the user's Options accounts.
      * 2. Getting the authenticated WebSocket OTP.
      */
-        private val client = OkHttpClient.Builder()
-        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS) // Required for persistent WebSockets
-        .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        .pingInterval(15, java.util.concurrent.TimeUnit.SECONDS) // Keeps mobile carrier NAT alive
-        .retryOnConnectionFailure(true)
-        .build()
+    private val httpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(0, TimeUnit.SECONDS)
+    .writeTimeout(15, TimeUnit.SECONDS)
+    .pingInterval(15, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(true)
+    .build()
+    
         
 
     /*
@@ -1367,22 +1368,17 @@ private fun startMarketDataWatchdog() {
     }, 25, 25, TimeUnit.SECONDS)
 }
 
-    private fun startMarketDataWatchdog() {
-        ...
-    }   // ⬅️ Wait until you see this closing brace of startMarketDataWatchdog()
+         }, 5, 5, TimeUnit.SECONDS)
+}
+  fun forceReconnectNow() {
+    if (manuallyDisconnected) return
+    marketDataAttempt = 0
+     if (marketDataSocket == null) {
+         connectMarketDataEndpoint()
+     }
+     refreshHistoricalCandles()
+  }
 
-    fun forceReconnectNow() {
-        if (manuallyDisconnected) return
-        marketDataAttempt = 0
-        tradeAttempt = 0
-        if (marketDataSocket == null) {
-            connectMarketDataEndpoint()
-        }
-        if (tradeSocket == null && authToken.isNotBlank()) {
-            connectTradeEndpoint()
-        }
-    }
-    
 // =============================================================
 // REFRESH HISTORICAL CANDLES
 // =============================================================
