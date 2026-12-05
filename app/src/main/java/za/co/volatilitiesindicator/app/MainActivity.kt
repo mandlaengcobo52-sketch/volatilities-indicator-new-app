@@ -381,7 +381,11 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0
     )
-
+        var trailingClosePending: Boolean = false,
+        var trailingCloseRejected: Boolean = false,
+        var trailingCloseFloorPrice: Double = 0.0,
+        var stopLossClosePending: Boolean = false
+    
     private val positions = linkedMapOf<String, Position>()
     private val pendingRequests = mutableMapOf<Int, String>()
     private val dailyLevels = mutableMapOf<String, Pair<Double, Double>>() // previous completed-day high, low (H1 source)
@@ -1193,6 +1197,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                     val wasTrailingClose = failedPosition.trailingClosePending
                     failedPosition.status = if (failedPosition.contractId > 0L) "OPEN" else "ERROR: $errorMessage"
                     failedPosition.trailingClosePending = false
+                    failedPosition.stopLossClosePending = false
                     if (wasTrailingClose) {
                         // Keep the rejection latched. Repeated open-contract updates
                         // must not submit the same stale protected-sale price again.
@@ -1283,6 +1288,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                     closingPosition.trailingClosePending = false
                     closingPosition.trailingCloseRejected = false
                     closingPosition.closedAt = System.currentTimeMillis() / 1000L
+                    closingPosition.stopLossClosePending = false
 
                     addNotification("Trade", "${displayIndexName(closingPosition.symbol)} trade closed", "${closingPosition.role} ${closingPosition.direction} final P/L: ${formatMoney(closingPosition.profit)}.")
                 }
@@ -2265,6 +2271,46 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         val protectedText = String.format(Locale.US, "+%.2f%%", protectedPercent)
         return "TRAILING STOP: ${if (position.trailingClosePending) "CLOSING" else "ACTIVE"} · CURRENT: $currentText · PEAK: $peakText · PROTECTED: $protectedText"
     }
+        private fun evaluateContractStopLoss(position: Position) {
+        if (position.status != "OPEN" || position.contractId <= 0L ||
+            position.stake <= 0.0 || !position.stake.isFinite() ||
+            position.trailingClosePending || position.stopLossClosePending ||
+            !position.canSell) return
+
+        // Ignore initial contract-creation packets in the first 5 seconds after opening
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
+
+        val currentPercent = (position.profit / position.stake) * 100.0
+        if (!currentPercent.isFinite() || currentPercent > -50.0) return
+
+        position.stopLossClosePending = true
+        position.status = "CLOSING"
+        savePositions()
+
+        val req = nextRequestId()
+        pendingRequests[req] = position.localId
+        val request = JSONObject()
+            .put("sell", position.contractId)
+            .put("price", 0)
+            .put("req_id", req)
+        val sent = derivService?.client?.send(request) == true
+        if (!sent) {
+            pendingRequests.remove(req)
+            position.stopLossClosePending = false
+            position.status = "OPEN"
+            savePositions()
+            return
+        }
+
+        addNotification(
+            "Trade",
+            "${displayIndexName(position.symbol)} 50% stop loss triggered",
+            "${position.role} ${position.direction} contract reached ${String.format(Locale.US, "%.2f", currentPercent)}% (${formatMoney(position.profit)}). Closing to protect remaining 50% stake."
+        )
+        runOnUiThread { if (selectedTab == "Trade") render() }
+        }
+        
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
@@ -3390,7 +3436,14 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
                         if (p.trailingActivated) green else blue, true)
                     tradeTrailingViews[p.localId] = trailingView
                     collapsedSummary.addView(trailingView)
-
+                    val stopLossLimit = roundStake(p.stake * 0.50)
+                    collapsedSummary.addView(text(
+                        "STOP LOSS: -50.00% (-${formatMoney(stopLossLimit)}) · ${if (p.stopLossClosePending) "CLOSING" else "ACTIVE"}",
+                        12f,
+                        red,
+                        true
+                    ))
+                    
                     detailsContainer.addView(text("${p.engineType.ifBlank { p.role }} · ${p.direction}", 14f,
                         if (p.direction == "RISE") green else red, true))
                     detailsContainer.addView(text("Contract: ${if (p.contractId > 0L) p.contractId.toString() else "Pending"}", 12f, Color.WHITE))
