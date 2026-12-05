@@ -379,12 +379,9 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         var trailingStopPercent: Double = 0.0,
         var trailingClosePending: Boolean = false,
         var trailingCloseRejected: Boolean = false,
-        var trailingCloseFloorPrice: Double = 0.0
-    )
-        var trailingClosePending: Boolean = false,
-        var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0,
         var stopLossClosePending: Boolean = false
+        )
     
     private val positions = linkedMapOf<String, Position>()
     private val pendingRequests = mutableMapOf<Int, String>()
