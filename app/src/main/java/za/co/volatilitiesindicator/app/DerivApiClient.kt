@@ -169,22 +169,14 @@ class DerivApiClient(
      * 1. Getting the user's Options accounts.
      * 2. Getting the authenticated WebSocket OTP.
      */
-    private val httpClient =
-        OkHttpClient.Builder()
-            .connectTimeout(
-                30,
-                TimeUnit.SECONDS
-            )
-            .readTimeout(
-                30,
-                TimeUnit.SECONDS
-            )
-            .writeTimeout(
-                30,
-                TimeUnit.SECONDS
-            )
-            .retryOnConnectionFailure(true)
-            .build()
+        private val client = OkHttpClient.Builder()
+        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS) // Required for persistent WebSockets
+        .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .pingInterval(15, java.util.concurrent.TimeUnit.SECONDS) // Keeps mobile carrier NAT alive
+        .retryOnConnectionFailure(true)
+        .build()
+        
 
     /*
      * WebSocket client.
@@ -1331,23 +1323,24 @@ private fun connectMarketDataEndpoint() {
                 // A normal/remote close can also leave the index monitor stuck; reconnect it.
                 marketDataAttempt = 0
                 if (code == 1011) marketDataEndpointIndex = 0
-                scheduleMarketDataReconnect(2000L)
+                scheduleMarketDataReconnect(1000L)
             }
         }
     })
     // Keep the pending socket reference so repeated calls don't create parallel connections.
     marketDataSocket = socket
 }
-
-private fun scheduleMarketDataReconnect(delayMs: Long) {
-    if (manuallyDisconnected) return
-    marketDataReconnectFuture?.cancel(false)
-    marketDataReconnectFuture = scheduler.schedule({
-        if (!manuallyDisconnected && marketDataSocket == null) {
-            connectMarketDataEndpoint()
-        }
-    }, delayMs, TimeUnit.MILLISECONDS)
-}
+    private fun scheduleMarketDataReconnect(delayMs: Long) {
+        if (manuallyDisconnected) return
+        val safeDelay = delayMs.coerceIn(500L, 2500L)
+        marketDataReconnectFuture?.cancel(false)
+        marketDataReconnectFuture = scheduler.schedule({
+            if (!manuallyDisconnected && marketDataSocket == null) {
+                connectMarketDataEndpoint()
+            }
+        }, safeDelay, TimeUnit.MILLISECONDS)
+    }
+    
 private fun startMarketDataWatchdog() {
     marketDataWatchdogFuture?.cancel(false)
     marketDataWatchdogFuture = scheduler.scheduleAtFixedRate({
@@ -1374,7 +1367,22 @@ private fun startMarketDataWatchdog() {
     }, 25, 25, TimeUnit.SECONDS)
 }
 
+    private fun startMarketDataWatchdog() {
+        ...
+    }   // ⬅️ Wait until you see this closing brace of startMarketDataWatchdog()
 
+    fun forceReconnectNow() {
+        if (manuallyDisconnected) return
+        marketDataAttempt = 0
+        tradeAttempt = 0
+        if (marketDataSocket == null) {
+            connectMarketDataEndpoint()
+        }
+        if (tradeSocket == null && authToken.isNotBlank()) {
+            connectTradeEndpoint()
+        }
+    }
+    
 // =============================================================
 // REFRESH HISTORICAL CANDLES
 // =============================================================
