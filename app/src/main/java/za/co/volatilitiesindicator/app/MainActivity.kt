@@ -1992,7 +1992,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         if (positions.values.any { it.symbol == symbol && it.status != "CLOSED" &&
                 !it.status.startsWith("ERROR") && it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") }) return
 
-        val stake = roundStake(dailyCapital * 0.50)
+        val stake = roundStake(dailyCapital * 0.25)
         if (stake <= 0.0 || availableBalance + 0.000001 < stake) {
             if (insufficientFundsNotified.add(tradeKey)) addNotification(
                 "Trade", "${displayIndexName(symbol)} trade not executed",
