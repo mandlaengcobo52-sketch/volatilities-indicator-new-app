@@ -185,27 +185,13 @@ class DerivApiClient(
      * The actual authenticated WebSocket URL is supplied
      * by Deriv's OTP endpoint.
      */
-    private val webSocketClient =
+        private val webSocketClient =
         OkHttpClient.Builder()
-            .pingInterval(
-                20,
-                TimeUnit.SECONDS
-            )
-            .connectTimeout(
-                30,
-                TimeUnit.SECONDS
-            )
-            .readTimeout(
-                0,
-                TimeUnit.MILLISECONDS
-            )
-            .writeTimeout(
-                30,
-                TimeUnit.SECONDS
-            )
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
-
     /*
      * Scheduler for:
      *
@@ -1731,13 +1717,14 @@ if (tick != null) {
                         scheduleReconnect()
                         return@scheduleAtFixedRate
                     }
+                                        socket.send(JSONObject().put("ping", 1).toString())
                     requestBalance(socket)
                 } catch (_: Exception) {
                     // The WebSocket listener or stale-connection watchdog will retry safely.
                 }
             },
-            20,
-            20,
+            15,
+            15,
             TimeUnit.SECONDS
             )
     }
