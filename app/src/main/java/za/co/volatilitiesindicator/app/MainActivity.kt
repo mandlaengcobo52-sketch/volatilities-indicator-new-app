@@ -2275,7 +2275,11 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         val protectedText = String.format(Locale.US, "+%.2f%%", protectedPercent)
         return "TRAILING STOP: ${if (position.trailingClosePending) "CLOSING" else "ACTIVE"} · CURRENT: $currentText · PEAK: $peakText · PROTECTED: $protectedText"
     }
-
+        private fun evaluateContractStopLoss(position: Position) {
+        if (position.status != "OPEN" || position.contractId <= 0L ||
+            position.stake <= 0.0 || !position.stake.isFinite() ||
+            position.trailingClosePending || position.stopLossClosePending) return
+            
         // Ignore initial contract-creation packets in the first 5 seconds after opening
         val nowEpoch = System.currentTimeMillis() / 1000L
         if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
