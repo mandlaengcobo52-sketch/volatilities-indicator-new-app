@@ -2504,8 +2504,13 @@ class MainActivity : Activity(), DerivApiClient.Callback {
 
             // 1. Validate or invalidate any existing active 1H Order Block
             val active = orderBlocks[symbol]
-            if (active != null && !active.consumed) {
-                if (active.invalidated || active.high <= active.low) {
+                        if (active != null && !active.consumed) {
+                val isStaleSetup = active.h1SweepEpoch > 0L && (closed.last().epoch - active.h1SweepEpoch) > (48L * 3600L)
+                if (active.invalidated || active.high <= active.low || isStaleSetup) {
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                } else {
+                    
                     orderBlocks.remove(symbol)
                     saveOrderBlockState(symbol)
                 } else {
@@ -2595,6 +2600,12 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             }
 
             val sweepEpoch = closed[sweepCandleIdx].epoch
+            val maxSetupAgeSeconds = 48L * 3600L
+            if ((closed.last().epoch - sweepEpoch) > maxSetupAgeSeconds) {
+                runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symbol) }
+                return
+            }
+            
             val structureLabel = if (h1Direction == "FALL") {
                 "BEARISH (RECENT SWEEP → BEARISH CHoCH)"
             } else {
