@@ -2367,7 +2367,44 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
 
         val currentPercent = (position.profit / position.stake) * 100.0
-        if (!currentPercent.isFinite() || currentPercent > 95.0) return
+        if (!currentPercent.isFinite() || currentPercent > 97.5) return
+
+        // Take-Profit Cap: Trigger at +92.00% with a strict +90.00% minimum payout floor
+        if (currentPercent >= 92.0 && position.profit > 0.0) {
+            position.trailingActivated = true
+            if (currentPercent > position.trailingPeakPercent) {
+                position.trailingPeakPercent = currentPercent
+            }
+            position.trailingStopPercent = 90.0
+            position.trailingClosePending = true
+            position.trailingCloseRejected = false
+            position.status = "CLOSING"
+            savePositions()
+            val req = nextRequestId()
+            pendingRequests[req] = position.localId
+            val minimumPayout = roundStake(position.stake * 1.90)
+            position.trailingCloseFloorPrice = minimumPayout
+            savePositions()
+            val request = JSONObject()
+                .put("sell", position.contractId)
+                .put("price", minimumPayout)
+                .put("req_id", req)
+            if (derivService?.client?.send(request) == true) {
+                addNotification(
+                    "Trade",
+                    "${displayIndexName(position.symbol)} 90% profit cap reached",
+                    "${position.role} ${position.direction} contract reached +${String.format(Locale.US, "%.2f", currentPercent)}% (${formatMoney(position.profit)}). Closing to bank +90.00% minimum profit."
+                )
+                runOnUiThread { if (selectedTab == "Trade") render() }
+            } else {
+                pendingRequests.remove(req)
+                position.trailingClosePending = false
+                position.status = "OPEN"
+                savePositions()
+            }
+            return
+        }
+        
 
         // Step 1: Activate only once real profit reaches +20.00% of stake (locks +10.00% profit).
         if (!position.trailingActivated) {
