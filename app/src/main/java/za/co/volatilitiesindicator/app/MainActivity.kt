@@ -1933,11 +1933,11 @@ class MainActivity : Activity(), DerivApiClient.Callback {
 
     private fun nextRequestId(): Int = ++requestCounter
 
-    private fun utcDayKey(epochSeconds: Long): String {
-        val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
-        c.timeInMillis = epochSeconds * 1000L
-        return String.format(Locale.US, "%04d-%02d-%02d", c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
-    }
+        private fun utcDayKey(epochSeconds: Long): String {
+        val threeDayCycle = epochSeconds / (3L * 86400L)
+        return "CYCLE_$threeDayCycle"
+        }
+        
 
     private fun calculatePreviousDailyLevels(symbol: String, candles: List<DerivApiClient.Candle>) {
         val grouped = candles.groupBy { it.epoch / 86400L }.toSortedMap()
@@ -2232,9 +2232,13 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             position.status = "OPEN"
         }
 
-        if (position.status == "OPEN" && !isSold) {
-            evaluateContractTrailingStop(position)
-        }
+                if (position.status == "OPEN" && !isSold) {
+            evaluateContractStopLoss(position)
+            if (position.status == "OPEN" && !position.stopLossClosePending) {
+                evaluateContractTrailingStop(position)
+            }
+                }
+                
 
         savePositions()
         runOnUiThread {
@@ -3373,10 +3377,11 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
         content.addView(autoTradingButton())
         content.addView(space(10))
         val summary = card()
-        summary.addView(text("DAILY STARTING CAPITAL", 12f, gold, true))
+        summary.addView(text("3-DAY STARTING CAPITAL", 12f, gold, true))
         summary.addView(text(String.format(Locale.US, "%.2f %s", dailyCapital, accountCurrency), 18f, blue, true))
         summary.addView(text("ACCOUNT MODE: $executionMode", 12f, if (executionMode == "REAL") blue else red, true))
-        summary.addView(text("ORIGINAL TRADE STAKE:25% OF FIXED DAILY STARTING CAPITAL", 12f, gold))
+        summary.addView(text("ORIGINAL TRADE STAKE: 25% OF FIXED 3-DAY STARTING CAPITAL", 12f, gold))
+        
         content.addView(summary)
         content.addView(space(16))
 
