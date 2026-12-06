@@ -1038,14 +1038,21 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         accountBalanceLabel = String.format(Locale.US, "%.2f %s", balance, currency)
         accountCurrency = currency
         val today = utcDayKey(System.currentTimeMillis() / 1000L)
-        if (tradingDayKey != today) {
+                if (tradingDayKey != today) {
             tradingDayKey = today
             dailyCapital = balance
             originalTriggered.clear()
-            tradePrefs.edit().putString("day_key", today).putFloat("daily_capital", balance.toFloat()).apply()
+            val editor = tradePrefs.edit()
+                .putString("day_key", today)
+                .putFloat("daily_capital", balance.toFloat())
+            if (!tradePrefs.contains("cycle_open_$today")) {
+                editor.putFloat("cycle_open_$today", balance.toFloat())
+            }
+            editor.apply()
         } else if (dailyCapital <= 0.0) {
             dailyCapital = tradePrefs.getFloat("daily_capital", balance.toFloat()).toDouble()
-        }
+                }
+                
         runOnUiThread {
             accountBalanceView?.text = accountBalanceLabel
                         if (selectedTab == "Home" && renderedTab != "Home") render()
@@ -1937,7 +1944,42 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         val threeDayCycle = epochSeconds / (3L * 86400L)
         return "CYCLE_$threeDayCycle"
         }
-        
+            private fun threeDayCycleLedgerText(): String {
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val currentCycle = nowEpoch / (3L * 86400L)
+        val closedTrades = positions.values.filter { it.status == "CLOSED" && it.closedAt > 0L }
+        val groupedByCycle = closedTrades.groupBy { it.closedAt / (3L * 86400L) }
+        val allCycles = (groupedByCycle.keys + currentCycle).toSortedSet(compareByDescending { it })
+
+        val fmt = java.text.SimpleDateFormat("dd MMM yyyy", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+
+        val lines = mutableListOf<String>()
+        for (cycle in allCycles.take(6)) {
+            val startEpoch = cycle * 3L * 86400L
+            val endEpoch = startEpoch + (2L * 86400L)
+            val rangeLabel = "${fmt.format(java.util.Date(startEpoch * 1000L))} – ${fmt.format(java.util.Date(endEpoch * 1000L))}"
+            val cycleKey = "CYCLE_$cycle"
+            val cycleTrades = groupedByCycle[cycle].orEmpty()
+            val cycleProfit = cycleTrades.sumOf { it.profit }
+
+            val storedOpen = tradePrefs.getFloat("cycle_open_$cycleKey", -1f).toDouble()
+            val openingAmount = when {
+                storedOpen > 0.0 -> storedOpen
+                cycle == currentCycle && dailyCapital > 0.0 -> dailyCapital
+                else -> 0.0
+            }
+            val closingTotal = openingAmount + cycleProfit
+            val profitPrefix = if (cycleProfit >= 0.0) "+" else ""
+
+            lines.add(
+                "$rangeLabel${if (cycle == currentCycle) " (ACTIVE)" else ""}\n" +
+                    "Opening: ${formatMoney(openingAmount)} · Profit: $profitPrefix${formatMoney(cycleProfit)} · Total: ${formatMoney(closingTotal)}"
+            )
+        }
+        return if (lines.isEmpty()) "No 3-day cycles recorded yet." else lines.joinToString("\n\n")
+    }
 
     private fun calculatePreviousDailyLevels(symbol: String, candles: List<DerivApiClient.Candle>) {
         val grouped = candles.groupBy { it.epoch / 86400L }.toSortedMap()
@@ -3394,7 +3436,14 @@ runOnUiThread { updateRecoveryStatusView(symbol); updateMasterDecisionViews(symb
         summary.addView(text("ORIGINAL TRADE STAKE: 25% OF FIXED 3-DAY STARTING CAPITAL", 12f, gold))
         
         content.addView(summary)
+        content.addView(space(12))
+        val cycleLedger = card()
+        cycleLedger.addView(text("3-DAY CYCLE PROFIT LEDGER", 13f, gold, true))
+        cycleLedger.addView(space(6))
+        cycleLedger.addView(text(threeDayCycleLedgerText(), 12f, whiteText, true))
+        content.addView(cycleLedger)
         content.addView(space(16))
+        
 
         val activePositions = positions.values.filter { it.status != "CLOSED" }
         val closedPositions = positions.values.filter { it.status == "CLOSED" }.sortedByDescending { it.closedAt }
