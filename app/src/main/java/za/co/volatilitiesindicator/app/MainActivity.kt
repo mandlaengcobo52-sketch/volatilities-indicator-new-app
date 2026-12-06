@@ -2510,10 +2510,6 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                     orderBlocks.remove(symbol)
                     saveOrderBlockState(symbol)
                 } else {
-                    
-                    orderBlocks.remove(symbol)
-                    saveOrderBlockState(symbol)
-                } else {
                     val subsequentCandles = closed.filter { it.epoch > active.identifiedEpoch }
                     var invalidatedNow = false
                     for (candle in subsequentCandles) {
