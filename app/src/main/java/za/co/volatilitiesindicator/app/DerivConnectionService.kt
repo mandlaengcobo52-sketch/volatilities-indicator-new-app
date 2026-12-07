@@ -169,10 +169,7 @@ class DerivConnectionService : Service() {
         var trailingClosePending: Boolean = false,
         var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0,
-        var trailingCloseFloorPrice: Double = 0.0,
         var trailingCloseAttempts: Int = 0,
-        var stopLossClosePending: Boolean = false
-        
         var stopLossClosePending: Boolean = false
     )
 
