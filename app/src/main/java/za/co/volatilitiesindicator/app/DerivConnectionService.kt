@@ -1191,7 +1191,8 @@ consumed = j.optBoolean("consumed", false),
 invalidated = j.optBoolean("invalidated", false)
 )
 }
-} catch (: Exception) {
+} catch (ignored: Exception)
+    {
 obPrefs.edit().remove("ob_state$symbol").apply()
 }
 }
