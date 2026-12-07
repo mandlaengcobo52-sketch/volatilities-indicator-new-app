@@ -144,6 +144,7 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private val platformPrefs by lazy { getSharedPreferences("vi_platform_auth", MODE_PRIVATE) }
     private val platformAuthUrl = "https://volatilitiesindicator.org.za"
     private val investmentApiUrl = "https://volatilitiesindicator.org.za"
+    
     private var platformAuthToken = ""
     private var platformAuthenticated = false
     private var platformAuthBusy = false
