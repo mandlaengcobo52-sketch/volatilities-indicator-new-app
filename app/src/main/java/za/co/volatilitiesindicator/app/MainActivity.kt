@@ -1409,41 +1409,42 @@ text = "TOTAL TRADE P/L: ${formatMoney(pl.third)}"
 setTextColor(if (pl.third >= 0.0) green else red)
 }
 }
-private fun showAccountModeDialog() {
-val modes = arrayOf("DEMO ACCOUNT", "REAL ACCOUNT")
-val modeAdapter = object : android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1, modes) {
-override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
-val item = super.getView(position, convertView, parent) as TextView
-item.setTextColor(if (position == 0) gold else blue)
-item.textSize = 16f
-item.setPadding(dp(24), dp(14), dp(24), dp(14))
-return item
-}
-}
-val dialog = AlertDialog.Builder(this)
-.setTitle("Connect Deriv account")
-.setAdapter(modeAdapter) { , which ->
-val selectedMode = if (which == 1) "REAL" else "DEMO"
-if (selectedMode != executionMode) {
-accountConnected = false
-try { derivService?.client?.disconnectAccount() } catch (: Exception) {}
-activateAccountMode(selectedMode)
-}
-prefs.edit().putString("oauth_mode", executionMode).apply()
-accountConnected = false
-accountLabel = "Connecting…"
-accountBalanceLabel = "Balance loading…"
-render()
-beginDerivConnection()
-}
-.setNegativeButton("CANCEL", null)
-.create()
-dialog.setOnShowListener {
-dialog.listView.setBackgroundColor(cardColor)
-dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(green)
-}
-dialog.show()
-}
+    private fun showAccountModeDialog() {
+        val modes = arrayOf("DEMO ACCOUNT", "REAL ACCOUNT")
+        val modeAdapter = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, modes) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val item = super.getView(position, convertView, parent) as TextView
+                item.setTextColor(if (position == 0) gold else blue)
+                item.textSize = 16f
+                item.setPadding(dp(24), dp(14), dp(24), dp(14))
+                return item
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Connect Deriv account")
+            .setAdapter(modeAdapter) { _, which ->
+                val selectedMode = if (which == 1) "REAL" else "DEMO"
+                if (selectedMode != executionMode) {
+                    accountConnected = false
+                    try { derivService?.client?.disconnectAccount() } catch (_: Exception) {}
+                    activateAccountMode(selectedMode)
+                }
+                prefs.edit().putString("oauth_mode", executionMode).apply()
+                accountConnected = false
+                accountLabel = "Connecting…"
+                accountBalanceLabel = "Balance loading…"
+                render()
+                beginDerivConnection()
+            }
+            .setNegativeButton("CANCEL", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.listView.setBackgroundColor(cardColor)
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(green)
+        }
+        dialog.show()
+    }
+    
 private fun beginDerivConnection() {
 val tokenKey = if (executionMode == "REAL") "real_token" else "demo_token"
 val savedToken = prefs.getString(tokenKey, "").orEmpty()
@@ -2151,20 +2152,20 @@ setTextColor(if (position.trailingActivated) green else blue)
             addProfileField(panel, "Registration date", user.optString("created_at"))
             addProfileField(panel, "Subscription proof", if (user.optString("subscription_proof_name", user.optString("payment_proof_name")).isNotBlank()) "Uploaded" else "Not uploaded")
             addProfileField(panel, "Investment proof", if (user.optString("investment_proof_name").isNotBlank()) "Uploaded" else "Not uploaded"
-addProfileField(panel, "Subscription", "R500 · ${user.optString("subscription_status", "pending").uppercase(Locale.US)}")
-addProfileField(panel, "Subscription inception", user.optString("subscription_inception_date", "Not approved"))
-addProfileField(panel, "Subscription expiry", user.optString("subscription_expiry_date", "Not approved"))
-addProfileField(panel, "Selected trading plan", when (user.optString("investor_plan")) {
+            addProfileField(panel, "Subscription", "R500 · ${user.optString("subscription_status", "pending").uppercase(Locale.US)}")
+            addProfileField(panel, "Subscription inception", user.optString("subscription_inception_date", "Not approved"))
+            addProfileField(panel, "Subscription expiry", user.optString("subscription_expiry_date", "Not approved"))
+            addProfileField(panel, "Selected trading plan", when (user.optString("investor_plan")) {
 "A" -> "Plan A · 50% target · 15 days"
 "B" -> "Plan B · 100% target · 30 days"
 "U" -> "UNLIMITED INVESTOR · No plan expiry or capital-growth ceiling"
 else -> "Not selected"
 })
-addProfileField(panel, "Plan approval", user.optString("investor_plan_status", "not_selected").replace('_', ' ').uppercase(Locale.US))
+            addProfileField(panel, "Plan approval", user.optString("investor_plan_status", "not_selected").replace('_', ' ').uppercase(Locale.US))
 val planStartDate = user.optString("investor_plan_start_date").takeUnless { it.isBlank() || it == "null" } ?: "Not approved"
 val planExpiryDate = if (user.optString("investor_plan") == "U" && user.optString("investor_plan_status") == "approved") "NO EXPIRY" else user.optString("investor_plan_expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Not approved"
-addProfileField(panel, "Investor plan start date", planStartDate)
-addProfileField(panel, "Investor plan expiry date", planExpiryDate)
+            addProfileField(panel, "Investor plan start date", planStartDate)
+            addProfileField(panel, "Investor plan expiry date", planExpiryDate)
 body.addView(panel)
 body.addView(space(12))
 body.addView(actionButton("UPLOAD SUBSCRIPTION PROOF OF PAYMENT", true) { openPaymentProofPicker("subscription") })
