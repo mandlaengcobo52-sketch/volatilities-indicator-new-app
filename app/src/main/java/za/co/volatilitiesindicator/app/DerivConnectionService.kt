@@ -98,8 +98,8 @@ class DerivConnectionService : Service() {
     val originalTriggered = ConcurrentHashMap.newKeySet<String>()
 
     private val settingsPrefs by lazy { getSharedPreferences("vi_settings", MODE_PRIVATE) }
-    private val oauthPrefs by lazy { getSharedPreferences("deriv_oauth", MODE_PRIVATE) }
-    private val platformPrefs by lazy { getSharedPreferences("vi_platform_auth", MODE_PRIVATE) }
+    private val oauthPrefs by lazy { SecureTokenStore.oauthPrefs(this) }
+    private val platformPrefs by lazy { SecureTokenStore.platformPrefs(this) }
     private val obPrefs by lazy { getSharedPreferences("vi_persistent_order_blocks", MODE_PRIVATE) }
     private val tradePrefs get() = getSharedPreferences(
         "vi_trade_engine_${executionMode.lowercase(Locale.US)}", MODE_PRIVATE
@@ -1270,6 +1270,8 @@ array.put(JSONObject()
 .put("trailingCloseRejected", p.trailingCloseRejected)
 .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice))
 }
+.put("trailingCloseAttempts", p.trailingCloseAttempts)
+.put("stopLossClosePending", p.stopLossClosePending))
 tradePrefs.edit()
 .putString("positions", array.toString())
 .putStringSet("consumed_engine_signals", consumedEngineSignals.toSet())
@@ -1310,6 +1312,8 @@ trailingClosePending = o.optBoolean("trailingClosePending", false)
 trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
 trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
 }
+trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
+stopLossClosePending = o.optBoolean("stopLossClosePending", false)
 positions[p.localId] = p
 if (p.contractId > 0 && p.status != "CLOSED" && accountConnected &&
 client.getAccountType()?.equals(executionMode, true) == true
