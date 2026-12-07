@@ -194,6 +194,11 @@ class DerivConnectionService : Service() {
             }
         }
     }
+        fun onManualRefreshM15(symbol: String) {
+        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
+        }
+        
 
     fun switchExecutionMode(mode: String) {
         val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
