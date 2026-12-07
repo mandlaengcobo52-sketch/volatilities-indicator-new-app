@@ -55,6 +55,7 @@ private typealias Position = DerivConnectionService.Position
 
 class MainActivity : Activity(), DerivApiClient.Callback {
     
+    private var darkInterface = true
     private val brightYellow = Color.rgb(255, 214, 0)
     private val ink: Int get() = if (darkInterface) brightYellow else Color.rgb(28, 39, 51)
     private val muted: Int get() = if (darkInterface) brightYellow else Color.rgb(28, 39, 51)
