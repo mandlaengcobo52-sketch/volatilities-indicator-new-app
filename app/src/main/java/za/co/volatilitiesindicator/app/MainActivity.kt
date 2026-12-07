@@ -778,8 +778,12 @@ showPlatformAuthScreen(false, "You have signed out.")
             runOnUiThread { showPlatformAuthScreen(false, "Please sign in to your Volatilities Indicator account first.") }
             return
         }
-        val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
-        if (connectedMode != executionMode) activateAccountMode(connectedMode)
+             val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
+     if (connectedMode != executionMode) {
+         activateAccountMode(connectedMode)
+         prefs.edit().putString("oauth_mode", connectedMode).apply()
+     }
+     
         accountConnected = true
         accountLabel = "$accountId ($accountType)"
         addNotification("Accounts", "Deriv account connected", "$accountLabel is connected.")
@@ -1524,7 +1528,7 @@ setTextColor(if (pl.third >= 0.0) green else red)
         val modeAdapter = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, modes) {
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                 val item = super.getView(position, convertView, parent) as TextView
-                item.setTextColor(if (position == 0) gold else blue)
+                item.setTextColor(if (position == 0) brightYellow else green)
                 item.textSize = 16f
                 item.setPadding(dp(24), dp(14), dp(24), dp(14))
                 return item
@@ -1806,7 +1810,7 @@ return Base64.encodeToString(hash, Base64.URL_SAFE or Base64.NO_WRAP or Base64.N
         val accountName = text(if (accountConnected) accountLabel else "Not connected", 17f, whiteText, true)
         accountIdView = accountName
         account.addView(accountName)
-        account.addView(text("Account mode: $executionMode", 12f, if (executionMode == "REAL") blue else red, true))
+        account.addView(text("Account mode: $executionMode", 12f, if (executionMode == "REAL") green else brightYellow, true))
         val balanceText = text(accountBalanceLabel, 13f, blue)
         accountBalanceView = balanceText
         account.addView(balanceText)
@@ -1916,7 +1920,7 @@ content.addView(space(10))
 val summary = card()
 summary.addView(text("3-DAY STARTING CAPITAL", 12f, gold, true))
 summary.addView(text(String.format(Locale.US, "%.2f %s", dailyCapital, accountCurrency), 18f, blue, true))
-summary.addView(text("ACCOUNT MODE: $executionMode", 12f, if (executionMode == "REAL") blue else red, true))
+summary.addView(text("ACCOUNT MODE: $executionMode", 12f, if (executionMode == "REAL") green else brightYellow, true))
 summary.addView(text("ORIGINAL TRADE STAKE: 25% OF FIXED 3-DAY STARTING CAPITAL", 12f, gold))
 content.addView(summary)
 content.addView(space(12))
@@ -2106,7 +2110,7 @@ setTextColor(if (position.trailingActivated) green else blue)
         val deriv = card()
         deriv.addView(text("DERIV ACCOUNT", 15f, gold, true))
         deriv.addView(space(6))
-        deriv.addView(text("Account mode: $executionMode", 13f, if (executionMode == "REAL") blue else red, true))
+        deriv.addView(text("Account mode: $executionMode", 13f, if (executionMode == "REAL") green else brightYellow, true))
         deriv.addView(text(if (accountConnected) accountLabel else "Connection: Disconnected", 13f, Color.WHITE))
         deriv.addView(text(accountBalanceLabel, 13f, blue))
         val pl = accountProfitLoss()
@@ -2329,7 +2333,7 @@ return
 }
 val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
 addCategory(Intent.CATEGORY_OPENABLE)
-type = "/"
+type = "*/*"
 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/jpeg", "image/png"))
 }
 @Suppress("DEPRECATION")
@@ -2916,7 +2920,7 @@ row.gravity = Gravity.CENTER_VERTICAL
 row.setPadding(0, dp(12), 0, dp(12))
 row.addView(text(label, 14f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
 val valueColor = if (label == "Trading account") {
-if (executionMode == "REAL") blue else red
+    if (executionMode == "REAL") green else brightYellow
 } else whiteText
 row.addView(text(value, 13f, valueColor))
 if (action != null) {
