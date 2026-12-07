@@ -134,6 +134,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private var accountTotalPlView: TextView? = null
     private var accountBalanceView: TextView? = null
     private var accountIdView: TextView? = null
+    private var accountActionButton: Button? = null
+    
     private val prefs by lazy { SecureTokenStore.oauthPrefs(this) }
         
         
@@ -217,6 +219,8 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                         accountStatusView?.text = "CONNECTED"
                         accountStatusView?.setTextColor(green)
                         accountIdView?.text = accountLabel
+                        accountActionButton?.text = "ACCOUNT OPTIONS"
+                        
                         if (::content.isInitialized) render()
                     }
                 } else {
@@ -777,6 +781,8 @@ showPlatformAuthScreen(false, "You have signed out.")
             accountIdView?.text = accountLabel
             accountStatusView?.text = "CONNECTED"
             accountStatusView?.setTextColor(green)
+            accountActionButton?.text = "ACCOUNT OPTIONS"
+            
             toast("Deriv $executionMode account connected.")
             render()
         }
@@ -920,6 +926,8 @@ showPlatformAuthScreen(false, "You have signed out.")
         runOnUiThread {
             accountStatusView?.text = "ACCOUNT NOT CONNECTED"
             accountStatusView?.setTextColor(red)
+            accountActionButton?.text = "CONNECT DERIV ACCOUNT"
+            
             renderIfHome()
         }
     }
@@ -1777,11 +1785,14 @@ return Base64.encodeToString(hash, Base64.URL_SAFE or Base64.NO_WRAP or Base64.N
         accountStatusView = statusText
         account.addView(statusText)
         account.addView(space(12))
-        account.addView(actionButton(if (accountConnected) "ACCOUNT OPTIONS" else "CONNECT DERIV ACCOUNT") {
-            if (accountConnected) openTab("Accounts") else showAccountModeDialog()
-        }.apply {
-            setTextColor(Color.BLACK)
-        })
+             val acctBtn = actionButton(if (accountConnected) "ACCOUNT OPTIONS" else "CONNECT DERIV ACCOUNT") {
+         if (accountConnected) openTab("Accounts") else showAccountModeDialog()
+     }.apply {
+         setTextColor(Color.BLACK)
+     }
+     accountActionButton = acctBtn
+     account.addView(acctBtn)
+     
         content.addView(account)
         content.addView(space(18))
 
