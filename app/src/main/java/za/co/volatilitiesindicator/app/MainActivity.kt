@@ -210,9 +210,16 @@ class MainActivity : Activity(), DerivApiClient.Callback {
             if (service.client.isConnected()) {
                 val activeAccountId = service.client.getAccountId()
                 val activeMode = service.client.getAccountType()
-                if (!activeAccountId.isNullOrBlank() && activeMode.equals(executionMode, true)) {
+                                if (!activeAccountId.isNullOrBlank()) {
+                    val normalizedActiveMode = if (activeMode.equals("REAL", true)) "REAL" else "DEMO"
+                    if (executionMode != normalizedActiveMode) {
+                        executionMode = normalizedActiveMode
+                        prefs.edit().putString("oauth_mode", executionMode).apply()
+                        service.switchExecutionMode(executionMode)
+                    }
                     accountConnected = true
                     accountLabel = "$activeAccountId ($executionMode)"
+                                    
                     service.client.requestBalance()
                     service.client.requestOpenTrades()
                     runOnUiThread {
@@ -1094,10 +1101,31 @@ render()
         }
     }
 
-    private fun notificationBar(): View {
+        private fun notificationBar(): View {
         val row = horizontal()
         row.addView(text(selectedTab.uppercase(Locale.US), 13f, gold, true),
             LinearLayout.LayoutParams(0, -2, 1f))
+
+        val refreshBtn = TextView(this).apply {
+            text = "↻ REFRESH"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(green)
+            setPadding(dp(11), dp(8), dp(11), dp(8))
+            background = rounded(
+                if (darkInterface) Color.rgb(5, 25, 18) else Color.WHITE,
+                lineColor,
+                22
+            )
+            contentDescription = "Refresh market data and UI"
+            setOnClickListener { refreshNow() }
+        }
+        val refreshParams = LinearLayout.LayoutParams(-2, -2).apply {
+            rightMargin = dp(8)
+        }
+        row.addView(refreshBtn, refreshParams)
+
         val unread = appNotifications.count { !it.read }
         val bell = TextView(this).apply {
             text = if (unread > 0) "🔔 $unread" else "🔔"
@@ -1112,7 +1140,8 @@ render()
         notificationBellView = bell
         row.addView(bell)
         return row
-    }
+        }
+        
 
     private fun updateNotificationBadge() {
         val unread = appNotifications.count { !it.read }
