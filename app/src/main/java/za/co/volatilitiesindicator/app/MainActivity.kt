@@ -134,14 +134,17 @@ class MainActivity : Activity(), DerivApiClient.Callback {
     private var accountTotalPlView: TextView? = null
     private var accountBalanceView: TextView? = null
     private var accountIdView: TextView? = null
-    private val prefs by lazy { getSharedPreferences("deriv_oauth", MODE_PRIVATE) }
+    private val prefs by lazy { SecureTokenStore.oauthPrefs(this) }
+        
+        
+        
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
         .writeTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
-    private val platformPrefs by lazy { getSharedPreferences("vi_platform_auth", MODE_PRIVATE) }
+    private val platformPrefs by lazy { SecureTokenStore.platformPrefs(this) }   
     private val platformHost = "www.volatilitiesindicator.org.za"
     private val platformAuthUrl = "https://$platformHost/" + "mobile-auth.php"
     private val investmentApiUrl = "https://$platformHost/" + "investment-api.php"
