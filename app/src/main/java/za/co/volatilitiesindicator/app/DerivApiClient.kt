@@ -892,7 +892,6 @@ private val candleIndexes = listOf(
                                     ?: "",
                                 accountType
                             )
-                            subscribeToLiveTicks()
 
                             startHeartbeat()
 
@@ -1339,7 +1338,7 @@ private fun startMarketDataWatchdog() {
                 return@scheduleAtFixedRate
             }
             val now = System.currentTimeMillis()
-            if (lastMarketDataMessageAt > 0L && now - lastMarketDataMessageAt > 15_000L) {
+            if (lastMarketDataMessageAt > 0L && now - lastMarketDataMessageAt > 45_000L) {
                 android.util.Log.w("DerivCandles", "Market-data socket stalled >45s; forcing reconnect")
                 marketDataSocket = null
                 candleRequestSymbols.clear()
