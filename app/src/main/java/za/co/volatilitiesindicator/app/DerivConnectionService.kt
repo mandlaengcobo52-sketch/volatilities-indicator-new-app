@@ -1,5 +1,3 @@
-Here is the complete, copy-paste-ready DerivConnectionService.kt with all of your 7-stage Order Block logic, M15 CHoCH confirmation, -50% stop loss, +20%/+10% stepped trailing stop, +92%/+90% profit cap, persistence, and network recovery built in—with zero placeholders.
-kotlin
 package za.co.volatilitiesindicator.app
 
 import android.app.Notification
