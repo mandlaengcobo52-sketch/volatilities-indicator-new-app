@@ -169,6 +169,10 @@ class DerivConnectionService : Service() {
         var trailingClosePending: Boolean = false,
         var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0,
+        var trailingCloseFloorPrice: Double = 0.0,
+        var trailingCloseAttempts: Int = 0,
+        var stopLossClosePending: Boolean = false
+        
         var stopLossClosePending: Boolean = false
     )
 
@@ -357,22 +361,24 @@ private fun handleServiceTradeData(json: JSONObject) {
 val reqId = json.optInt("req_id", -1)
 val localId = pendingRequests[reqId]
 val error = json.optJSONObject("error")
-if (error != null) {
-if (localId != null) {
-pendingRequests.remove(reqId)
-val failedPosition = positions[localId]
-if (failedPosition != null) {
-val errorMessage = error.optString("message", "Deriv request failed")
-val wasTrailingClose = failedPosition.trailingClosePending
-failedPosition.status = if (failedPosition.contractId > 0L) "OPEN" else "ERROR: $errorMessage"
-failedPosition.trailingClosePending = false
-failedPosition.stopLossClosePending = false
-if (wasTrailingClose) failedPosition.trailingCloseRejected = true
-}
-savePositions()
-}
-return
-}
+        if (error != null) {
+            if (localId != null) {
+                pendingRequests.remove(reqId)
+                val failedPosition = positions[localId]
+                if (failedPosition != null) {
+                    val wasTrailingClose = failedPosition.trailingClosePending
+                    failedPosition.status = if (failedPosition.contractId > 0L) "OPEN" else "ERROR: ${error.optString("message", "Deriv request failed")}"
+                    failedPosition.trailingClosePending = false
+                    failedPosition.stopLossClosePending = false
+                    if (wasTrailingClose) {
+                        failedPosition.trailingCloseRejected = true
+                    }
+                }
+                savePositions()
+            }
+            return
+        }
+        
 when (json.optString("msg_type")) {
 "proposal" -> {
 if (localId == null) return
@@ -577,66 +583,85 @@ if (!peakPercent.isFinite() || peakPercent < 20.0) return 0.0
 val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
 return (completedSteps * 10.0) + 10.0
 }
-private fun evaluateContractTrailingStop(position: Position) {
-if (position.status != "OPEN" || position.contractId <= 0L ||
-position.stake <= 0.0 || !position.stake.isFinite() ||
-position.trailingClosePending || !position.canSell) return
-val nowEpoch = System.currentTimeMillis() / 1000L
-if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
-val currentPercent = (position.profit / position.stake) * 100.0
-if (!currentPercent.isFinite() || currentPercent > 97.5) return
-// +92% Profit Cap -> Bank +90% Floor
-if (currentPercent >= 92.0 && position.profit > 0.0) {
-position.trailingActivated = true
-if (currentPercent > position.trailingPeakPercent) position.trailingPeakPercent = currentPercent
-position.trailingStopPercent = 90.0
-position.trailingClosePending = true
-position.trailingCloseRejected = false
-position.status = "CLOSING"
-val minimumPayout = roundStake(position.stake * 1.90)
-position.trailingCloseFloorPrice = minimumPayout
-savePositions()
-val req = ++requestCounter
-pendingRequests[req] = position.localId
-if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
-pendingRequests.remove(req)
-position.trailingClosePending = false
-position.status = "OPEN"
-savePositions()
-}
-return
-}
-if (!position.trailingActivated) {
-if (currentPercent < 20.0) return
-position.trailingActivated = true
-position.trailingPeakPercent = currentPercent
-position.trailingStopPercent = trailingProtectionPercent(currentPercent)
-}
-if (currentPercent > position.trailingPeakPercent) {
-position.trailingPeakPercent = currentPercent
-}
-position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
-savePositions()
-if (position.profit > 0.0 && currentPercent > 0.0 &&
-currentPercent <= position.trailingStopPercent &&
-currentPercent < position.trailingPeakPercent) {
-position.trailingClosePending = true
-position.trailingCloseRejected = false
-position.status = "CLOSING"
-val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(1.0)
-val minimumPayout = roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
-position.trailingCloseFloorPrice = minimumPayout
-savePositions()
-val req = ++requestCounter
-pendingRequests[req] = position.localId
-if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
-pendingRequests.remove(req)
-position.trailingClosePending = false
-position.status = "OPEN"
-savePositions()
-}
-}
-}
+    private fun evaluateContractTrailingStop(position: Position) {
+        if (position.status != "OPEN" || position.contractId <= 0L ||
+            position.stake <= 0.0 || !position.stake.isFinite() ||
+            position.trailingClosePending || !position.canSell) return
+
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
+
+        val currentPercent = (position.profit / position.stake) * 100.0
+        if (!currentPercent.isFinite() || currentPercent > 97.5) return
+
+        // +92% Profit Cap -> Bank +90% Floor (or Market Sell if rejected)
+        if (currentPercent >= 92.0 && position.profit > 0.0) {
+            position.trailingActivated = true
+            if (currentPercent > position.trailingPeakPercent) position.trailingPeakPercent = currentPercent
+            position.trailingStopPercent = 90.0
+            position.trailingCloseAttempts += 1
+            position.trailingClosePending = true
+            position.status = "CLOSING"
+
+            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3
+            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * 1.90)
+            position.trailingCloseFloorPrice = minimumPayout
+            savePositions()
+
+            val req = ++requestCounter
+            pendingRequests[req] = position.localId
+            if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
+                pendingRequests.remove(req)
+                position.trailingClosePending = false
+                position.status = "OPEN"
+                savePositions()
+            }
+            return
+        }
+
+        if (!position.trailingActivated) {
+            if (currentPercent < 20.0) return
+            position.trailingActivated = true
+            position.trailingPeakPercent = currentPercent
+            position.trailingStopPercent = trailingProtectionPercent(currentPercent)
+        }
+
+        if (currentPercent > position.trailingPeakPercent) {
+            position.trailingPeakPercent = currentPercent
+            // Reset retry counter if trade makes a fresh new profit high
+            position.trailingCloseRejected = false
+            position.trailingCloseAttempts = 0
+        }
+        position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
+        savePositions()
+
+        if (position.profit > 0.0 && currentPercent > 0.0 &&
+            currentPercent <= position.trailingStopPercent &&
+            currentPercent < position.trailingPeakPercent) {
+
+            position.trailingCloseAttempts += 1
+            position.trailingClosePending = true
+            position.status = "CLOSING"
+
+            // If Deriv rejected a floor sell due to fast price movement, fall back to market sell (0)
+            // so we lock in remaining profit instead of riding down to -50% stop loss.
+            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3
+            val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(1.0)
+            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
+            position.trailingCloseFloorPrice = minimumPayout
+            savePositions()
+
+            val req = ++requestCounter
+            pendingRequests[req] = position.localId
+            if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
+                pendingRequests.remove(req)
+                position.trailingClosePending = false
+                position.status = "OPEN"
+                savePositions()
+            }
+        }
+    }
+    
 fun closeRunningPosition(localId: String): Boolean {
 val position = positions[localId] ?: return false
 if (!accountConnected || position.contractId <= 0L || !position.canSell || position.status != "OPEN") {
