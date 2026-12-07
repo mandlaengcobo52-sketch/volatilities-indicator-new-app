@@ -1269,7 +1269,6 @@ array.put(JSONObject()
 .put("trailingClosePending", p.trailingClosePending)
 .put("trailingCloseRejected", p.trailingCloseRejected)
 .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice))
-}
 .put("trailingCloseAttempts", p.trailingCloseAttempts)
 .put("stopLossClosePending", p.stopLossClosePending))
 tradePrefs.edit()
@@ -1311,9 +1310,9 @@ trailingStopPercent = o.optDouble("trailingStopPercent", 0.0)
 trailingClosePending = o.optBoolean("trailingClosePending", false)
 trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
 trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
-}
 trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
 stopLossClosePending = o.optBoolean("stopLossClosePending", false)
+}
 positions[p.localId] = p
 if (p.contractId > 0 && p.status != "CLOSED" && accountConnected &&
 client.getAccountType()?.equals(executionMode, true) == true
