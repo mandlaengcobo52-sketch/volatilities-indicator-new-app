@@ -55,16 +55,14 @@ private typealias Position = DerivConnectionService.Position
 
 class MainActivity : Activity(), DerivApiClient.Callback {
     
-
-    private var darkInterface = true
-    private val ink: Int get() = if (darkInterface) Color.rgb(242, 246, 244) else Color.rgb(28, 39, 51)
-    private val muted: Int get() = if (darkInterface) Color.rgb(148, 173, 162) else Color.rgb(28, 39, 51)
-    private val whiteText: Int get() = if (darkInterface) Color.rgb(220, 232, 226) else red
+    private val brightYellow = Color.rgb(255, 214, 0)
+    private val ink: Int get() = if (darkInterface) brightYellow else Color.rgb(28, 39, 51)
+    private val muted: Int get() = if (darkInterface) brightYellow else Color.rgb(28, 39, 51)
+    private val whiteText: Int get() = if (darkInterface) brightYellow else red
     private val green = Color.rgb(0, 200, 83)
     private val red = Color.rgb(244, 67, 54)
     private val amber: Int get() = if (darkInterface) Color.rgb(77, 208, 225) else Color.rgb(106, 27, 154)
     private val gold: Int get() = if (darkInterface) Color.rgb(77, 208, 225) else Color.rgb(106, 27, 154)
-    
     private val blue = Color.rgb(33, 150, 243)
     private val pageColor: Int get() = if (darkInterface) Color.rgb(0, 7, 5) else Color.rgb(245, 247, 250)
     private val cardColor: Int get() = if (darkInterface) Color.rgb(5, 25, 18) else Color.WHITE
