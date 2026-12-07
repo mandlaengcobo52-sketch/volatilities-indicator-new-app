@@ -1421,41 +1421,42 @@ text = "TOTAL TRADE P/L: ${formatMoney(pl.third)}"
 setTextColor(if (pl.third >= 0.0) green else red)
 }
 }
-private fun showAccountModeDialog() {
-val modes = arrayOf("DEMO ACCOUNT", "REAL ACCOUNT")
-val modeAdapter = object : android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1, modes) {
-override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
-val item = super.getView(position, convertView, parent) as TextView
-item.setTextColor(if (position == 0) gold else blue)
-item.textSize = 16f
-item.setPadding(dp(24), dp(14), dp(24), dp(14))
-return item
-}
-}
-val dialog = AlertDialog.Builder(this)
-.setTitle("Connect Deriv account")
-.setAdapter(modeAdapter) { , which ->
-val selectedMode = if (which == 1) "REAL" else "DEMO"
-if (selectedMode != executionMode) {
-accountConnected = false
-try { derivService?.client?.disconnectAccount() } catch (: Exception) {}
-activateAccountMode(selectedMode)
-}
-prefs.edit().putString("oauth_mode", executionMode).apply()
-accountConnected = false
-accountLabel = "Connecting…"
-accountBalanceLabel = "Balance loading…"
-render()
-beginDerivConnection()
-}
-.setNegativeButton("CANCEL", null)
-.create()
-dialog.setOnShowListener {
-dialog.listView.setBackgroundColor(cardColor)
-dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(green)
-}
-dialog.show()
-}
+    private fun showAccountModeDialog() {
+        val modes = arrayOf("DEMO ACCOUNT", "REAL ACCOUNT")
+        val modeAdapter = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, modes) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val item = super.getView(position, convertView, parent) as TextView
+                item.setTextColor(if (position == 0) gold else blue)
+                item.textSize = 16f
+                item.setPadding(dp(24), dp(14), dp(24), dp(14))
+                return item
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Connect Deriv account")
+            .setAdapter(modeAdapter) { _, which ->
+                val selectedMode = if (which == 1) "REAL" else "DEMO"
+                if (selectedMode != executionMode) {
+                    accountConnected = false
+                    try { derivService?.client?.disconnectAccount() } catch (_: Exception) {}
+                    activateAccountMode(selectedMode)
+                }
+                prefs.edit().putString("oauth_mode", executionMode).apply()
+                accountConnected = false
+                accountLabel = "Connecting…"
+                accountBalanceLabel = "Balance loading…"
+                render()
+                beginDerivConnection()
+            }
+            .setNegativeButton("CANCEL", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.listView.setBackgroundColor(cardColor)
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(green)
+        }
+        dialog.show()
+    }
+    
 private fun beginDerivConnection() {
 val tokenKey = if (executionMode == "REAL") "real_token" else "demo_token"
 val savedToken = prefs.getString(tokenKey, "").orEmpty()
@@ -2954,17 +2955,19 @@ else -> 2
 }
 private fun formatPrice(symbol: String, value: Double): String =
 String.format(Locale.US, "%,.${priceDecimals(symbol)}f", value)
-private fun h1ChartAuditText(symbol: String): String {
-val candle = candlesByIndex[symbol]?.lastOrNull()
-?: return "H1 CHART DATA: WAITING FOR DERIV CANDLES"
-val live = latestPrices[symbol]
-val delta = live?.minus(candle.close)
-return "H1 CANDLE · OPENED ${formatAuditDateTime(candle.epoch)}\n" +
-"O formatPrice(symbol, candle.open) H {formatPrice(symbol, candle.high)}  " +
-"L formatPrice(symbol, candle.low) C {formatPrice(symbol, candle.close)}\n" +
-"LIVE vs H1 CLOSE: live?.let formatPrice(symbol, it) ?: "--" vs {formatPrice(symbol, candle.close)}" +
-(delta?.let { " · Δ ${formatPrice(symbol, it)}" } ?: "")
-}
+    private fun h1ChartAuditText(symbol: String): String {
+        val candle = candlesByIndex[symbol]?.lastOrNull()
+            ?: return "H1 CHART DATA: WAITING FOR DERIV CANDLES"
+        val live = latestPrices[symbol]
+        val delta = live?.minus(candle.close)
+        val liveStr = live?.let { formatPrice(symbol, it) } ?: "--"
+        return "H1 CANDLE · OPENED ${formatAuditDateTime(candle.epoch)}\n" +
+            "O ${formatPrice(symbol, candle.open)}  H ${formatPrice(symbol, candle.high)}  " +
+            "L ${formatPrice(symbol, candle.low)}  C ${formatPrice(symbol, candle.close)}\n" +
+            "LIVE vs H1 CLOSE: $liveStr vs ${formatPrice(symbol, candle.close)}" +
+            (delta?.let { " · Δ ${formatPrice(symbol, it)}" } ?: "")
+    }
+    
 private fun dp(value: Int): Int =
 (value * resources.displayMetrics.density).toInt()
 private fun toast(message: String) {
