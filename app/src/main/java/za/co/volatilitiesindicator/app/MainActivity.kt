@@ -1246,8 +1246,12 @@ else -> "STAGE 4 $obTypeLabel IDENTIFIED (${formatPrice(symbol, ob.low)}–${for
 }
 private fun recoveryStatusText(symbol: String): String {
 val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
-val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
-?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
+val structure = when (ob?.direction) {
+            "FALL" -> "BEARISH (RECENT SWEEP → BEARISH CHoCH)"
+            "RISE" -> "BULLISH (RECENT SWEEP → BULLISH CHoCH)"
+            else -> h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }.orEmpty()
+        }
+        
 val sweepLvl = ob?.h1SweepPrice?.takeIf { it > 0.0 } ?: h1SweepLevel[symbol] ?: 0.0
 val sweepEp = ob?.h1SweepEpoch?.takeIf { it > 0L } ?: h1SweepTime[symbol] ?: 0L
 val chochLvl = ob?.h1ChochPrice?.takeIf { it > 0.0 } ?: h1ChochLevel[symbol] ?: 0.0
@@ -1316,8 +1320,12 @@ return listOf(
 
     private fun qualifiedStagesSummaryText(symbol: String): String {
         val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
-        val structure = h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }
-            ?: ob?.marketStructure?.takeIf { it.isNotBlank() }.orEmpty()
+        val structure = when (ob?.direction) {
+            "FALL" -> "BEARISH (RECENT SWEEP → BEARISH CHoCH)"
+            "RISE" -> "BULLISH (RECENT SWEEP → BULLISH CHoCH)"
+            else -> h1MarketStructure[symbol]?.takeIf { it.isNotBlank() }.orEmpty()
+                }
+                
         val sweepLvl = ob?.h1SweepPrice?.takeIf { it > 0.0 } ?: h1SweepLevel[symbol] ?: 0.0
         val sweepEp = ob?.h1SweepEpoch?.takeIf { it > 0L } ?: h1SweepTime[symbol] ?: 0L
         val chochLvl = ob?.h1ChochPrice?.takeIf { it > 0.0 } ?: h1ChochLevel[symbol] ?: 0.0
@@ -2941,6 +2949,25 @@ return
 selectedTab = tab
 render()
 }
+    private fun refreshNow() {
+        val service = derivService
+        if (service != null) {
+            service.client.requestHistoricalCandles()
+            if (accountConnected) {
+                service.client.requestBalance()
+                service.client.requestOpenTrades()
+            }
+            indexes.forEach { sym ->
+                service.m15CandlesByIndex[sym]?.let { service.onManualRefreshM15(sym) }
+            }
+        } else {
+            startMarketFeedService()
+        }
+        renderedTab = ""
+        render()
+        toast("Refreshing market data & positions…")
+    }
+    
 private fun card(accent: Int? = null): LinearLayout {
 val fill = if (darkInterface && accent != null) {
 val r = Color.red(accent) / 10
