@@ -50,10 +50,11 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
-class MainActivity : Activity(), DerivApiClient.Callback {
+private typealias OrderBlockState = DerivConnectionService.OrderBlockState
+private typealias Position = DerivConnectionService.Position
 
-    private typealias OrderBlockState = DerivConnectionService.OrderBlockState
-    private typealias Position = DerivConnectionService.Position
+class MainActivity : Activity(), DerivApiClient.Callback {
+    
 
     private var darkInterface = true
     private val ink: Int get() = if (darkInterface) Color.rgb(242, 246, 244) else Color.rgb(28, 39, 51)
@@ -1467,41 +1468,42 @@ text = "TOTAL TRADE P/L: ${formatMoney(pl.third)}"
 setTextColor(if (pl.third >= 0.0) green else red)
 }
 }
-private fun showAccountModeDialog() {
-val modes = arrayOf("DEMO ACCOUNT", "REAL ACCOUNT")
-val modeAdapter = object : android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1, modes) {
-override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
-val item = super.getView(position, convertView, parent) as TextView
-item.setTextColor(if (position == 0) gold else blue)
-item.textSize = 16f
-item.setPadding(dp(24), dp(14), dp(24), dp(14))
-return item
-}
-}
-val dialog = AlertDialog.Builder(this)
-.setTitle("Connect Deriv account")
-.setAdapter(modeAdapter) { , which ->
-val selectedMode = if (which == 1) "REAL" else "DEMO"
-if (selectedMode != executionMode) {
-accountConnected = false
-try { derivService?.client?.disconnectAccount() } catch (: Exception) {}
-activateAccountMode(selectedMode)
-}
-prefs.edit().putString("oauth_mode", executionMode).apply()
-accountConnected = false
-accountLabel = "Connecting…"
-accountBalanceLabel = "Balance loading…"
-render()
-beginDerivConnection()
-}
-.setNegativeButton("CANCEL", null)
-.create()
-dialog.setOnShowListener {
-dialog.listView.setBackgroundColor(cardColor)
-dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(green)
-}
-dialog.show()
-}
+    private fun showAccountModeDialog() {
+        val modes: Array<String> = arrayOf("DEMO ACCOUNT", "REAL ACCOUNT")
+        val modeAdapter = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, modes) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val item = super.getView(position, convertView, parent) as TextView
+                item.setTextColor(if (position == 0) gold else blue)
+                item.textSize = 16f
+                item.setPadding(dp(24), dp(14), dp(24), dp(14))
+                return item
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Connect Deriv account")
+            .setAdapter(modeAdapter) { dialogInterface, which ->
+                val selectedMode = if (which == 1) "REAL" else "DEMO"
+                if (selectedMode != executionMode) {
+                    accountConnected = false
+                    try { derivService?.client?.disconnectAccount() } catch (ignored: Exception) {}
+                    activateAccountMode(selectedMode)
+                }
+                prefs.edit().putString("oauth_mode", executionMode).apply()
+                accountConnected = false
+                accountLabel = "Connecting…"
+                accountBalanceLabel = "Balance loading…"
+                render()
+                beginDerivConnection()
+            }
+            .setNegativeButton("CANCEL", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.listView.setBackgroundColor(cardColor)
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(green)
+        }
+        dialog.show()
+    }
+    
 private fun beginDerivConnection() {
 val tokenKey = if (executionMode == "REAL") "real_token" else "demo_token"
 val savedToken = prefs.getString(tokenKey, "").orEmpty()
