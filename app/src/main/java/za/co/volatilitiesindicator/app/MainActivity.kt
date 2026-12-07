@@ -142,8 +142,10 @@ class MainActivity : Activity(), DerivApiClient.Callback {
         .retryOnConnectionFailure(true)
         .build()
     private val platformPrefs by lazy { getSharedPreferences("vi_platform_auth", MODE_PRIVATE) }
-    private val platformAuthUrl = "https://volatilitiesindicator.org.za"
-    private val investmentApiUrl = "https://volatilitiesindicator.org.za"
+    private val platformHost = "www.volatilitiesindicator.org.za"
+    private val platformAuthUrl = "https://$platformHost/" + "mobile-auth.php"
+    private val investmentApiUrl = "https://$platformHost/" + "investment-api.php"
+    
     
     private var platformAuthToken = ""
     private var platformAuthenticated = false
