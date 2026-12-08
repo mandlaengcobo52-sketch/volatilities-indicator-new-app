@@ -315,16 +315,17 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                                 startMarketFeedService()
                             }
 
-                            when (platformUserRole) {
+                          when (platformUserRole) {
                                 "admin" -> {
                                     if (hasSavedDerivToken) showDerivRestoringScreen()
                                     else showDerivRequiredScreen()
                                 }
-                                                                "investor", "trader" -> {
+                                "investor", "trader" -> {
                                     if (hasSavedDerivToken) showDerivRestoringScreen()
                                     else showInvestorDerivScreen()
-                                                                }
-                                                                
+                                }
+                                else -> openUserProfile()
+                            }
                         } else {
                             platformPrefs.edit().remove("token").apply()
                             platformAuthToken = ""
