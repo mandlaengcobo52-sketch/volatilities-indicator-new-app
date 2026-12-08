@@ -2642,6 +2642,7 @@ if (inv.optBoolean("withdrawal_available") && (wStatus.isEmpty() || wStatus == "
 }
 body.addView(item); body.addView(space(10))
 }
+}
     private fun friendlyInvestmentStatus(status: String): String = when (status.uppercase(Locale.US)) {
         "PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT" -> "PENDING DEPOSIT REVIEW"
         "ACTIVE", "APPROVED", "DEMO_APPROVED" -> "APPROVED · GROWTH ACTIVE"
