@@ -697,7 +697,8 @@ showPlatformAuthScreen(false, "Signed out.")
                     .putString(if (mode == "REAL") "real_token" else "demo_token", token)
                     .apply()
                 connectionService?.switchExecutionMode(mode)
-                connectionService?.client?.connectWithToken(token, mode)
+                connectionService?.client?.connect(token, mode)
+                
                 selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
                 renderedTab = ""
                 render()
@@ -706,7 +707,7 @@ showPlatformAuthScreen(false, "Signed out.")
             .show()
     }
 
-    private fun startDerivOAuth(mode: String) {
+        private fun startDerivOAuth(mode: String) {
         val svc = connectionService
         if (svc == null) {
             toast("Service is initializing. Please try again.")
@@ -714,7 +715,7 @@ showPlatformAuthScreen(false, "Signed out.")
         }
         oauthPrefs.edit().putString("oauth_mode", mode).apply()
         svc.switchExecutionMode(mode)
-        val uri = svc.client.buildOAuthAuthorizeUri(this, mode)
+        val uri = svc.client.oauthAuthorizeUri(this)
         startActivity(Intent(Intent.ACTION_VIEW, uri))
     }
 
@@ -722,15 +723,14 @@ showPlatformAuthScreen(false, "Signed out.")
         if (uri == null || uri.scheme != "volatilitiesindicator" || uri.host != "oauth-callback") return
         val svc = connectionService ?: return
         val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
-        val parsed = svc.client.extractOAuthToken(uri, mode)
-        if (parsed != null) {
-            val (token, actualMode) = parsed
+        val token = svc.client.extractTokenFromCallback(uri)
+        if (!token.isNullOrBlank()) {
             oauthPrefs.edit()
-                .putString("oauth_mode", actualMode)
-                .putString(if (actualMode == "REAL") "real_token" else "demo_token", token)
+                .putString("oauth_mode", mode)
+                .putString(if (mode == "REAL") "real_token" else "demo_token", token)
                 .apply()
-            svc.switchExecutionMode(actualMode)
-            svc.client.connectWithToken(token, actualMode)
+            svc.switchExecutionMode(mode)
+            svc.client.connect(token, mode)
             selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
             renderedTab = ""
             render()
@@ -738,7 +738,7 @@ showPlatformAuthScreen(false, "Signed out.")
             toast("Deriv OAuth login did not return a matching $mode token.")
         }
     }
-
+    
     // =========================================================================
     // MAIN SHELL, TOP HEADER BAR & BOTTOM NAVIGATION
     // =========================================================================
