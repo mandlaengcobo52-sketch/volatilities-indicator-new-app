@@ -744,6 +744,11 @@ saveOrderBlockState(symbol)
 }
 m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 }
+
+
+
+
+
 private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
 synchronized(orderBlocks) {
 if (candles.size < 12) return
@@ -833,124 +838,207 @@ h1MarketStructure[symbol] = structureLabel
 h1SweepLevel[symbol] = sweepLevel
 h1SweepTime[symbol] = sweepEpoch
 val chochSwing = if (h1Direction == "FALL") lows.lastOrNull { it.first <= sweepCandleIdx }
-else highs.lastOrNull { it.first <= sweepCandleIdx }
-val chochIndex = if (chochSwing != null) {
-(sweepCandleIdx + 1..closed.lastIndex).firstOrNull { idx ->
-if (h1Direction == "FALL") closed[idx].close < chochSwing.second
-else closed[idx].close > chochSwing.second
-} ?: -1
-} else -1
-if (chochSwing == null || chochIndex < 0) {
-h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
-h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-if (orderBlocks[symbol]?.touched != true) {
-orderBlocks.remove(symbol)
-saveOrderBlockState(symbol)
-}
-return
-}
-val chochLevel = chochSwing.second
-val chochEpoch = closed[chochIndex].epoch
-h1ChochLevel[symbol] = chochLevel
-h1ChochTime[symbol] = chochEpoch
-h1StructureEpoch[symbol] = chochEpoch
-if (h1Direction == "FALL") {
-h1SwingHighPrice[symbol] = sweepExtreme
-h1SwingHighEpoch[symbol] = sweepEpoch
-} else {
-h1SwingLowPrice[symbol] = sweepExtreme
-h1SwingLowEpoch[symbol] = sweepEpoch
-}
-        val (bosHighs, bosLows) = confirmedSwings(closed)
-        var bosLevel = 0.0
-        var bosIndex = -1
-        var pullbackExtremeIdx = chochIndex
 
-        if (h1Direction == "FALL") {
-            val postChochLow = bosLows.firstOrNull { it.first > chochIndex && it.first < closed.lastIndex }
-            if (postChochLow != null) {
-                bosLevel = postChochLow.second
-                bosIndex = (postChochLow.first + 1..closed.lastIndex).firstOrNull { idx -> closed[idx].close < bosLevel } ?: -1
-                if (bosIndex > postChochLow.first) {
-                    pullbackExtremeIdx = (postChochLow.first..bosIndex).maxByOrNull { closed[it].high } ?: postChochLow.first
+    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+        synchronized(orderBlocks) {
+            if (candles.size < 14) return
+            val closed = candles.sortedBy { it.epoch }.dropLast(1)
+            if (closed.size < 13) return
+            val (highs, lows) = structuralSwings(closed, radius = 2)
+
+            val active = orderBlocks[symbol]
+            if (active != null && !active.consumed) {
+                val isStaleSetup = active.h1SweepEpoch > 0L && (closed.last().epoch - active.h1SweepEpoch) > (48L * 3600L)
+                if (active.invalidated || active.high <= active.low || isStaleSetup) {
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                } else {
+                    val subsequentCandles = closed.filter { it.epoch > active.identifiedEpoch }
+                    var invalidatedNow = false
+                    for (candle in subsequentCandles) {
+                        val broken = if (active.direction == "RISE") candle.close < active.low else candle.close > active.high
+                        if (broken) {
+                            invalidatedNow = true
+                            break
+                        }
+                        if (!active.touched && candle.high >= active.low && candle.low <= active.high) {
+                            active.touched = true
+                            active.touchedEpoch = candle.epoch
+                            active.touchedCandleHigh = candle.high
+                            active.touchedCandleLow = candle.low
+                            saveOrderBlockState(symbol)
+                        }
+                    }
+                    if (invalidatedNow) {
+                        orderBlocks.remove(symbol)
+                        obStatus[symbol] = "H1 ORDER BLOCK INVALIDATED · SCANNING FOR NEW SETUP"
+                        freshChochDirection.remove(symbol)
+                        freshChochEpoch.remove(symbol)
+                        freshChochPrice.remove(symbol)
+                        saveOrderBlockState(symbol)
+                    } else if (active.touched) {
+                        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+                    }
                 }
             }
-        } else {
-            val postChochHigh = bosHighs.firstOrNull { it.first > chochIndex && it.first < closed.lastIndex }
-            if (postChochHigh != null) {
-                bosLevel = postChochHigh.second
-                bosIndex = (postChochHigh.first + 1..closed.lastIndex).firstOrNull { idx -> closed[idx].close > bosLevel } ?: -1
-                if (bosIndex > postChochHigh.first) {
-                    pullbackExtremeIdx = (postChochHigh.first..bosIndex).minByOrNull { closed[it].low } ?: postChochHigh.first
+
+            if (highs.size < 2 || lows.size < 2) return
+
+            var h1Direction = ""
+            var setupMode = "REVERSAL"
+            var sweepLevel = 0.0
+            var sweepCandleIdx = -1
+            var sweepExtreme = 0.0
+
+            for (i in closed.lastIndex downTo 6) {
+                val c = closed[i]
+
+                val priorHigh = highs.lastOrNull { it.first < i - 1 }
+                if (priorHigh != null && c.high > priorHigh.second && closed[i - 1].high <= priorHigh.second) {
+                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex)).firstOrNull { idx -> closed[idx].close < priorHigh.second }
+                    if (reclaimIdx != null) {
+                        val extremeHigh = (i..reclaimIdx).maxOf { closed[it].high }
+                        if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
+                            val olderHigh = highs.lastOrNull { it.first < priorHigh.first }
+                            val isContinuation = olderHigh != null && priorHigh.second < olderHigh.second
+                            h1Direction = "FALL"
+                            setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
+                            sweepLevel = priorHigh.second
+                            sweepCandleIdx = i
+                            sweepExtreme = extremeHigh
+                            break
+                        }
+                    }
+                }
+
+                val priorLow = lows.lastOrNull { it.first < i - 1 }
+                if (priorLow != null && c.low < priorLow.second && closed[i - 1].low >= priorLow.second) {
+                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex)).firstOrNull { idx -> closed[idx].close > priorLow.second }
+                    if (reclaimIdx != null) {
+                        val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
+                        if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
+                            val olderLow = lows.lastOrNull { it.first < priorLow.first }
+                            val isContinuation = olderLow != null && priorLow.second > olderLow.second
+                            h1Direction = "RISE"
+                            setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
+                            sweepLevel = priorLow.second
+                            sweepCandleIdx = i
+                            sweepExtreme = extremeLow
+                            break
+                        }
+                    }
                 }
             }
-        }
-        if (bosIndex <= chochIndex) {
-            h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-            return
-        }
-        val bosEpoch = closed[bosIndex].epoch
-        h1BosLevel[symbol] = bosLevel
-        h1BosTime[symbol] = bosEpoch
 
-        val currentOb = orderBlocks[symbol]
-        if (currentOb != null && !currentOb.invalidated && !currentOb.consumed && currentOb.h1SweepEpoch == sweepEpoch) {
-            return
-        }
+            if (h1Direction.isBlank() || sweepCandleIdx < 0) return
+            val sweepEpoch = closed[sweepCandleIdx].epoch
+            if ((closed.last().epoch - sweepEpoch) > (48L * 3600L)) return
 
-        val obSearchStart = sweepCandleIdx.coerceAtLeast(0)
-        val obSearchFrom = pullbackExtremeIdx.coerceIn(obSearchStart, (bosIndex - 1).coerceAtLeast(obSearchStart))
-        var foundOb: OrderBlockState? = null
-        for (i in obSearchFrom downTo obSearchStart) {
-            val c = closed[i]
-            val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
-            if (!isOpposing) continue
-            val candidateLow = c.low
-            val candidateHigh = c.high
-            val closedThrough = closed.drop(bosIndex + 1).any { later ->
-                if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
+            val breakTag = if (setupMode == "CONTINUATION") "H1 BOS" else "H1 CHoCH"
+            val structureLabel = if (h1Direction == "FALL") {
+                "BEARISH $setupMode (SWEEP → BEARISH $breakTag)"
+            } else {
+                "BULLISH $setupMode (SWEEP → BULLISH $breakTag)"
             }
-            if (closedThrough) continue
-            foundOb = OrderBlockState(
-                direction = h1Direction,
-                low = candidateLow,
-                high = candidateHigh,
-                identifiedEpoch = bosEpoch,
-                originEpoch = c.epoch,
-                marketStructure = structureLabel,
-                h1SweepPrice = sweepLevel,
-                h1SweepEpoch = sweepEpoch,
-                h1ChochPrice = chochLevel,
-                h1ChochEpoch = chochEpoch,
-                h1BosPrice = bosLevel,
-                h1BosEpoch = bosEpoch
-            )
-            break
+            h1MarketStructure[symbol] = structureLabel
+            h1SweepLevel[symbol] = sweepLevel
+            h1SweepTime[symbol] = sweepEpoch
+
+            val targetSwing = if (h1Direction == "FALL") lows.lastOrNull { it.first <= sweepCandleIdx }
+            else highs.lastOrNull { it.first <= sweepCandleIdx }
+
+            val breakIndex = if (targetSwing != null) {
+                (sweepCandleIdx + 1..closed.lastIndex).firstOrNull { idx ->
+                    if (h1Direction == "FALL") closed[idx].close < targetSwing.second
+                    else closed[idx].close > targetSwing.second
+                } ?: -1
+            } else -1
+
+            if (targetSwing == null || breakIndex < 0) {
+                h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                if (orderBlocks[symbol]?.touched != true) {
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                }
+                return
+            }
+
+            val breakLevel = targetSwing.second
+            val breakEpoch = closed[breakIndex].epoch
+            h1ChochLevel[symbol] = breakLevel
+            h1ChochTime[symbol] = breakEpoch
+            h1BosLevel[symbol] = breakLevel
+            h1BosTime[symbol] = breakEpoch
+            h1StructureEpoch[symbol] = breakEpoch
+
+            if (h1Direction == "FALL") {
+                h1SwingHighPrice[symbol] = sweepExtreme
+                h1SwingHighEpoch[symbol] = sweepEpoch
+            } else {
+                h1SwingLowPrice[symbol] = sweepExtreme
+                h1SwingLowEpoch[symbol] = sweepEpoch
+            }
+
+            val currentOb = orderBlocks[symbol]
+            if (currentOb != null && !currentOb.invalidated && !currentOb.consumed && currentOb.h1SweepEpoch == sweepEpoch) {
+                return
+            }
+
+            val obSearchStart = (sweepCandleIdx - 3).coerceAtLeast(0)
+            val obSearchFrom = sweepCandleIdx.coerceIn(obSearchStart, (breakIndex - 1).coerceAtLeast(obSearchStart))
+            var foundOb: OrderBlockState? = null
+            for (i in obSearchFrom downTo obSearchStart) {
+                val c = closed[i]
+                val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+                if (!isOpposing) continue
+                val candidateLow = c.low
+                val candidateHigh = c.high
+                val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
+                }
+                if (closedThrough) continue
+                foundOb = OrderBlockState(
+                    direction = h1Direction,
+                    low = candidateLow,
+                    high = candidateHigh,
+                    identifiedEpoch = breakEpoch,
+                    originEpoch = c.epoch,
+                    marketStructure = structureLabel,
+                    h1SweepPrice = sweepLevel,
+                    h1SweepEpoch = sweepEpoch,
+                    h1ChochPrice = breakLevel,
+                    h1ChochEpoch = breakEpoch,
+                    h1BosPrice = breakLevel,
+                    h1BosEpoch = breakEpoch
+                )
+                break
+            }
+
+            val created = foundOb ?: return
+            for (c in closed.drop(breakIndex + 1)) {
+                if (c.high >= created.low && c.low <= created.high) {
+                    created.touched = true
+                    created.touchedEpoch = c.epoch
+                    created.touchedCandleHigh = c.high
+                    created.touchedCandleLow = c.low
+                    break
+                }
+            }
+            orderBlocks[symbol] = created
+            obStatus[symbol] = if (h1Direction == "FALL") {
+                "STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED"
+            } else {
+                "STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED"
+            }
+            freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
+            saveOrderBlockState(symbol)
+            if (created.touched) {
+                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+            }
         }
-        
-val created = foundOb ?: return
-for (c in closed.drop(bosIndex + 1)) {
-if (c.high >= created.low && c.low <= created.high) {
-created.touched = true
-created.touchedEpoch = c.epoch
-created.touchedCandleHigh = c.high
-created.touchedCandleLow = c.low
-break
-}
-}
-orderBlocks[symbol] = created
-obStatus[symbol] = if (h1Direction == "FALL") {
-"STAGE 1–4 CONFIRMED · BEARISH 1H OB IDENTIFIED"
-} else {
-"STAGE 1–4 CONFIRMED · BULLISH 1H OB IDENTIFIED"
-}
-freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
-saveOrderBlockState(symbol)
-if (created.touched) {
-m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-}
-}
-}
+    }
+    
 private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
 val ob = orderBlocks[symbol] ?: return
 if (ob.consumed || ob.invalidated || candles.size < 4) return
