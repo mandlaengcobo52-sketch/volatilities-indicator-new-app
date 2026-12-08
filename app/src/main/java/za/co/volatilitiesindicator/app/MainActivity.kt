@@ -320,12 +320,11 @@ class MainActivity : Activity(), DerivApiClient.Callback {
                                     if (hasSavedDerivToken) showDerivRestoringScreen()
                                     else showDerivRequiredScreen()
                                 }
-                                "investor" -> {
+                                                                "investor", "trader" -> {
                                     if (hasSavedDerivToken) showDerivRestoringScreen()
                                     else showInvestorDerivScreen()
-                                }
-                                else -> openUserProfile()
-                            }
+                                                                }
+                                                                
                         } else {
                             platformPrefs.edit().remove("token").apply()
                             platformAuthToken = ""
@@ -397,7 +396,8 @@ platformUserRole = platformUser.optString("role", "user").lowercase(Locale.US)
 if (platformAuthenticated) {
 when (platformUserRole) {
 "admin" -> showDerivRequiredScreen()
-"investor" -> showInvestorDerivScreen()
+"investor", "trader" -> showInvestorDerivScreen()
+
 else -> openUserProfile()
 }
 } else status.text = "Login did not return a valid session."
@@ -550,11 +550,24 @@ attemptAuth(1)
                 setTextColor(Color.WHITE)
                 buttonTintList = android.content.res.ColorStateList.valueOf(green)
             }
+            val traderChoice = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = "TRADER — Deriv account (Unlimited days, trades & profit)"
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                buttonTintList = android.content.res.ColorStateList.valueOf(green)
+            }
             roleChoices.addView(userChoice)
             roleChoices.addView(investorChoice)
+            roleChoices.addView(traderChoice)
             roleChoices.setOnCheckedChangeListener { _, checkedId ->
-                selectedRegistrationRole = if (checkedId == investorChoice.id) "investor" else "user"
+                selectedRegistrationRole = when (checkedId) {
+                    investorChoice.id -> "investor"
+                    traderChoice.id -> "trader"
+                    else -> "user"
+                }
             }
+            
             panel.addView(roleChoices)
         }
 
@@ -642,50 +655,56 @@ panel.addView(TextView(this).apply { text = "Sign out"; gravity = Gravity.CENTER
 root.addView(panel, LinearLayout.LayoutParams(-1, -2))
 setContentView(root)
 }
-private fun showInvestorDerivScreen() {
-val root = LinearLayout(this).apply {
-orientation = LinearLayout.VERTICAL
-gravity = Gravity.CENTER
-setPadding(dp(24), dp(24), dp(24), dp(24))
-setBackgroundColor(pageColor)
-}
-val panel = LinearLayout(this).apply {
-orientation = LinearLayout.VERTICAL
-setPadding(dp(20), dp(24), dp(20), dp(24))
-background = GradientDrawable().apply {
-setColor(cardColor)
-setCornerRadius(dp(16).toFloat())
-setStroke(dp(1), lineColor)
-}
-}
-panel.addView(TextView(this).apply {
-text = "INVESTOR ACCOUNT APPROVED"
-textSize = 19f
-typeface = Typeface.DEFAULT_BOLD
-gravity = Gravity.CENTER
-setTextColor(green)
-})
-panel.addView(TextView(this).apply {
-text = "Welcome${if (platformUserName.isNotBlank()) ", $platformUserName" else ""}. Continue to Deriv to register a free account or log in to your existing account. After successful Deriv login, you will enter the Investor trading area."
-textSize = 14f
-gravity = Gravity.CENTER
-setTextColor(ink)
-setPadding(0, dp(16), 0, dp(16))
-})
-panel.addView(Button(this).apply {
-text = "REGISTER / LOGIN WITH DERIV"
-setOnClickListener { showAccountModeDialog() }
-}, LinearLayout.LayoutParams(-1, dp(52)))
-panel.addView(TextView(this).apply {
-text = "Sign out"
-gravity = Gravity.CENTER
-setTextColor(red)
-setPadding(0, dp(18), 0, dp(8))
-setOnClickListener { signOutPlatform() }
-})
-root.addView(panel, LinearLayout.LayoutParams(-1, -2))
-setContentView(root)
-}
+    private fun showInvestorDerivScreen() {
+        val isTrader = platformUserRole == "trader"
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            setBackgroundColor(pageColor)
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+            background = GradientDrawable().apply {
+                setColor(cardColor)
+                setCornerRadius(dp(16).toFloat())
+                setStroke(dp(1), lineColor)
+            }
+        }
+        panel.addView(TextView(this).apply {
+            text = if (isTrader) "TRADER ACCOUNT APPROVED" else "INVESTOR ACCOUNT APPROVED"
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(green)
+        })
+        panel.addView(TextView(this).apply {
+            text = if (isTrader) {
+                "Welcome${if (platformUserName.isNotBlank()) ", $platformUserName" else ""}. Continue to Deriv to connect your trading account with unlimited days, unlimited trades, and unlimited monthly profit."
+            } else {
+                "Welcome${if (platformUserName.isNotBlank()) ", $platformUserName" else ""}. Continue to Deriv to register a free account or log in to your existing account. After successful Deriv login, you will enter the Investor trading area."
+            }
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(ink)
+            setPadding(0, dp(16), 0, dp(16))
+        })
+        panel.addView(Button(this).apply {
+            text = "REGISTER / LOGIN WITH DERIV"
+            setOnClickListener { showAccountModeDialog() }
+        }, LinearLayout.LayoutParams(-1, dp(52)))
+        panel.addView(TextView(this).apply {
+            text = "Sign out"
+            gravity = Gravity.CENTER
+            setTextColor(red)
+            setPadding(0, dp(18), 0, dp(8))
+            setOnClickListener { signOutPlatform() }
+        })
+        root.addView(panel, LinearLayout.LayoutParams(-1, -2))
+        setContentView(root)
+    }
+    
 private fun signOutPlatform() {
 val request = Request.Builder().url(platformAuthUrl).header("Authorization", "Bearer $platformAuthToken")
 .post(FormBody.Builder().add("action", "logout").build()).build()
@@ -788,7 +807,7 @@ showPlatformAuthScreen(false, "You have signed out.")
         accountLabel = "$accountId ($accountType)"
         addNotification("Accounts", "Deriv account connected", "$accountLabel is connected.")
         runOnUiThread {
-            if (platformUserRole == "investor") selectedTab = "Trade"
+            if (platformUserRole == "investor" || platformUserRole == "trader") selectedTab = "Trade"
             accountIdView?.text = accountLabel
             accountStatusView?.text = "CONNECTED"
             accountStatusView?.setTextColor(green)
@@ -981,7 +1000,7 @@ render()
         val page = intent.getStringExtra("notification_page")
         val notificationId = intent.getLongExtra("notification_id", -1L)
         if (!page.isNullOrBlank() && page in listOf("Home", "Trade", "Accounts", "Settings")) {
-            selectedTab = if (platformUserRole == "investor" && page !in listOf("Trade", "Accounts")) "Trade" else page
+            selectedTab = if ((platformUserRole == "investor" || platformUserRole == "trader") && page !in listOf("Trade", "Accounts", "Profile")) "Trade" else page
         }
         if (notificationId > 0L) {
             appNotifications.firstOrNull { it.id == notificationId }?.let { item ->
@@ -1707,7 +1726,7 @@ return Base64.encodeToString(hash, Base64.URL_SAFE or Base64.NO_WRAP or Base64.N
             return
         }
 
-        if (platformUserRole == "investor" && selectedTab !in listOf("Trade", "Accounts", "Profile")) selectedTab = "Trade"
+        if ((platformUserRole == "investor" || platformUserRole == "trader") && selectedTab !in listOf("Trade", "Accounts", "Profile")) selectedTab = "Trade"
         pageScrollView?.let { oldScroll ->
             if (renderedTab.isNotBlank()) scrollPositions[renderedTab] = oldScroll.scrollY
         }
@@ -2133,7 +2152,7 @@ setTextColor(if (position.trailingActivated) green else blue)
         content.addView(deriv)
         content.addView(space(12))
 
-        if (platformUserRole != "investor") {
+        if (platformUserRole != "investor" && platformUserRole != "trader") {
             val users = card()
             users.addView(text("USER ACCOUNT", 15f, green, true))
             users.addView(text(if (platformAuthenticated) platformUserName.ifBlank { "Signed-in account" } else "Sign in to view your profile", 13f, muted))
@@ -2245,9 +2264,9 @@ setTextColor(if (position.trailingActivated) green else blue)
         body.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
     }
 
-    private fun showInvestorProfile() {
+        private fun showInvestorProfile() {
         if (!platformAuthenticated) {
-            showPlatformAuthScreen(false, "Sign in to view your investor profile.")
+            showPlatformAuthScreen(false, "Sign in to view your profile.")
             return
         }
         platformRequest("profile") { result ->
@@ -2255,47 +2274,59 @@ setTextColor(if (position.trailingActivated) green else blue)
             platformUser = user
             platformUserName = user.optString("full_name", platformUserName)
             platformUserRole = user.optString("role", platformUserRole).lowercase(Locale.US)
-            if (platformUserRole != "investor") {
+            if (platformUserRole != "investor" && platformUserRole != "trader") {
                 selectedTab = "Trade"
                 render()
                 return@platformRequest
             }
-            val body = accountSubPage("INVESTOR PROFILE", "Your Volatilities Indicator investor account.")
+            val isTrader = platformUserRole == "trader"
+            val body = accountSubPage(
+                if (isTrader) "TRADER PROFILE" else "INVESTOR PROFILE",
+                if (isTrader) "Your Volatilities Indicator trader account." else "Your Volatilities Indicator investor account."
+            )
             val panel = card()
             panel.addView(text(user.optString("full_name", platformUserName), 18f, green, true))
             panel.addView(space(8))
-            addProfileField(panel, "Account type", "INVESTOR")
+            addProfileField(panel, "Account type", if (isTrader) "TRADER" else "INVESTOR")
             addProfileField(panel, "Account status", user.optString("status", "unknown").uppercase(Locale.US))
             addProfileField(panel, "Email address", user.optString("email"))
             addProfileField(panel, "Contact number", user.optString("phone"))
             addProfileField(panel, "Registration date", user.optString("created_at"))
             addProfileField(panel, "Subscription proof", if (user.optString("subscription_proof_name", user.optString("payment_proof_name")).isNotBlank()) "Uploaded" else "Not uploaded")
-            addProfileField(panel, "Investment proof", if (user.optString("investment_proof_name").isNotBlank()) "Uploaded" else "Not uploaded")
-addProfileField(panel, "Subscription", "R500 · ${user.optString("subscription_status", "pending").uppercase(Locale.US)}")
-addProfileField(panel, "Subscription inception", user.optString("subscription_inception_date", "Not approved"))
-addProfileField(panel, "Subscription expiry", user.optString("subscription_expiry_date", "Not approved"))
-addProfileField(panel, "Selected trading plan", when (user.optString("investor_plan")) {
-"A" -> "Plan A · 50% target · 15 days"
-"B" -> "Plan B · 100% target · 30 days"
-"U" -> "UNLIMITED INVESTOR · No plan expiry or capital-growth ceiling"
-else -> "Not selected"
-})
-addProfileField(panel, "Plan approval", user.optString("investor_plan_status", "not_selected").replace('_', ' ').uppercase(Locale.US))
-val planStartDate = user.optString("investor_plan_start_date").takeUnless { it.isBlank() || it == "null" } ?: "Not approved"
-val planExpiryDate = if (user.optString("investor_plan") == "U" && user.optString("investor_plan_status") == "approved") "NO EXPIRY" else user.optString("investor_plan_expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Not approved"
-addProfileField(panel, "Investor plan start date", planStartDate)
-addProfileField(panel, "Investor plan expiry date", planExpiryDate)
-body.addView(panel)
-body.addView(space(12))
-body.addView(actionButton("UPLOAD SUBSCRIPTION PROOF OF PAYMENT", true) { openPaymentProofPicker("subscription") })
-body.addView(space(8))
-body.addView(actionButton("UPLOAD INVESTMENT PROOF OF PAYMENT", false) { openPaymentProofPicker("investment") })
-body.addView(space(8))
-body.addView(actionButton("SELECT INVESTOR TRADING PLAN", true) { showInvestorPlanSelection() })
-body.addView(space(8))
-body.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
-}
-}
+            addProfileField(panel, "Subscription", "R500 · ${user.optString("subscription_status", "pending").uppercase(Locale.US)}")
+            addProfileField(panel, "Subscription inception", user.optString("subscription_inception_date", "Not approved"))
+            addProfileField(panel, "Subscription expiry", user.optString("subscription_expiry_date", "Not approved"))
+            if (isTrader) {
+                addProfileField(panel, "Trading duration", "UNLIMITED DAYS")
+                addProfileField(panel, "Trade volume limit", "UNLIMITED TRADES")
+                addProfileField(panel, "Monthly profit ceiling", "UNLIMITED PROFIT PER MONTH")
+            } else {
+                addProfileField(panel, "Investment proof", if (user.optString("investment_proof_name").isNotBlank()) "Uploaded" else "Not uploaded")
+                addProfileField(panel, "Selected trading plan", when (user.optString("investor_plan")) {
+                    "A" -> "Plan A · 50% target · 15 days"
+                    "B" -> "Plan B · 100% target · 30 days"
+                    "U" -> "UNLIMITED INVESTOR · No plan expiry or capital-growth ceiling"
+                    else -> "Not selected"
+                })
+                addProfileField(panel, "Plan approval", user.optString("investor_plan_status", "not_selected").replace('_', ' ').uppercase(Locale.US))
+                val planStartDate = user.optString("investor_plan_start_date").takeUnless { it.isBlank() || it == "null" } ?: "Not approved"
+                val planExpiryDate = if (user.optString("investor_plan") == "U" && user.optString("investor_plan_status") == "approved") "NO EXPIRY" else user.optString("investor_plan_expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Not approved"
+                addProfileField(panel, "Investor plan start date", planStartDate)
+                addProfileField(panel, "Investor plan expiry date", planExpiryDate)
+            }
+            body.addView(panel)
+            body.addView(space(12))
+            body.addView(actionButton("UPLOAD SUBSCRIPTION PROOF OF PAYMENT", true) { openPaymentProofPicker("subscription") })
+            if (!isTrader) {
+                body.addView(space(8))
+                body.addView(actionButton("UPLOAD INVESTMENT PROOF OF PAYMENT", false) { openPaymentProofPicker("investment") })
+                body.addView(space(8))
+                body.addView(actionButton("SELECT INVESTOR TRADING PLAN", true) { showInvestorPlanSelection() })
+            }
+            body.addView(space(8))
+            body.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
+        }
+        }
 private fun showInvestorPlanSelection() {
 val current = platformUser.optString("investor_plan")
 val options = arrayOf(
@@ -2758,19 +2789,25 @@ body.addView(actionButton("REJECT INVESTOR PLAN", false) { adminDecision("admin_
 body.addView(space(12))
 body.addView(actionButton("EDIT USER PROFILE", true) { showEditUserDialog(user) })
 body.addView(space(8))
-body.addView(actionButton("CHANGE ACCOUNT TYPE", false) {
-val currentRole = user.optString("role", "user").lowercase(Locale.US)
-val nextRole = if (currentRole == "investor") "user" else "investor"
-AlertDialog.Builder(this)
-.setTitle("Change account type?")
-.setMessage("Change ${user.optString("full_name")} from ${currentRole.uppercase(Locale.US)} to ${nextRole.uppercase(Locale.US)}? The existing login and account history will be retained.")
-.setNegativeButton("CANCEL", null)
-.setPositiveButton("CHANGE") { _, _ ->
-platformRequest("admin_change_role", mapOf("user_id" to userId, "role" to nextRole)) {
-toast(it.optString("message", "Account type updated."))
-openAdminDashboard()
-}
-}.show()
+
+        body.addView(actionButton("CHANGE ACCOUNT TYPE", false) {
+            val roleOptions = arrayOf("USER", "INVESTOR", "TRADER")
+            val roleValues = arrayOf("user", "investor", "trader")
+            val currentRole = user.optString("role", "user").lowercase(Locale.US)
+            val currentIndex = roleValues.indexOf(currentRole).coerceAtLeast(0)
+            AlertDialog.Builder(this)
+                .setTitle("Change account type")
+                .setSingleChoiceItems(roleOptions, currentIndex, null)
+                .setNegativeButton("CANCEL", null)
+                .setPositiveButton("SAVE") { dialog, _ ->
+                    val picked = (dialog as AlertDialog).listView.checkedItemPosition.coerceIn(0, 2)
+                    val nextRole = roleValues[picked]
+                    if (nextRole == currentRole) return@setPositiveButton
+                    platformRequest("admin_change_role", mapOf("user_id" to userId, "role" to nextRole)) {
+                        toast(it.optString("message", "Account type updated."))
+                        openAdminDashboard()
+                    }
+                }.show()
 })
 body.addView(space(8))
 when (user.optString("status", "pending").lowercase(Locale.US)) {
@@ -2959,7 +2996,7 @@ setBackgroundColor(if (darkInterface) Color.rgb(0, 7, 5) else Color.WHITE)
 setPadding(dp(6), dp(8), dp(6), dp(8))
 elevation = dp(8).toFloat()
 }
-val tabs = if (platformUserRole == "investor") listOf("Trade", "Accounts", "Profile") else listOf("Home", "Trade", "Accounts", "Settings")
+val tabs = if (platformUserRole == "investor" || platformUserRole == "trader") listOf("Trade", "Accounts", "Profile") else listOf("Home", "Trade", "Accounts", "Settings")
 tabs.forEach { tab ->
 val item = TextView(this).apply {
 text = tab
@@ -2975,9 +3012,9 @@ nav.addView(item, LinearLayout.LayoutParams(0, -2, 1f))
 return nav
 }
 private fun openTab(tab: String) {
-if (platformUserRole == "investor" && tab !in listOf("Trade", "Accounts", "Profile")) {
-toast("Investor access is limited to Trade and Accounts.")
-return
+if ((platformUserRole == "investor" || platformUserRole == "trader") && tab !in listOf("Trade", "Accounts", "Profile")) {
+    toast("Access is limited to Trade, Accounts and Profile.")
+    return
 }
 selectedTab = tab
 render()
