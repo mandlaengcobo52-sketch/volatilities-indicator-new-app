@@ -171,9 +171,7 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 // END MainActivity.kt — PART 1 OF 6
-Here is MainActivity.kt — Part 2 of 6 (ServiceConnection, DerivApiClient.Callback with silent background reconnect notifications, syncFromService(), and Platform Authentication verifyPlatformSession, submitPlatformAuth, showPlatformAuthScreen, signOutPlatform).
-Paste this directly below // END MainActivity.kt — PART 1 OF 6:
-kotlin
+
 // START MainActivity.kt — PART 2 OF 6
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -587,9 +585,7 @@ connectionService?.client?.disconnectAccount()
 showPlatformAuthScreen(false, "Signed out.")
 }
 // END MainActivity.kt — PART 2 OF 6
-Here is MainActivity.kt — Part 3 of 6 (Deriv OAuth & Token Connection Gates showDerivRequiredScreen, showInvestorDerivScreen, showAccountModeDialog, startDerivOAuth, handleOAuthCallback, Top Header Bar with ↻ REFRESH + Notification Bell, Bottom Navigation Bar, and render()).
-Paste this directly below // END MainActivity.kt — PART 2 OF 6:
-kotlin
+
 // START MainActivity.kt — PART 3 OF 6
     private fun showDerivRequiredScreen() {
         val root = LinearLayout(this).apply {
@@ -851,9 +847,7 @@ render()
 return nav
 }
 // END MainActivity.kt — PART 3 OF 6
-Here is MainActivity.kt — Part 4 of 6 (showHome, updateIndexCardLive with the 6-Stage Dual Engine REVERSAL + CONTINUATION checklist, showTrade, and showSettings).
-Paste this directly below // END MainActivity.kt — PART 3 OF 6:
-kotlin
+
 // START MainActivity.kt — PART 4 OF 6
     private fun showHome(body: LinearLayout) {
         val brandRow = LinearLayout(this).apply {
