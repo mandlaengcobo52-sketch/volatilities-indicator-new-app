@@ -105,8 +105,10 @@ class DerivConnectionService : Service() {
         "vi_trade_engine_${executionMode.lowercase(Locale.US)}", MODE_PRIVATE
     )
 
-    data class OrderBlockState(
+        data class OrderBlockZone(
+        val symbol: String,
         val direction: String,
+        val setupMode: String = "REVERSAL",
         val low: Double,
         val high: Double,
         val identifiedEpoch: Long,
