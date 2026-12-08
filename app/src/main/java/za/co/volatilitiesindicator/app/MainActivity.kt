@@ -1068,7 +1068,7 @@ step4Done -> "STAGE 4 $modeLabel $dirLabel 1H OB TOUCHED · WAITING FOR STAGE 5 
 step3Done -> "STAGE 3 $modeLabel $dirLabel 1H OB (${formatPrice(symbol, ob!!.low)}-${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
 step2Done -> "STAGE 2 $h1Structure · IDENTIFYING 1H ORDER BLOCK"
 step1Done -> "STAGE 1 H1 LIQUIDITY SWEEP (${formatPrice(symbol, h1SweepLevel[symbol] ?: 0.0)}) · WAITING FOR H1 CHoCH / BOS"
-else -> "WAITING FOR STAGE 1 H1 LIQUIDITY Su noWEEP"
+else -> "WAITING FOR STAGE 1 H1 LIQUIDITY SWEEP"
 }
 val decView = decisionViews[symbol]
 decView?.text = masterDecision
@@ -1482,7 +1482,7 @@ private fun openPaymentProofPicker(proofType: String, targetUserId: String = "")
 pendingProofType = proofType
 pendingProofUserId = targetUserId
 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-type = "/"
+type = "*/*"
 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/jpeg", "image/png"))
 addCategory(Intent.CATEGORY_OPENABLE)
 }
@@ -1534,16 +1534,12 @@ openUserProfile()
 }
 }
 })
-} catch (: Exception) {
+} catch (_: Exception)
 toast("Unable to read selected file.")
 }
 }
 // END MainActivity.kt — PART 5 OF 6
-Here is MainActivity.kt — Part 6 of 6 (Final Closing Block): Admin Dashboard (openAdminDashboard, showAdminUserProfile with USER / INVESTOR / TRADER switcher, loadAdminInvestments, showAdminInvestments with full growth figures, decideInvestmentWithdrawal, viewPaymentProof), Notifications Drawer, HTTP Helpers (platformRequest, investmentRequest), and UI/Formatting Utilities (displayIndexName, indexColor, formatPrice, formatMoney, formatDateTime, actionButton, card, dp).
-(Quick note: In Part 5 at the very bottom inside uploadPaymentProof, check the two catch lines to ensure they read catch (_: Exception) with an underscore _.)
-Paste this directly below // END MainActivity.kt — PART 5 OF 6 to finish MainActivity.kt:
-kotlin
-// START MainActivity.kt — PART 6 OF 6
+// START — PART 6 OF 6
     // =========================================================================
     // ADMIN DASHBOARD, INVESTMENTS, PROOF VIEWER & NOTIFICATIONS
     // =========================================================================
@@ -2009,11 +2005,12 @@ return "$sign${String.format(Locale.US, "%.2f", amount)} $accountCurrency"
 private fun formatStake(amount: Double): String = formatMoney(amount, accountCurrency)
 private fun moneyText(amount: Double): String = String.format(Locale.US, "%,.2f", amount)
 private fun formatDateTime(epochSeconds: Long): String {
-if (epochSeconds <= 0L) return "TIME NOT RECORDED"
-val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
-return fmt.format(Date(epochSeconds * 1000L))
+        if (epochSeconds <= 0L) return "TIME NOT RECORDED"
+        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+        return fmt.format(Date(epochSeconds * 1000L))
+    }
 }
-}
+
 // END MainActivity.kt — PART 6 OF 6
 
 
