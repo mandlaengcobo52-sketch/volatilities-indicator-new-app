@@ -833,7 +833,7 @@ val active = selectedTab == tab
 nav.addView(TextView(this).apply {
 text = tab
 textSize = 12f
-typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT_NORMAL
+typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
 setTextColor(if (active) green else cyan)
 gravity = Gravity.CENTER
 setPadding(dp(4), dp(8), dp(4), dp(8))
@@ -1084,7 +1084,7 @@ items.forEach { (lineText, done) ->
 box.addView(TextView(this).apply {
 text = lineText
 textSize = 11f
-typeface = if (done) Typeface.DEFAULT_BOLD else Typeface.DEFAULT_NORMAL
+typeface = if (done) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
 setTextColor(if (done) green else cyan)
 setPadding(0, dp(2), 0, dp(2))
 })
