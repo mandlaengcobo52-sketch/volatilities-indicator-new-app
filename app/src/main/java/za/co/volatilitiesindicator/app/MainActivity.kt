@@ -1212,9 +1212,7 @@ body.addView(sCard)
 }
 // END MainActivity.kt — PART 4 OF 6
 
-Here is MainActivity.kt — Part 5 of 6 (showAccounts, showInvestorProfile with full TRADER & INVESTOR support, showInvestorPlanSelection, openUserProfile, showInvestmentPlans, loadMyInvestments, showMyInvestments, friendlyInvestmentStatus, showWithdrawalRequestDialog, and openPaymentProofPicker / onActivityResult / uploadPaymentProof).
-Paste this directly below // END MainActivity.kt — PART 4 OF 6:
-kotlin
+
 // START MainActivity.kt — PART 5 OF 6
     private fun showAccounts(body: LinearLayout) {
         body.addView(text("ACCOUNTS", 21f, cyan, true))
