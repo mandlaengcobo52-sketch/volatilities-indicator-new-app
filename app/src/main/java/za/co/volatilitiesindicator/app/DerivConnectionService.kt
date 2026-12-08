@@ -221,8 +221,7 @@ class DerivConnectionService : Service() {
         loadOrderBlockStates()
     }
 // END DerivConnectionService.kt — PART 1 OF 4
-Here is DerivConnectionService.kt — Part 2 of 4 (WebSocket client callbacks, lifecycle startup, trade handling, -50% stop loss, +20%/+10% stepped trailing stop, and +92%/+90% profit cap). It is ready to copy-paste directly below // END DerivConnectionService.kt — PART 1 OF 4:
-kotlin
+
 // START DerivConnectionService.kt — PART 2 OF 4
     val client: DerivApiClient by lazy {
         DerivApiClient(object : DerivApiClient.Callback {
@@ -683,9 +682,7 @@ savePositions()
 return sent
 }
 // END DerivConnectionService.kt — PART 2 OF 4
-Here is DerivConnectionService.kt — Part 3 of 4 (the complete 6-Stage Dual Engine for Reversal + Continuation, M15 CHoCH trigger, and 3-day execution). It uses zero <...> angle brackets so nothing can be stripped when pasting.
-Paste this directly below // END DerivConnectionService.kt — PART 2 OF 4:
-kotlin
+
 // START DerivConnectionService.kt — PART 3 OF 4
     // =========================================================================
     // 6-STAGE DUAL ENGINE (REVERSAL & CONTINUATION)
@@ -1064,10 +1061,7 @@ originalTriggered.add(tradeKey)
 tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
 }
 // END DerivConnectionService.kt — PART 3 OF 4
-Here is DerivConnectionService.kt — Part 4 of 4 (final closing block: openPosition, reconcileRestoredOriginalPairs, persistence saveOrderBlockState / loadOrderBlockStates / savePositions / loadPositions, and WakeLock / Network / Foreground Notification lifecycle).
-(Quick safety check before saving: in Part 3 inside evaluateFreshM15Choch, verify that the 4 lines right under if (afterTouch.size >= 2) read afterTouch[0].low < afterTouch[1].low and afterTouch[0].high > afterTouch[1].high with [0] and [1] intact.)
-Paste this directly below // END DerivConnectionService.kt — PART 3 OF 4 to finish DerivConnectionService.kt:
-kotlin
+
 // START DerivConnectionService.kt — PART 4 OF 4
     private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
