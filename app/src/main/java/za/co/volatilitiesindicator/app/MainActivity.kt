@@ -2633,22 +2633,25 @@ addProfileField(item, "Expiry date", inv.optString("expiry_date", "Pending appro
 addProfileField(item, "Daily projected growth", "R${moneyText(inv.optDouble("daily_growth_amount"))}")
 addProfileField(item, "Projected growth to date", "R${moneyText(inv.optDouble("accrued_projected_growth"))}")
 addProfileField(item, "Potential projected return", "R${moneyText(inv.optDouble("potential_return"))}")
-if (inv.optBoolean("withdrawal_available") && inv.optString("withdrawal_status").isBlank()) {
-item.addView(actionButton("REQUEST WITHDRAWAL REVIEW", false) { showWithdrawalRequestDialog(inv) })
+val wStatus = inv.optString("withdrawal_status").trim()
+if (wStatus.isNotEmpty() && wStatus != "null") {
+    addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
+}
+if (inv.optBoolean("withdrawal_available") && (wStatus.isEmpty() || wStatus == "null" || wStatus == "WITHDRAWAL_REJECTED" || wStatus == "DEMO_REJECTED")) {
+    item.addView(actionButton("REQUEST WITHDRAWAL", true) { showWithdrawalRequestDialog(inv) })
 }
 body.addView(item); body.addView(space(10))
 }
-}
     private fun friendlyInvestmentStatus(status: String): String = when (status.uppercase(Locale.US)) {
         "PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT" -> "PENDING DEPOSIT REVIEW"
-        "APPROVED", "ACTIVE", "DEMO_APPROVED" -> "APPROVED · GROWTH ACTIVE"
+        "ACTIVE", "APPROVED", "DEMO_APPROVED" -> "APPROVED · GROWTH ACTIVE"
         "EXPIRED", "MATURED" -> "EXPIRED · READY FOR WITHDRAWAL"
         "PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW" -> "PENDING WITHDRAWAL REVIEW"
         "WITHDRAWAL_APPROVED", "DEMO_APPROVED_NOT_PAID" -> "WITHDRAWAL APPROVED"
         "WITHDRAWAL_REJECTED", "DEMO_REJECTED" -> "WITHDRAWAL REJECTED"
         else -> status.replace('_', ' ').uppercase(Locale.US)
     }
-    
+ 
 private fun showWithdrawalRequestDialog(inv: JSONObject) {
 val amount = EditText(this).apply { hint = "Requested amount"; inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL; setTextColor(ink) }
 AlertDialog.Builder(this).setTitle("Request withdrawal review").setMessage("This submits a request for administrator review; it does not transfer money.")
@@ -2716,30 +2719,45 @@ if (count == 0) body.addView(text("No registered accounts found.", 14f, muted))
 private fun loadAdminInvestments() {
 investmentRequest("admin_investments") { result -> showAdminInvestments(result.optJSONArray("investments") ?: JSONArray()) }
 }
-private fun showAdminInvestments(investments: JSONArray) {
-val body = accountSubPage("INVESTMENT REQUESTS", "Administrator review of selected plans and requests.")
-if (investments.length() == 0) body.addView(text("No investment requests found.", 14f, muted))
-for (i in 0 until investments.length()) {
-val inv = investments.optJSONObject(i) ?: continue
-val item = card()
-item.addView(text(inv.optString("plan_name"), 17f, green, true))
-addProfileField(item, "User", inv.optString("user_email"))
-addProfileField(item, "Amount", "R${moneyText(inv.optDouble("invested_amount"))}")
-addProfileField(item, "Status", friendlyInvestmentStatus(inv.optString("status")))
-if (inv.optString("status") == "PENDING_DEMO_DEPOSIT") {
-item.addView(actionButton("APPROVE DEPOSIT", true) {
-investmentRequest("admin_demo_approve_deposit", mapOf("investment_id" to inv.optString("investment_id"))) {
-toast(it.optString("message", "Deposit review updated.")); loadAdminInvestments()
-}
-})
-}
-if (inv.optString("withdrawal_status") == "PENDING_DEMO_REVIEW") {
-item.addView(actionButton("APPROVE WITHDRAWAL REVIEW", true) { decideInvestmentWithdrawal(inv, "approve") })
-item.addView(actionButton("REJECT WITHDRAWAL REVIEW", false) { decideInvestmentWithdrawal(inv, "reject") })
-}
-body.addView(item); body.addView(space(10))
-}
-}
+        private fun showAdminInvestments(investments: JSONArray) {
+        val body = accountSubPage("INVESTMENT REQUESTS", "Administrator review of selected plans, growth and withdrawals.")
+        if (investments.length() == 0) body.addView(text("No investment requests found.", 14f, muted))
+        for (i in 0 until investments.length()) {
+            val inv = investments.optJSONObject(i) ?: continue
+            val item = card()
+            item.addView(text(inv.optString("plan_name"), 17f, green, true))
+            addProfileField(item, "User", inv.optString("user_email"))
+            addProfileField(item, "Invested amount", "R${moneyText(inv.optDouble("invested_amount"))}")
+            addProfileField(item, "Plan duration", "${inv.optInt("duration_days")} days")
+            addProfileField(item, "Investment date", inv.optString("investment_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+            addProfileField(item, "Expiry date", inv.optString("expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+            addProfileField(item, "Daily projected growth", "R${moneyText(inv.optDouble("daily_growth_amount"))}")
+            addProfileField(item, "Projected growth to date", "R${moneyText(inv.optDouble("accrued_projected_growth"))}")
+            addProfileField(item, "Potential projected return", "R${moneyText(inv.optDouble("potential_return"))}")
+            addProfileField(item, "Status", friendlyInvestmentStatus(inv.optString("status")))
+            val wStatus = inv.optString("withdrawal_status").trim()
+            if (wStatus.isNotEmpty() && wStatus != "null") {
+                addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
+                val wAmt = inv.optDouble("withdrawal_amount", 0.0)
+                if (wAmt > 0.0) addProfileField(item, "Requested withdrawal", "R${moneyText(wAmt)}")
+            }
+            if (inv.optString("status") in listOf("PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT")) {
+                item.addView(actionButton("APPROVE DEPOSIT", true) {
+                    investmentRequest("admin_demo_approve_deposit", mapOf("investment_id" to inv.optString("investment_id"))) {
+                        toast(it.optString("message", "Deposit approved."))
+                        loadAdminInvestments()
+                    }
+                })
+            }
+            if (wStatus in listOf("PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW")) {
+                item.addView(actionButton("APPROVE WITHDRAWAL", true) { decideInvestmentWithdrawal(inv, "approve") })
+                item.addView(space(6))
+                item.addView(actionButton("REJECT WITHDRAWAL", false) { decideInvestmentWithdrawal(inv, "reject") })
+            }
+            body.addView(item)
+            body.addView(space(10))
+        }
+        }
 private fun decideInvestmentWithdrawal(inv: JSONObject, decision: String) {
 investmentRequest("admin_demo_withdrawal_decision", mapOf("investment_id" to inv.optString("investment_id"), "decision" to decision)) {
 toast(it.optString("message", "Withdrawal review updated.")); loadAdminInvestments()
