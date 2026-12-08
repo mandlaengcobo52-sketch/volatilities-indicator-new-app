@@ -2639,14 +2639,16 @@ item.addView(actionButton("REQUEST WITHDRAWAL REVIEW", false) { showWithdrawalRe
 body.addView(item); body.addView(space(10))
 }
 }
-private fun friendlyInvestmentStatus(status: String): String = when (status.uppercase(Locale.US)) {
-"PENDING_DEMO_DEPOSIT" -> "PENDING DEPOSIT REVIEW"
-"DEMO_APPROVED" -> "APPROVED · GROWTH ACTIVE"
-"PENDING_DEMO_REVIEW" -> "PENDING WITHDRAWAL REVIEW"
-"DEMO_APPROVED_NOT_PAID" -> "WITHDRAWAL REVIEW APPROVED"
-"DEMO_REJECTED" -> "WITHDRAWAL REVIEW REJECTED"
-else -> status.replace('_', ' ').uppercase(Locale.US)
-}
+    private fun friendlyInvestmentStatus(status: String): String = when (status.uppercase(Locale.US)) {
+        "PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT" -> "PENDING DEPOSIT REVIEW"
+        "APPROVED", "ACTIVE", "DEMO_APPROVED" -> "APPROVED · GROWTH ACTIVE"
+        "EXPIRED", "MATURED" -> "EXPIRED · READY FOR WITHDRAWAL"
+        "PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW" -> "PENDING WITHDRAWAL REVIEW"
+        "WITHDRAWAL_APPROVED", "DEMO_APPROVED_NOT_PAID" -> "WITHDRAWAL APPROVED"
+        "WITHDRAWAL_REJECTED", "DEMO_REJECTED" -> "WITHDRAWAL REJECTED"
+        else -> status.replace('_', ' ').uppercase(Locale.US)
+    }
+    
 private fun showWithdrawalRequestDialog(inv: JSONObject) {
 val amount = EditText(this).apply { hint = "Requested amount"; inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL; setTextColor(ink) }
 AlertDialog.Builder(this).setTitle("Request withdrawal review").setMessage("This submits a request for administrator review; it does not transfer money.")
