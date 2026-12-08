@@ -1523,7 +1523,7 @@ runOnUiThread { toast("Upload failed. Check your connection.") }
 override fun onResponse(call: Call, response: Response) {
 val raw = response.body?.string().orEmpty()
 runOnUiThread {
-val json = try { JSONObject(raw) } catch (: Exception) { JSONObject() }
+val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
 toast(json.optString("message", "Proof upload completed."))
 if (platformUserRole == "investor" || platformUserRole == "trader") {
 renderedTab = ""
@@ -1534,7 +1534,7 @@ openUserProfile()
 }
 }
 })
-} catch (_: Exception)
+} catch (_: Exception) {
 toast("Unable to read selected file.")
 }
 }
