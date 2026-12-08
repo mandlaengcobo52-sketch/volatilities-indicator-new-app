@@ -804,9 +804,13 @@ showPlatformAuthScreen(false, "You have signed out.")
          prefs.edit().putString("oauth_mode", connectedMode).apply()
      }
      
+             val wasAlreadyConnected = accountConnected && accountLabel == "$accountId ($accountType)"
         accountConnected = true
         accountLabel = "$accountId ($accountType)"
-        addNotification("Accounts", "Deriv account connected", "$accountLabel is connected.")
+        if (!wasAlreadyConnected) {
+            addNotification("Accounts", "Deriv account connected", "$accountLabel is connected.")
+        }
+        
         runOnUiThread {
             if (platformUserRole == "investor" || platformUserRole == "trader") selectedTab = "Trade"
             accountIdView?.text = accountLabel
