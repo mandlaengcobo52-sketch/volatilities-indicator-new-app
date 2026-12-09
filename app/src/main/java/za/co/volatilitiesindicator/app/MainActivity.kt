@@ -707,22 +707,6 @@ showPlatformAuthScreen(false, "Signed out.")
             .setNegativeButton("Cancel", null)
             .show()
     }
-
-     private fun startDerivOAuth(mode: String) {
-     val svc = connectionService
-     if (svc == null) {
-         toast("Service is initializing. Please try again.")
-         return
-     }
-     oauthPrefs.edit().putString("oauth_mode", mode).apply()
-     svc.switchExecutionMode(mode)
-     val appId = if (mode.equals("REAL", true)) "130372" else "130372"
-     val uri = Uri.Builder()
-         .scheme("https")
-         .authority("oauth." + "deriv.com")
-         .appendPath("oauth2")
-         .appendPath("authorize")
-         .appendQueryParameter("app_id", appId)
     private fun showAccountModeDialog() {
         val options = arrayOf("DEMO Account (Deriv OAuth)", "REAL Account (Deriv OAuth)")
         AlertDialog.Builder(this)
