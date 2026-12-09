@@ -8,8 +8,8 @@ import android.os.Build
 class DerivBootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
-                val action = intent?.action
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != "android.intent.action.QUICKBOOT_POWERON") {
+        val bootAction = intent?.action
+        if (bootAction != Intent.ACTION_BOOT_COMPLETED && bootAction != "android.intent.action.QUICKBOOT_POWERON") {
             return
         }
 
