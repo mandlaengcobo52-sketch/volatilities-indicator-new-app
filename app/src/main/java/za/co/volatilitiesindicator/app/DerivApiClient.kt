@@ -2079,10 +2079,12 @@ candleRequestSymbols.clear()
      * the app/network, so also check the age of the last authenticated message.
      * This does not reconnect after an intentional manual disconnect.
      */
-         fun ensureConnectedOnResume(token: String, selectedAccountType: String) {
-        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
+             fun ensureConnectedOnResume(token: String, selectedAccountType: String) {
+        if (token.isBlank()) return
+        manuallyDisconnected = false
+        accountManuallyDisconnected = false
 
-        if (marketDataSocket == null && !manuallyDisconnected) {
+        if (marketDataSocket == null) {
             connectMarketDataEndpoint()
         }
 
@@ -2099,8 +2101,7 @@ candleRequestSymbols.clear()
         connecting = false
         cancelReconnect()
         connectWithAccessToken(token, selectedAccountType)
-         }
-         
+             }
     /*
      * Return whether the client is currently trying
      * to establish a connection.
