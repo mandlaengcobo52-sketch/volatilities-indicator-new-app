@@ -107,9 +107,11 @@ class DerivConnectionService : Service() {
     private val oauthPrefs by lazy { SecureTokenStore.oauthPrefs(this) }
     private val platformPrefs by lazy { SecureTokenStore.platformPrefs(this) }
     private val obPrefs by lazy { getSharedPreferences("vi_persistent_order_blocks", MODE_PRIVATE) }
+     @Volatile var activeAccountId = ""
     private val tradePrefs get() = getSharedPreferences(
-        "vi_trade_engine_${executionMode.lowercase(Locale.US)}", MODE_PRIVATE
-    )
+     "vi_trade_engine_${executionMode.lowercase(Locale.US)}_${activeAccountId.ifBlank { "default" }}", MODE_PRIVATE
+ )
+ 
 
     data class OrderBlockState(
         val direction: String,
@@ -207,11 +209,13 @@ class DerivConnectionService : Service() {
         latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
     }
 
-    fun switchExecutionMode(mode: String) {
-        val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
-        if (executionMode == normalized && tradingDayKey.isNotBlank()) return
-        if (tradingDayKey.isNotBlank()) savePositions()
-        executionMode = normalized
+     fun switchExecutionMode(mode: String, forceReload: Boolean = false) {
+     val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
+     if (!forceReload && executionMode == normalized && tradingDayKey.isNotBlank()) return
+     if (tradingDayKey.isNotBlank() && activeAccountId.isNotBlank()) savePositions()
+     executionMode = normalized
+     pendingRequests.clear()
+     
         oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
 
         positions.clear()
@@ -238,13 +242,17 @@ class DerivConnectionService : Service() {
                 activityCallback?.onConnecting(message)
             }
 
-            override fun onConnected(accountId: String, accountType: String) {
-                val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
-                if (connectedMode != executionMode) switchExecutionMode(connectedMode)
-                accountConnected = true
-                updateNotificationText("Connected ($executionMode) · Engine Active 24/7")
-                client.requestBalance()
-                client.requestOpenTrades()
+             override fun onConnected(accountId: String, accountType: String) {
+             val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
+             if (connectedMode != executionMode || activeAccountId != accountId) {
+                 activeAccountId = accountId
+                 switchExecutionMode(connectedMode, forceReload = true)
+             }
+             accountConnected = true
+             updateNotificationText("Connected $accountId ($executionMode) · Engine Active 24/7")
+             client.requestBalance()
+             client.requestOpenTrades()
+             
                 m15CandlesByIndex.forEach { (symbol, candles) -> evaluateFreshM15Choch(symbol, candles) }
                 activityCallback?.onConnected(accountId, accountType)
             }
