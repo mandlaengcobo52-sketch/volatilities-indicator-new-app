@@ -512,6 +512,21 @@ positions[restored.localId] = restored
 }
 subscribePosition(id)
 }
+val activePortfolioIds = mutableSetOf<Long>()
+for (i in 0 until list.length()) {
+    val c = list.optJSONObject(i) ?: continue
+    val id = c.optLong("contract_id", 0L)
+    if (id > 0L) activePortfolioIds.add(id)
+    // ... existing portfolio loop code ...
+}
+
+// Re-query any local OPEN contract missing from portfolio (e.g. settled while offline)
+positions.values
+    .filter { it.contractId > 0L && it.status in setOf("OPEN", "CLOSING") && it.contractId !in activePortfolioIds }
+    .forEach { subscribePosition(it.contractId) }
+
+reconcileRestoredOriginalPairs(null)
+savePositions()
 reconcileRestoredOriginalPairs(null)
 savePositions()
 }
