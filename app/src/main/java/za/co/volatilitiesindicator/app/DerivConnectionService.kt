@@ -979,38 +979,49 @@ m15Lows.add(0, 0 to afterTouch[0].low)
 m15Highs.add(0, 0 to afterTouch[0].high)
 }
 }
-if (ob.chochEpoch == 0L) {
-val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
-var chochSwing: Pair<Int, Double>? = null
-var chochIdx = -1
-for (sw in internalSwings.asReversed()) {
-val swCandle = afterTouch[sw.first]
-val brkIdx = (sw.first + 1..afterTouch.lastIndex).firstOrNull { idx ->
-afterTouch[idx].epoch > swCandle.epoch &&
-if (ob.direction == "FALL") afterTouch[idx].close < sw.second
-else afterTouch[idx].close > sw.second
-}
-if (brkIdx != null) {
-chochSwing = sw
-chochIdx = brkIdx
-break
-}
-}
-if (chochSwing != null && chochIdx > 0) {
-val breakCandle = afterTouch[chochIdx]
-ob.m15SwingPrice = chochSwing.second
-ob.m15SwingEpoch = breakCandle.epoch
-ob.chochPrice = chochSwing.second
-ob.chochClosePrice = breakCandle.close
-ob.chochEpoch = breakCandle.epoch
-ob.entryPrice = breakCandle.close
-ob.entryEpoch = breakCandle.epoch
-freshChochDirection[symbol] = ob.direction
-freshChochEpoch[symbol] = breakCandle.epoch
-freshChochPrice[symbol] = chochSwing.second
-saveOrderBlockState(symbol)
-}
-}
+        if (ob.chochEpoch == 0L) {
+            val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
+            val maxDistance = zoneHeight * 1.5
+            val maxDelaySec = 4L * 3600L
+
+            val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
+            var chochSwing: Pair<Int, Double>? = null
+            var chochIdx = -1
+            for (sw in internalSwings.asReversed()) {
+                val swCandle = afterTouch[sw.first]
+                val brkIdx = (sw.first + 1..afterTouch.lastIndex).firstOrNull { idx ->
+                    val candidate = afterTouch[idx]
+                    val freshEnough = (candidate.epoch - ob.touchedEpoch) in 0L..maxDelaySec
+                    val nearZone = if (ob.direction == "FALL") {
+                        candidate.close >= (ob.low - maxDistance) && candidate.close <= (ob.high + maxDistance)
+                    } else {
+                        candidate.close <= (ob.high + maxDistance) && candidate.close >= (ob.low - maxDistance)
+                    }
+                    candidate.epoch > swCandle.epoch && freshEnough && nearZone &&
+                        if (ob.direction == "FALL") candidate.close < sw.second
+                        else candidate.close > sw.second
+                }
+                if (brkIdx != null) {
+                    chochSwing = sw
+                    chochIdx = brkIdx
+                    break
+                }
+            }
+            if (chochSwing != null && chochIdx > 0) {
+                val breakCandle = afterTouch[chochIdx]
+                ob.m15SwingPrice = chochSwing.second
+                ob.m15SwingEpoch = breakCandle.epoch
+                ob.chochPrice = chochSwing.second
+                ob.chochClosePrice = breakCandle.close
+                ob.chochEpoch = breakCandle.epoch
+                ob.entryPrice = breakCandle.close
+                ob.entryEpoch = breakCandle.epoch
+                freshChochDirection[symbol] = ob.direction
+                freshChochEpoch[symbol] = breakCandle.epoch
+                freshChochPrice[symbol] = chochSwing.second
+                saveOrderBlockState(symbol)
+            }
+        }
 if (ob.chochEpoch > 0L) {
 evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
 }
