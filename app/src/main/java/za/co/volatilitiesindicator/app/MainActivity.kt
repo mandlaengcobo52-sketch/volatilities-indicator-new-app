@@ -78,7 +78,10 @@ class MainActivity : Activity() {
     private val decisionViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val qualificationViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val checklistContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
-
+    private val tradePlViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
+    private val tradeTrailViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
+    private var tradeLedgerView: TextView? = null
+    
     private var marketFeedConnected = false
     private var accountConnected = false
     private var accountLabel = "Not connected"
@@ -337,17 +340,23 @@ class MainActivity : Activity() {
             }
         }
 
-                override fun onTradeData(json: JSONObject) {
+         override fun onTradeData(json: JSONObject) {
             runOnUiThread {
+                val prevOpenCount = positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
                 syncFromService()
-                val now = System.currentTimeMillis()
-                if ((selectedTab == "Trade" || selectedTab == "Home") && (now - lastTradeRenderMs) >= 1500L) {
-                    lastTradeRenderMs = now
+                val newOpenCount = positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
+                if (selectedTab == "Trade") {
+                    if (prevOpenCount != newOpenCount) {
+                        render()
+                    } else {
+                        updateTradeTabLive()
+                    }
+                } else if (selectedTab == "Home" && prevOpenCount != newOpenCount) {
                     render()
                 }
             }
-        }
-
+                }
+                
         override fun onDisconnected() {
             runOnUiThread {
                 accountConnected = false
@@ -1147,93 +1156,133 @@ setPadding(0, dp(2), 0, dp(2))
 }
 }
 private fun showTrade(body: LinearLayout) {
-body.addView(text("RUNNING TRADES", 21f, cyan, true))
-body.addView(text("Six-stage H1/M15 Reversal & Continuation executions.", 12f, if (darkInterface) Color.WHITE else muted))
-body.addView(space(10))
-body.addView(autoTradeButton())
-body.addView(space(10))
-val capCard = card()
-capCard.addView(text("3-DAY STARTING CAPITAL", 12f, cyan, true))
-capCard.addView(text(formatMoney(dailyCapital, accountCurrency), 18f, blue, true))
-val isReal = executionMode.equals("REAL", true)
-capCard.addView(text("ACCOUNT MODE: $executionMode", 12f, if (isReal) green else yellow, true))
-capCard.addView(text("ORIGINAL TRADE STAKE: 25% OF FIXED 3-DAY STARTING CAPITAL", 11f, cyan))
-body.addView(capCard)
-val ck = tradingDayKey.ifBlank { "CYCLE_${(System.currentTimeMillis() / 1000L) / (3L * 86400L)}" }
-val openBal = tradePrefs.getFloat("cycle_open_$ck", dailyCapital.toFloat()).toDouble()
-val cycleClosedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
-val cycleOpenPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
-val ledgerCard = card()
-ledgerCard.addView(text("3-DAY CYCLE PROFIT LEDGER", 12f, cyan, true))
-ledgerCard.addView(text("CYCLE KEY: $ck", 12f, ink, true))
-ledgerCard.addView(text("3-DAY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}", 12f, ink))
-ledgerCard.addView(text("CYCLE CLOSED P/L: ${formatSignedMoney(cycleClosedPl)}", 12f, if (cycleClosedPl >= 0) green else red, true))
-ledgerCard.addView(text("CYCLE OPEN P/L: ${formatSignedMoney(cycleOpenPl)}", 12f, if (cycleOpenPl >= 0) green else red, true))
-ledgerCard.addView(text("CURRENT BALANCE: ${formatMoney(availableBalance, accountCurrency)}", 12f, blue, true))
-body.addView(ledgerCard)
-body.addView(space(8))
-body.addView(text("RUNNING TRADES", 16f, cyan, true))
-val running = positions.values.filter { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
-.sortedByDescending { it.executionEpoch }
-if (running.isEmpty()) {
-val emptyCard = card()
-emptyCard.addView(text("No running trades on $executionMode.", 13f, muted))
-body.addView(emptyCard)
-} else {
-running.forEach { p ->
-val pc = card()
-val pct = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
-pc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 15f, if (p.direction == "RISE") green else red, true))
-pc.addView(text("Engine: ${p.engineType.ifBlank { "6-STAGE H1/M15 OB" }}", 11f, cyan))
-pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, ink))
-pc.addView(text("Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%.1f", pct)}%)", 14f, if (p.profit >= 0) green else red, true))
-if (p.trailingActivated) {
-pc.addView(text("Trailing Stop Active · Peak ${String.format(Locale.US, "%.1f", p.trailingPeakPercent)}% · Floor +${String.format(Locale.US, "%.0f", p.trailingStopPercent)}%", 11f, yellow, true))
-}
-if (p.canSell && p.status == "OPEN") {
-pc.addView(space(8))
-pc.addView(actionButton("CLOSE TRADE NOW", false) {
-connectionService?.closeRunningPosition(p.localId)
-toast("Closing ${displayIndexName(p.symbol)}...")
-})
-}
-body.addView(pc)
-}
-}
-body.addView(divider())
-body.addView(text("TRADE HISTORY", 16f, cyan, true))
-body.addView(text("Completed original contracts.", 12f, if (darkInterface) Color.WHITE else muted))
-body.addView(space(6))
-body.addView(actionButton("CLEAR TRADING HISTORY", false) {
-val closedIds = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }.map { it.localId }
-closedIds.forEach {
-positions.remove(it)
-connectionService?.positions?.remove(it)
-}
-connectionService?.savePositions()
-renderedTab = ""
-render()
-toast("Completed trade history cleared.")
-})
-body.addView(space(8))
-val closed = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }
-.sortedByDescending { it.closedAt }
-if (closed.isEmpty()) {
-val emptyHist = card()
-emptyHist.addView(text("No completed trades yet.", 13f, muted))
-body.addView(emptyHist)
-} else {
-closed.forEach { p ->
-val hc = card()
-hc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 14f, if (p.profit >= 0) green else red, true))
-hc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)} · P/L: ${formatSignedMoney(p.profit)}", 13f, ink))
-if (p.closedAt > 0L) {
-hc.addView(text("Closed: ${formatDateTime(p.closedAt)}", 11f, muted))
-}
-body.addView(hc)
-}
-}
-}
+        body.addView(text("RUNNING TRADES", 21f, cyan, true))
+        body.addView(text("Six-stage H1/M15 Reversal & Continuation executions.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(space(10))
+        body.addView(autoTradeButton())
+        body.addView(space(10))
+
+        val capCard = card()
+        capCard.addView(text("3-DAY STARTING CAPITAL", 12f, cyan, true))
+        capCard.addView(text(formatMoney(dailyCapital, accountCurrency), 18f, blue, true))
+        val isReal = executionMode.equals("REAL", true)
+        capCard.addView(text("ACCOUNT MODE: $executionMode", 12f, if (isReal) green else yellow, true))
+        capCard.addView(text("ORIGINAL TRADE STAKE: 25% OF FIXED 3-DAY STARTING CAPITAL", 11f, cyan))
+        body.addView(capCard)
+
+        val ledgerCard = card()
+        ledgerCard.addView(text("3-DAY CYCLE PROFIT LEDGER", 12f, cyan, true))
+        val ledgerText = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ink)
+        }
+        tradeLedgerView = ledgerText
+        ledgerCard.addView(ledgerText)
+        body.addView(ledgerCard)
+
+        body.addView(space(8))
+        body.addView(text("RUNNING TRADES", 16f, cyan, true))
+        tradePlViews.clear()
+        tradeTrailViews.clear()
+
+        val running = positions.values.filter { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
+            .sortedByDescending { it.executionEpoch }
+        if (running.isEmpty()) {
+            val emptyCard = card()
+            emptyCard.addView(text("No running trades on $executionMode.", 13f, muted))
+            body.addView(emptyCard)
+        } else {
+            running.forEach { p ->
+                val pc = card()
+                pc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 15f, if (p.direction == "RISE") green else red, true))
+                pc.addView(text("Engine: ${p.engineType.ifBlank { "6-STAGE H1/M15 OB" }}", 11f, cyan))
+                pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, ink))
+
+                val plView = text("", 14f, if (p.profit >= 0) green else red, true)
+                tradePlViews[p.localId] = plView
+                pc.addView(plView)
+
+                val trailView = text("", 11f, yellow, true)
+                tradeTrailViews[p.localId] = trailView
+                pc.addView(trailView)
+
+                if (p.canSell && p.status == "OPEN") {
+                    pc.addView(space(8))
+                    pc.addView(actionButton("CLOSE TRADE NOW", false) {
+                        connectionService?.closeRunningPosition(p.localId)
+                        toast("Closing ${displayIndexName(p.symbol)}...")
+                    })
+                }
+                body.addView(pc)
+            }
+        }
+
+        body.addView(divider())
+        body.addView(text("TRADE HISTORY", 16f, cyan, true))
+        body.addView(text("Completed original contracts.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(space(6))
+        body.addView(actionButton("CLEAR TRADING HISTORY", false) {
+            val closedIds = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }.map { it.localId }
+            closedIds.forEach {
+                positions.remove(it)
+                connectionService?.positions?.remove(it)
+            }
+            connectionService?.savePositions()
+            renderedTab = ""
+            render()
+            toast("Completed trade history cleared.")
+        })
+        body.addView(space(8))
+
+        val closed = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }
+            .sortedByDescending { it.closedAt }
+        if (closed.isEmpty()) {
+            val emptyHist = card()
+            emptyHist.addView(text("No completed trades yet.", 13f, muted))
+            body.addView(emptyHist)
+        } else {
+            closed.forEach { p ->
+                val hc = card()
+                hc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 14f, if (p.profit >= 0) green else red, true))
+                hc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)} · P/L: ${formatSignedMoney(p.profit)}", 13f, ink))
+                if (p.closedAt > 0L) {
+                    hc.addView(text("Closed: ${formatDateTime(p.closedAt)}", 11f, muted))
+                }
+                body.addView(hc)
+            }
+        }
+        updateTradeTabLive()
+    }
+
+    private fun updateTradeTabLive() {
+        val ck = tradingDayKey.ifBlank { "CYCLE_${(System.currentTimeMillis() / 1000L) / (3L * 86400L)}" }
+        val openBal = tradePrefs.getFloat("cycle_open_$ck", dailyCapital.toFloat()).toDouble()
+        val cycleClosedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
+        val cycleOpenPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
+        tradeLedgerView?.text = buildString {
+            appendLine("CYCLE KEY: $ck")
+            appendLine("3-DAY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
+            appendLine("CYCLE CLOSED P/L: ${formatSignedMoney(cycleClosedPl)}")
+            appendLine("CYCLE OPEN P/L: ${formatSignedMoney(cycleOpenPl)}")
+            append("CURRENT BALANCE: ${formatMoney(availableBalance, accountCurrency)}")
+        }
+        positions.values.forEach { p ->
+            val pct = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
+            tradePlViews[p.localId]?.apply {
+                text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%.1f", pct)}%)"
+                setTextColor(if (p.profit >= 0) green else red)
+            }
+            tradeTrailViews[p.localId]?.apply {
+                if (p.trailingActivated) {
+                    visibility = View.VISIBLE
+                    text = "Trailing Stop Active · Peak ${String.format(Locale.US, "%.1f", p.trailingPeakPercent)}% · Floor +${String.format(Locale.US, "%.0f", p.trailingStopPercent)}%"
+                } else {
+                    visibility = View.GONE
+                }
+            }
+        }
+    }
 private fun showSettings(body: LinearLayout) {
 body.addView(text("SETTINGS", 21f, cyan, true))
 body.addView(text("Application preferences.", 12f, if (darkInterface) Color.WHITE else muted))
