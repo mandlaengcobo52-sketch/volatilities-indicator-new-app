@@ -227,11 +227,10 @@ class DerivApiClient(
     private var marketDataTimeout: java.util.concurrent.ScheduledFuture<*>? = null
     private var marketDataReconnectFuture: ScheduledFuture<*>? = null
     private val marketDataEndpoints = listOf(
-        "wss://https://derivws.com",
-        "wss://https://derivws.com",
-        "wss://https://binaryws.com"
+        "wss://ws.binaryws.com/websockets/v3?app_id=1089",
+        "wss://ws.binaryws.com/websockets/v3",
+        "wss://api.derivws.com/trading/v1/options/ws/public"
     )
-        
 
 private var marketDataRequestId = 1000
 private val candleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
@@ -2080,12 +2079,10 @@ candleRequestSymbols.clear()
      * the app/network, so also check the age of the last authenticated message.
      * This does not reconnect after an intentional manual disconnect.
      */
-             fun ensureConnectedOnResume(token: String, selectedAccountType: String) {
-        if (token.isBlank()) return
-        manuallyDisconnected = false
-        accountManuallyDisconnected = false
+         fun ensureConnectedOnResume(token: String, selectedAccountType: String) {
+        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
 
-        if (marketDataSocket == null) {
+        if (marketDataSocket == null && !manuallyDisconnected) {
             connectMarketDataEndpoint()
         }
 
@@ -2102,7 +2099,8 @@ candleRequestSymbols.clear()
         connecting = false
         cancelReconnect()
         connectWithAccessToken(token, selectedAccountType)
-             }
+         }
+         
     /*
      * Return whether the client is currently trying
      * to establish a connection.
