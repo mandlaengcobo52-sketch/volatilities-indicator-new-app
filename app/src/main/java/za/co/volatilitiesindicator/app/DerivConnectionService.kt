@@ -1388,8 +1388,8 @@ releaseWakeLock()
 activityCallback = null
 super.onDestroy()
 }
-    private fun createNotificationChannel() {
-        if (Build.VERSION_CODES.O) {
+        private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(CHANNEL_ID, "Deriv connection", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Maintains the Deriv market and account connection."
@@ -1509,6 +1509,7 @@ return builder
 companion object {
 const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
 const val CHANNEL_ID = "deriv_connection_service"
+const val TRADE_CHANNEL_ID = "trade_execution_alerts"
 const val NOTIFICATION_ID = 7401
 const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
 }
