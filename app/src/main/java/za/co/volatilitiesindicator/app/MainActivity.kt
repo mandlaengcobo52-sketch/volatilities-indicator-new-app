@@ -1715,14 +1715,94 @@ toast("Unable to read selected file.")
                 item.addView(text("${u.optString("full_name")} ($roleStr)", 16f, green, true))
                 item.addView(text("${u.optString("email")} · $statusStr", 12f, if (statusStr == "APPROVED") cyan else yellow))
                 item.addView(space(6))
-                item.addView(actionButton("MANAGE ACCOUNT", false) { showAdminUserProfile(u) })
+
+                                item.addView(actionButton("MANAGE ACCOUNT", false) { showAdminUserProfile(u) })
                 body.addView(item)
                 body.addView(space(8))
             }
         }
     }
 
-            } else if (user.optString("status") == "suspended") {
+    private fun showAdminUserProfile(user: JSONObject) {
+        val userId = user.optString("id")
+        val body = accountSubPage("MANAGE USER", user.optString("full_name"))
+        val panel = card()
+        addProfileField(panel, "Full name", user.optString("full_name"))
+        addProfileField(panel, "Email", user.optString("email"))
+        addProfileField(panel, "Phone", user.optString("phone"))
+        addProfileField(panel, "Role", user.optString("role", "user").uppercase(Locale.US))
+        addProfileField(panel, "Status", user.optString("status", "pending").uppercase(Locale.US))
+        addProfileField(panel, "Subscription", "R500 · ${user.optString("subscription_status", "pending").uppercase(Locale.US)}")
+        if (user.optString("role").equals("investor", true)) {
+            addProfileField(panel, "Investor plan", user.optString("investor_plan", "Not selected"))
+            addProfileField(panel, "Plan status", user.optString("investor_plan_status", "not_selected").uppercase(Locale.US))
+        }
+        body.addView(panel)
+        body.addView(space(10))
+
+        if (user.optString("status") == "pending") {
+            body.addView(actionButton("APPROVE USER ACCOUNT", true) {
+                platformRequest("admin_approve_user", mapOf("user_id" to userId)) {
+                    toast(it.optString("message", "User approved."))
+                    openAdminDashboard()
+                }
+            })
+            body.addView(space(8))
+        }
+
+        body.addView(actionButton("CHANGE ACCOUNT TYPE", false) {
+            val roleOptions = arrayOf("USER", "INVESTOR", "TRADER")
+            val roleValues = arrayOf("user", "investor", "trader")
+            val currentRole = user.optString("role", "user").lowercase(Locale.US)
+            val currentIndex = roleValues.indexOf(currentRole).coerceAtLeast(0)
+            AlertDialog.Builder(this)
+                .setTitle("Change account type")
+                .setSingleChoiceItems(roleOptions, currentIndex, null)
+                .setNegativeButton("CANCEL", null)
+                .setPositiveButton("SAVE") { dialog, _ ->
+                    val picked = (dialog as AlertDialog).listView.checkedItemPosition.coerceIn(0, 2)
+                    val nextRole = roleValues[picked]
+                    if (nextRole == currentRole) return@setPositiveButton
+                    platformRequest("admin_change_role", mapOf("user_id" to userId, "role" to nextRole)) {
+                        toast(it.optString("message", "Account type updated."))
+                        openAdminDashboard()
+                    }
+                }.show()
+        })
+        body.addView(space(8))
+
+        body.addView(actionButton("VIEW SUBSCRIPTION PROOF", false) { viewPaymentProof(userId, "subscription") })
+        body.addView(space(8))
+        body.addView(actionButton("APPROVE SUBSCRIPTION (90 DAYS)", true) {
+            platformRequest("admin_subscription_decision", mapOf("user_id" to userId, "decision" to "approve")) {
+                toast(it.optString("message", "Subscription approved."))
+                openAdminDashboard()
+            }
+        })
+        body.addView(space(8))
+
+        if (user.optString("role").equals("investor", true)) {
+            body.addView(actionButton("VIEW INVESTMENT PROOF", false) { viewPaymentProof(userId, "investment") })
+            body.addView(space(8))
+            if (user.optString("investor_plan_status") == "pending") {
+                body.addView(actionButton("APPROVE INVESTOR PLAN", true) {
+                    platformRequest("admin_investor_plan_decision", mapOf("user_id" to userId, "decision" to "approve")) {
+                        toast(it.optString("message", "Investor plan approved."))
+                        openAdminDashboard()
+                    }
+                })
+                body.addView(space(8))
+            }
+        }
+
+        if (user.optString("status") == "approved") {
+            body.addView(actionButton("SUSPEND ACCOUNT", false) {
+                platformRequest("admin_suspend_user", mapOf("user_id" to userId)) {
+                    toast(it.optString("message", "User suspended."))
+                    openAdminDashboard()
+                }
+            })
+        } else if (user.optString("status") == "suspended") {
             body.addView(actionButton("REACTIVATE ACCOUNT", true) {
                 platformRequest("admin_reactivate_user", mapOf("user_id" to userId)) {
                     toast(it.optString("message", "User reactivated."))
