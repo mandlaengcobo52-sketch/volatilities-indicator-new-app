@@ -211,7 +211,11 @@ class MainActivity : Activity() {
             if (userId.isNotBlank()) {
                 connectionService?.setPlatformUser(userId)
             }
-            syncFromService()
+                        syncFromService()
+            if (platformAuthenticated) {
+                renderedTab = ""
+                render()
+            }
             val savedMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
             val tokenKey = if (savedMode == "REAL") "real_token" else "demo_token"
             val savedToken = oauthPrefs.getString(tokenKey, "").orEmpty()
