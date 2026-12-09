@@ -94,6 +94,7 @@ class MainActivity : Activity() {
     private var selectedTab = "Home"
     private var renderedTab = ""
     private var activeScrollView: ScrollView? = null
+    private var lastTradeRenderMs = 0L
     private var pendingProofType = "subscription"
     private var pendingProofUserId = ""
 
@@ -336,11 +337,12 @@ class MainActivity : Activity() {
             }
         }
 
-        override fun onTradeData(json: JSONObject) {
+                override fun onTradeData(json: JSONObject) {
             runOnUiThread {
                 syncFromService()
-                if (selectedTab == "Trade" || selectedTab == "Home") {
-                    renderedTab = ""
+                val now = System.currentTimeMillis()
+                if ((selectedTab == "Trade" || selectedTab == "Home") && (now - lastTradeRenderMs) >= 1500L) {
+                    lastTradeRenderMs = now
                     render()
                 }
             }
@@ -846,7 +848,7 @@ showPlatformAuthScreen(false, "Signed out.")
         topBar.addView(bellBtn)
         root.addView(topBar)
 
-             val prevScrollY = if (renderedTab == selectedTab) (activeScrollView?.scrollY ?: 0) else 0
+     val prevScrollY = activeScrollView?.scrollY ?: 0
      val scroll = ScrollView(this).apply { isFillViewport = true }
      activeScrollView = scroll
      val body = LinearLayout(this).apply {
@@ -891,9 +893,10 @@ setTextColor(if (active) green else cyan)
 gravity = Gravity.CENTER
 setPadding(dp(4), dp(8), dp(4), dp(8))
 setOnClickListener {
-selectedTab = tab
-renderedTab = ""
-render()
+    if (selectedTab != tab) activeScrollView = null
+    selectedTab = tab
+    renderedTab = ""
+    render()
 }
 }, LinearLayout.LayoutParams(0, -2, 1f))
 }
