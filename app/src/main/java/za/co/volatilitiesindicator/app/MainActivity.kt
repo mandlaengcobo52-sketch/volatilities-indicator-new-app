@@ -2121,15 +2121,16 @@ background = rounded(if (live) green else Color.WHITE, if (live) green else cyan
 setPadding(dp(12), dp(5), dp(12), dp(5))
 }
 }
-private fun text(value: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView {
-return TextView(this).apply {
-text = value
-textSize = sizeSp
-setTextColor(color)
-if (bold) typeface = Typeface.DEFAULT_BOLD
-}
-}
-private fun divider(): View = View(this).apply {
+    private fun text(value: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView {
+        return TextView(this).apply {
+            text = value
+            textSize = sizeSp
+            setTextColor(color)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+        }
+    }
+
+private fun divider(): View = View(this).apply {       
 setBackgroundColor(lineColor)
 layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
 topMargin = dp(8); bottomMargin = dp(8)
