@@ -125,9 +125,8 @@ class MainActivity : Activity() {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private val platformAuthUrl = "https://" + "www.volatilitiesindicator.org.za/mobile-auth.php"
-    private val investmentApiUrl = "https://" + "www.volatilitiesindicator.org.za/investment-api.php"
-    
+    private val platformAuthUrl = "https://" + "volatilitiesindicator.org.za/mobile-auth.php"
+    private val investmentApiUrl = "https://" + "volatilitiesindicator.org.za/investment-api.php"
     
     private val green get() = if (darkInterface) Color.rgb(0, 200, 83) else Color.rgb(0, 158, 64)
     private val yellow get() = Color.rgb(255, 214, 0)
@@ -597,16 +596,38 @@ else -> openUserProfile()
 }
 }
 }
-private fun signOutPlatform() {
-platformRequest("logout") { }
-platformAuthenticated = false
-platformToken = ""
-platformUser = JSONObject()
-platformUserRole = "user"
-platformPrefs.edit().remove("token").apply()
-connectionService?.client?.disconnectAccount()
-showPlatformAuthScreen(false, "Signed out.")
-}
+    private fun signOutPlatform() {
+        platformRequest("logout") { }
+        platformAuthenticated = false
+        platformToken = ""
+        platformUser = JSONObject()
+        platformUserName = ""
+        platformUserRole = "user"
+        platformPrefs.edit().remove("token").apply()
+        oauthPrefs.edit().remove("real_token").remove("demo_token").remove("pkce_verifier").remove("oauth_state").apply()
+
+        accountConnected = false
+        accountLabel = "Not connected"
+        balanceLabel = "Balance unavailable"
+        availableBalance = 0.0
+        dailyCapital = 0.0
+        tradingDayKey = ""
+        positions.clear()
+        orderBlocks.clear()
+        activeScrollView = null
+
+        connectionService?.let { svc ->
+            svc.client.disconnectAccount()
+            svc.accountConnected = false
+            svc.availableBalance = 0.0
+            svc.dailyCapital = 0.0
+            svc.tradingDayKey = ""
+            svc.positions.clear()
+            svc.orderBlocks.clear()
+            svc.setPlatformUser("")
+        }
+        showPlatformAuthScreen(false, "Signed out.")
+    }
 // END MainActivity.kt — PART 2 OF 6
 
 // START MainActivity.kt — PART 3 OF 6
@@ -1366,21 +1387,23 @@ body.addView(sCard)
         })
         body.addView(derivCard)
 
+                body.addView(space(12))
+        val platCard = card()
+        platCard.addView(text(if (platformUserRole == "admin") "PLATFORM ADMINISTRATION" else "PLATFORM ACCOUNT", 12f, cyan, true))
+        platCard.addView(text("Signed in as $platformUserName (${platformUserRole.uppercase(Locale.US)})", 13f, green, true))
+        platCard.addView(space(10))
         if (platformUserRole == "admin") {
-            body.addView(space(12))
-            val platCard = card()
-            platCard.addView(text("PLATFORM ADMINISTRATION", 12f, cyan, true))
-            platCard.addView(text("Signed in as $platformUserName (ADMIN)", 13f, green, true))
-            platCard.addView(space(10))
             platCard.addView(actionButton("USER ACCOUNT", false) { openUserProfile() })
             platCard.addView(space(8))
             platCard.addView(actionButton("ADMIN ACCOUNT", true) { openAdminDashboard() })
             platCard.addView(space(8))
-            platCard.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
-            body.addView(platCard)
+        } else if (platformUserRole == "user") {
+            platCard.addView(actionButton("MY USER & INVESTMENT PROFILE", true) { openUserProfile() })
+            platCard.addView(space(8))
         }
+        platCard.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
+        body.addView(platCard)
     }
-
     private fun showInvestorProfile(body: LinearLayout) {
         if (!platformAuthenticated) {
             showPlatformAuthScreen(false, "Sign in to view your profile.")
@@ -1497,29 +1520,42 @@ body.addView(sCard)
 body.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
 }
 }
-private fun showInvestmentPlans() {
-investmentRequest("plans") { result ->
-val plans = result.optJSONArray("plans") ?: JSONArray()
-val body = accountSubPage("INVESTMENT PLANS", "Select a structured investment plan.")
-for (i in 0 until plans.length()) {
-val p = plans.optJSONObject(i) ?: continue
-val item = card()
-item.addView(text(p.optString("name"), 17f, green, true))
-addProfileField(item, "Minimum investment", "R${moneyText(p.optDouble("amount"))}")
-addProfileField(item, "Duration", "${p.optInt("duration_days")} days")
-addProfileField(item, "Projected return", "${p.optInt("return_percent")}% (R${moneyText(p.optDouble("potential_return"))})")
-item.addView(space(8))
-item.addView(actionButton("SELECT THIS PLAN", true) {
-investmentRequest("select_plan", mapOf("plan_id" to p.optString("id"))) { res ->
-toast(res.optString("message", "Investment plan selected."))
-loadMyInvestments()
-}
-})
-body.addView(item)
-body.addView(space(10))
-}
-}
-}
+    private fun showInvestmentPlans() {
+        investmentRequest("plans") { result ->
+            val plans = result.optJSONArray("plans") ?: JSONArray()
+            val body = accountSubPage("INVESTMENT PLANS", "Select a structured investment plan.")
+            for (i in 0 until plans.length()) {
+                val p = plans.optJSONObject(i) ?: continue
+                val amt = listOf(
+                    p.optDouble("amount", Double.NaN),
+                    p.optDouble("investment_amount", Double.NaN),
+                    p.optDouble("min_amount", Double.NaN)
+                ).firstOrNull { it.isFinite() && it > 0.0 } ?: 0.0
+                val pct = listOf(
+                    p.optDouble("return_percent", Double.NaN),
+                    p.optDouble("roi_percent", Double.NaN),
+                    p.optDouble("return_percentage", Double.NaN)
+                ).firstOrNull { it.isFinite() && it > 0.0 } ?: 0.0
+                val pot = p.optDouble("potential_return", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                    ?: (amt + (amt * pct / 100.0))
+
+                val item = card()
+                item.addView(text(p.optString("name"), 17f, green, true))
+                addProfileField(item, "Minimum investment", "R${moneyText(amt)}")
+                addProfileField(item, "Duration", "${p.optInt("duration_days")} days")
+                addProfileField(item, "Projected return", "${pct.toInt()}% (R${moneyText(pot)})")
+                item.addView(space(8))
+                item.addView(actionButton("SELECT THIS PLAN", true) {
+                    investmentRequest("select_plan", mapOf("plan_id" to p.optString("id"))) { res ->
+                        toast(res.optString("message", "Investment plan selected."))
+                        loadMyInvestments()
+                    }
+                })
+                body.addView(item)
+                body.addView(space(10))
+            }
+        }
+    }
 private fun loadMyInvestments() {
 investmentRequest("my_investments") { result ->
 showMyInvestments(result.optJSONArray("investments") ?: JSONArray())
@@ -1932,30 +1968,34 @@ onResult(json)
 }
 }
 }
-private fun postForm(url: String, action: String, params: Map<String, String>, onResult: (JSONObject) -> Unit) {
-val form = FormBody.Builder().add("action", action)
-params.forEach { (k, v) -> form.add(k, v) }
-val reqBuilder = Request.Builder().url(url).post(form.build())
-if (platformToken.isNotBlank()) {
-reqBuilder.header("Authorization", "Bearer $platformToken")
-}
-httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
-override fun onFailure(call: Call, e: IOException) {
-runOnUiThread { toast("Unable to contact the account server. Check your connection.") }
-}
-override fun onResponse(call: Call, response: Response) {
-val raw = response.body?.string().orEmpty()
-runOnUiThread {
-val parsed = try {
-JSONObject(raw)
-} catch (_: Exception) {
-JSONObject().put("ok", false).put("message", "Server returned an unexpected response.")
-}
-onResult(parsed)
-}
-}
-})
-}
+    private fun postForm(url: String, action: String, params: Map<String, String>, onResult: (JSONObject) -> Unit, attempt: Int = 1) {
+        val form = FormBody.Builder().add("action", action)
+        params.forEach { (k, v) -> form.add(k, v) }
+        val reqBuilder = Request.Builder().url(url).post(form.build())
+        if (platformToken.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $platformToken")
+        }
+        httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (attempt < 2) {
+                    postForm(url, action, params, onResult, attempt + 1)
+                    return
+                }
+                runOnUiThread { toast("Unable to contact the account server. Check your connection.") }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val raw = response.body?.string().orEmpty()
+                runOnUiThread {
+                    val parsed = try {
+                        JSONObject(raw)
+                    } catch (_: Exception) {
+                        JSONObject().put("ok", false).put("message", "Server returned an unexpected response.")
+                    }
+                    onResult(parsed)
+                }
+            }
+        })
+    }
 // =========================================================================
 // UI & FORMATTING HELPERS
 // =========================================================================
