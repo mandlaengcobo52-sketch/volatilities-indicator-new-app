@@ -715,7 +715,7 @@ showPlatformAuthScreen(false, "Signed out.")
         val verifier = Base64.encodeToString(verifierBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
         val challengeDigest = java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.UTF_8))
         val challenge = Base64.encodeToString(challengeDigest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-        val state = java.util.UUID.randomUUID().toString()
+        val state = "android-" + java.util.UUID.randomUUID().toString()
 
         oauthPrefs.edit()
             .putString("oauth_mode", normalizedMode)
