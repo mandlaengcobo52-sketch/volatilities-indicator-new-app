@@ -15,7 +15,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.IBinder
+import android.os.IBinder 
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.util.Base64
@@ -723,40 +723,98 @@ showPlatformAuthScreen(false, "Signed out.")
          .appendPath("oauth2")
          .appendPath("authorize")
          .appendQueryParameter("app_id", appId)
-         .appendQueryParameter("l", "EN")
-         .appendQueryParameter("brand", "deriv")
-         .build()
-     startActivity(Intent(Intent.ACTION_VIEW, uri))
- }
+    private fun showAccountModeDialog() {
+        val options = arrayOf("DEMO Account (Deriv OAuth)", "REAL Account (Deriv OAuth)")
+        AlertDialog.Builder(this)
+            .setTitle("Select Deriv Account Mode")
+            .setItems(options) { _, which ->
+                startDerivOAuth(if (which == 0) "DEMO" else "REAL")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 
- private fun handleOAuthCallback(uri: Uri?) {
-     if (uri == null || uri.scheme != "volatilitiesindicator" || uri.host != "oauth-callback") return
-     val svc = connectionService ?: return
-     val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
-     val token1 = uri.getQueryParameter("token1").orEmpty()
-     val token2 = uri.getQueryParameter("token2").orEmpty()
-     val acct1 = uri.getQueryParameter("acct1").orEmpty()
-     val pickedToken = when {
-         mode == "REAL" && acct1.startsWith("CR", true) && token1.isNotBlank() -> token1
-         mode == "REAL" && token2.isNotBlank() -> token2
-         mode == "DEMO" && acct1.startsWith("VRTC", true) && token1.isNotBlank() -> token1
-         mode == "DEMO" && token2.isNotBlank() -> token2
-         else -> token1
-     }
-     if (pickedToken.isNotBlank()) {
-         oauthPrefs.edit()
-             .putString("oauth_mode", mode)
-             .putString(if (mode == "REAL") "real_token" else "demo_token", pickedToken)
-             .apply()
-         svc.switchExecutionMode(mode)
-         svc.client.connect(pickedToken)
-         selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
-         renderedTab = ""
-         render()
-     } else {
-         toast("Deriv OAuth login did not return a valid $mode token.")
-     }
- }
+    private fun startDerivOAuth(mode: String) {
+        val svc = connectionService
+        if (svc == null) {
+            toast("Service is initializing. Please try again.")
+            return
+        }
+        val normalizedMode = if (mode.equals("REAL", true)) "REAL" else "DEMO"
+        val verifierBytes = ByteArray(32)
+        java.security.SecureRandom().nextBytes(verifierBytes)
+        val verifier = Base64.encodeToString(verifierBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        val challengeDigest = java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.UTF_8))
+        val challenge = Base64.encodeToString(challengeDigest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        val state = java.util.UUID.randomUUID().toString()
+
+        oauthPrefs.edit()
+            .putString("oauth_mode", normalizedMode)
+            .putString("pkce_verifier", verifier)
+            .putString("oauth_state", state)
+            .apply()
+        svc.switchExecutionMode(normalizedMode)
+
+        val uri = Uri.parse(DerivApiClient.OAUTH_AUTH_URL).buildUpon()
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("client_id", DerivApiClient.clientId(normalizedMode))
+            .appendQueryParameter("redirect_uri", DerivApiClient.OAUTH_REDIRECT_URI)
+            .appendQueryParameter("scope", DerivApiClient.OAUTH_SCOPE)
+            .appendQueryParameter("state", state)
+            .appendQueryParameter("code_challenge", challenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .build()
+        startActivity(Intent(Intent.ACTION_VIEW, uri))
+    }
+
+    private fun handleOAuthCallback(uri: Uri?) {
+        if (uri == null || uri.scheme != "volatilitiesindicator" || uri.host != "oauth-callback") return
+        val svc = connectionService ?: return
+        val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
+        val code = uri.getQueryParameter("code").orEmpty()
+        val verifier = oauthPrefs.getString("pkce_verifier", "").orEmpty()
+        if (code.isBlank() || verifier.isBlank()) {
+            toast("Deriv OAuth callback did not include an authorization code.")
+            return
+        }
+        val body = FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("client_id", DerivApiClient.clientId(mode))
+            .add("code", code)
+            .add("redirect_uri", DerivApiClient.OAUTH_REDIRECT_URI)
+            .add("code_verifier", verifier)
+            .build()
+        val req = Request.Builder().url(DerivApiClient.OAUTH_TOKEN_URL).post(body).build()
+        toast("Completing Deriv $mode authorization...")
+        httpClient.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread { toast("Deriv token exchange failed: ${e.message ?: "network error"}") }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val raw = response.body?.string().orEmpty()
+                runOnUiThread {
+                    val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    val accessToken = json.optString("access_token", "").trim()
+                    if (accessToken.isBlank()) {
+                        toast(json.optString("error_description", "Deriv OAuth token exchange failed."))
+                        return@runOnUiThread
+                    }
+                    oauthPrefs.edit()
+                        .putString("oauth_mode", mode)
+                        .putString(if (mode == "REAL") "real_token" else "demo_token", accessToken)
+                        .remove("pkce_verifier")
+                        .remove("oauth_state")
+                        .apply()
+                    svc.switchExecutionMode(mode)
+                    svc.client.connectWithAccessToken(accessToken, mode)
+                    selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
+                    renderedTab = ""
+                    render()
+                }
+            }
+        })
+    }
+    
     
     // =========================================================================
     // MAIN SHELL, TOP HEADER BAR & BOTTOM NAVIGATION
