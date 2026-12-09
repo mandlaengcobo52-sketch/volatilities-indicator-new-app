@@ -697,7 +697,7 @@ showPlatformAuthScreen(false, "Signed out.")
                     .putString(if (mode == "REAL") "real_token" else "demo_token", token)
                     .apply()
                 connectionService?.switchExecutionMode(mode)
-                connectionService?.client?.connect(token, mode)
+                connectionService?.client?.connect(token)
                 
                 selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
                 renderedTab = ""
@@ -719,25 +719,55 @@ showPlatformAuthScreen(false, "Signed out.")
         startActivity(Intent(Intent.ACTION_VIEW, uri))
     }
 
-    private fun handleOAuthCallback(uri: Uri?) {
-        if (uri == null || uri.scheme != "volatilitiesindicator" || uri.host != "oauth-callback") return
-        val svc = connectionService ?: return
-        val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
-        val token = svc.client.extractTokenFromCallback(uri)
-        if (!token.isNullOrBlank()) {
-            oauthPrefs.edit()
-                .putString("oauth_mode", mode)
-                .putString(if (mode == "REAL") "real_token" else "demo_token", token)
-                .apply()
-            svc.switchExecutionMode(mode)
-            svc.client.connect(token, mode)
-            selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
-            renderedTab = ""
-            render()
-        } else {
-            toast("Deriv OAuth login did not return a matching $mode token.")
-        }
-    }
+     private fun startDerivOAuth(mode: String) {
+     val svc = connectionService
+     if (svc == null) {
+         toast("Service is initializing. Please try again.")
+         return
+     }
+     oauthPrefs.edit().putString("oauth_mode", mode).apply()
+     svc.switchExecutionMode(mode)
+     val appId = if (mode.equals("REAL", true)) "130372" else "130372"
+     val uri = Uri.Builder()
+         .scheme("https")
+         .authority("https://deriv.com")
+         .appendPath("oauth2")
+         .appendPath("authorize")
+         .appendQueryParameter("app_id", appId)
+         .appendQueryParameter("l", "EN")
+         .appendQueryParameter("brand", "deriv")
+         .build()
+     startActivity(Intent(Intent.ACTION_VIEW, uri))
+ }
+
+ private fun handleOAuthCallback(uri: Uri?) {
+     if (uri == null || uri.scheme != "volatilitiesindicator" || uri.host != "oauth-callback") return
+     val svc = connectionService ?: return
+     val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
+     val token1 = uri.getQueryParameter("token1").orEmpty()
+     val token2 = uri.getQueryParameter("token2").orEmpty()
+     val acct1 = uri.getQueryParameter("acct1").orEmpty()
+     val pickedToken = when {
+         mode == "REAL" && acct1.startsWith("CR", true) && token1.isNotBlank() -> token1
+         mode == "REAL" && token2.isNotBlank() -> token2
+         mode == "DEMO" && acct1.startsWith("VRTC", true) && token1.isNotBlank() -> token1
+         mode == "DEMO" && token2.isNotBlank() -> token2
+         else -> token1
+     }
+     if (pickedToken.isNotBlank()) {
+         oauthPrefs.edit()
+             .putString("oauth_mode", mode)
+             .putString(if (mode == "REAL") "real_token" else "demo_token", pickedToken)
+             .apply()
+         svc.switchExecutionMode(mode)
+         svc.client.connect(pickedToken)
+         selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
+         renderedTab = ""
+         render()
+     } else {
+         toast("Deriv OAuth login did not return a valid $mode token.")
+     }
+ }
     
     // =========================================================================
     // MAIN SHELL, TOP HEADER BAR & BOTTOM NAVIGATION
