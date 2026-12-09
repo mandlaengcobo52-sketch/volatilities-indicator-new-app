@@ -19,6 +19,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
@@ -430,12 +433,14 @@ class DerivConnectionService : Service() {
                 if (confirmedBuyPrice.isFinite() && confirmedBuyPrice > 0.0) {
                     position.stake = confirmedBuyPrice
                 }
-                position.status = "OPEN"
+                                position.status = "OPEN"
                 position.openedAtEpoch = buy.optLong("purchase_time", System.currentTimeMillis() / 1000L)
                 position.executionEpoch = position.openedAtEpoch
                 savePositions()
                 subscribePosition(position.contractId)
+                notifyTradeExecuted(position)
             }
+            
             "sell" -> {
 if (localId == null) return
 pendingRequests.remove(reqId)
@@ -1383,15 +1388,96 @@ releaseWakeLock()
 activityCallback = null
 super.onDestroy()
 }
-private fun createNotificationChannel() {
-if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-val channel = NotificationChannel(CHANNEL_ID, "Deriv connection", NotificationManager.IMPORTANCE_LOW).apply {
-description = "Maintains the Deriv market and account connection."
-setShowBadge(false)
-}
-getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-}
-}
+    private fun createNotificationChannel() {
+        if (Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(CHANNEL_ID, "Deriv connection", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Maintains the Deriv market and account connection."
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+
+            val tradeChannel = NotificationChannel(TRADE_CHANNEL_ID, "Trade executions", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Alerts and vibrations when a new trade is executed."
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 500L, 250L, 500L)
+            }
+            nm.createNotificationChannel(tradeChannel)
+        }
+    }
+
+    private fun vibrateTwiceLong() {
+        try {
+            val pattern = longArrayOf(0L, 500L, 250L, 500L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v?.vibrate(pattern, -1)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun notifyTradeExecuted(position: Position) {
+        vibrateTwiceLong()
+        val label = when (position.symbol) {
+            "R_10" -> "VIX 10"
+            "R_25" -> "VIX 25"
+            "R_50" -> "VIX 50"
+            "R_75" -> "VIX 75"
+            "R_100" -> "VIX 100"
+            else -> position.symbol
+        }
+        val title = "$label · ${position.direction} EXECUTED"
+        val body = "Stake: ${String.format(Locale.US, "%.2f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "6-STAGE H1/M15" }}"
+
+        try {
+            val prefs = getSharedPreferences("vi_notifications", MODE_PRIVATE)
+            val arr = try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
+            val item = JSONObject()
+                .put("page", "Trade")
+                .put("title", title)
+                .put("message", body)
+                .put("time", System.currentTimeMillis() / 1000L)
+                .put("read", false)
+            val next = JSONArray().put(item)
+            for (i in 0 until minOf(arr.length(), 149)) next.put(arr.get(i))
+            prefs.edit().putString("items", next.toString()).apply()
+        } catch (_: Exception) {}
+
+        try {
+            val openTradeIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_tab", "Trade")
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                (System.currentTimeMillis() % 100000L).toInt(),
+                openTradeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, TRADE_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(this)
+            }
+            val alert = builder
+                .setSmallIcon(R.drawable.volatilities_indicator_logo)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 8000, alert)
+        } catch (_: Exception) {}
+    }
 private fun updateNotificationText(statusText: String) {
 try {
 getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(statusText))
