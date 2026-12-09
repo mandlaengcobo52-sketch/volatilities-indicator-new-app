@@ -1722,92 +1722,79 @@ toast("Unable to read selected file.")
         }
     }
 
-    private fun showAdminUserProfile(user: JSONObject) {
-        val userId = user.optString("id")
-        val body = accountSubPage("MANAGE USER", user.optString("full_name"))
-        val panel = card()
-        addProfileField(panel, "Full name", user.optString("full_name"))
-        addProfileField(panel, "Email", user.optString("email"))
-        addProfileField(panel, "Phone", user.optString("phone"))
-        addProfileField(panel, "Role", user.optString("role", "user").uppercase(Locale.US))
-        addProfileField(panel, "Status", user.optString("status", "pending").uppercase(Locale.US))
-        addProfileField(panel, "Subscription", "R500 · ${user.optString("subscription_status", "pending").uppercase(Locale.US)}")
-        if (user.optString("role").equals("investor", true)) {
-            addProfileField(panel, "Investor plan", user.optString("investor_plan", "Not selected"))
-            addProfileField(panel, "Plan status", user.optString("investor_plan_status", "not_selected").uppercase(Locale.US))
-        }
-        body.addView(panel)
-        body.addView(space(10))
-
-        if (user.optString("status") == "pending") {
-            body.addView(actionButton("APPROVE USER ACCOUNT", true) {
-                platformRequest("admin_approve_user", mapOf("user_id" to userId)) {
-                    toast(it.optString("message", "User approved."))
-                    openAdminDashboard()
-                }
-            })
-            body.addView(space(8))
-        }
-
-        body.addView(actionButton("CHANGE ACCOUNT TYPE", false) {
-            val roleOptions = arrayOf("USER", "INVESTOR", "TRADER")
-            val roleValues = arrayOf("user", "investor", "trader")
-            val currentRole = user.optString("role", "user").lowercase(Locale.US)
-            val currentIndex = roleValues.indexOf(currentRole).coerceAtLeast(0)
-            AlertDialog.Builder(this)
-                .setTitle("Change account type")
-                .setSingleChoiceItems(roleOptions, currentIndex, null)
-                .setNegativeButton("CANCEL", null)
-                .setPositiveButton("SAVE") { dialog, _ ->
-                    val picked = (dialog as AlertDialog).listView.checkedItemPosition.coerceIn(0, 2)
-                    val nextRole = roleValues[picked]
-                    if (nextRole == currentRole) return@setPositiveButton
-                    platformRequest("admin_change_role", mapOf("user_id" to userId, "role" to nextRole)) {
-                        toast(it.optString("message", "Account type updated."))
-                        openAdminDashboard()
-                    }
-                }.show()
-        })
-        body.addView(space(8))
-
-        body.addView(actionButton("VIEW SUBSCRIPTION PROOF", false) { viewPaymentProof(userId, "subscription") })
-        body.addView(space(8))
-        body.addView(actionButton("APPROVE SUBSCRIPTION (90 DAYS)", true) {
-            platformRequest("admin_subscription_decision", mapOf("user_id" to userId, "decision" to "approve")) {
-                toast(it.optString("message", "Subscription approved."))
-                openAdminDashboard()
-            }
-        })
-        body.addView(space(8))
-
-        if (user.optString("role").equals("investor", true)) {
-            body.addView(actionButton("VIEW INVESTMENT PROOF", false) { viewPaymentProof(userId, "investment") })
-            body.addView(space(8))
-            if (user.optString("investor_plan_status") == "pending") {
-                body.addView(actionButton("APPROVE INVESTOR PLAN", true) {
-                    platformRequest("admin_investor_plan_decision", mapOf("user_id" to userId, "decision" to "approve")) {
-                        toast(it.optString("message", "Investor plan approved."))
-                        openAdminDashboard()
-                    }
-                })
-                body.addView(space(8))
-            }
-        }
-
-        if (user.optString("status") == "approved") {
-            body.addView(actionButton("SUSPEND ACCOUNT", false) {
-                platformRequest("admin_suspend_user", mapOf("user_id" to userId)) {
-                    toast(it.optString("message", "User suspended."))
-                    openAdminDashboard()
-                }
-            })
-        } else if (user.optString("status") == "suspended") {
+            } else if (user.optString("status") == "suspended") {
             body.addView(actionButton("REACTIVATE ACCOUNT", true) {
                 platformRequest("admin_reactivate_user", mapOf("user_id" to userId)) {
                     toast(it.optString("message", "User reactivated."))
                     openAdminDashboard()
                 }
             })
+        }
+
+        val targetEmail = user.optString("email").trim().lowercase(Locale.US)
+        val userInvContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(space(14))
+        body.addView(text("USER INVESTMENTS & GROWTH", 16f, cyan, true))
+        body.addView(space(6))
+        body.addView(userInvContainer)
+
+        investmentRequest("admin_investments") { res ->
+            userInvContainer.removeAllViews()
+            val all = res.optJSONArray("investments") ?: JSONArray()
+            var count = 0
+            for (i in 0 until all.length()) {
+                val inv = all.optJSONObject(i) ?: continue
+                if (inv.optString("user_id") != userId && inv.optString("user_email").trim().lowercase(Locale.US) != targetEmail) continue
+                count++
+                val item = card()
+                item.addView(text(inv.optString("plan_name"), 16f, green, true))
+                addProfileField(item, "Invested amount", "R${moneyText(inv.optDouble("invested_amount"))}")
+                addProfileField(item, "Duration", "${inv.optInt("duration_days")} days (Elapsed: ${inv.optInt("elapsed_days")}d · Remaining: ${inv.optInt("remaining_days")}d)")
+                addProfileField(item, "Investment date", inv.optString("investment_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+                addProfileField(item, "Expiry date", inv.optString("expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+                addProfileField(item, "Daily projected growth", "R${moneyText(inv.optDouble("daily_growth_amount"))}")
+                addProfileField(item, "Projected growth to date", "R${moneyText(inv.optDouble("accrued_projected_growth"))}")
+                addProfileField(item, "Current total value", "R${moneyText(inv.optDouble("current_total_value", inv.optDouble("potential_return")))}")
+                addProfileField(item, "Potential projected return", "R${moneyText(inv.optDouble("potential_return"))}")
+                addProfileField(item, "Status", friendlyInvestmentStatus(inv.optString("status")))
+
+                val wStatus = inv.optString("withdrawal_status").trim()
+                if (wStatus.isNotEmpty() && wStatus != "null") {
+                    addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
+                    val wAmt = inv.optDouble("withdrawal_amount", 0.0)
+                    if (wAmt > 0.0) addProfileField(item, "Requested withdrawal", "R${moneyText(wAmt)}")
+                }
+                if (inv.optString("status") in listOf("PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT")) {
+                    item.addView(space(6))
+                    item.addView(actionButton("APPROVE DEPOSIT", true) {
+                        investmentRequest("admin_demo_approve_deposit", mapOf("investment_id" to inv.optString("investment_id"))) {
+                            toast(it.optString("message", "Deposit approved."))
+                            showAdminUserProfile(user)
+                        }
+                    })
+                }
+                if (wStatus in listOf("PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW")) {
+                    item.addView(space(6))
+                    item.addView(actionButton("APPROVE WITHDRAWAL", true) {
+                        investmentRequest("admin_demo_withdrawal_decision", mapOf("investment_id" to inv.optString("investment_id"), "decision" to "approve")) {
+                            toast(it.optString("message", "Withdrawal approved."))
+                            showAdminUserProfile(user)
+                        }
+                    })
+                    item.addView(space(6))
+                    item.addView(actionButton("REJECT WITHDRAWAL", false) {
+                        investmentRequest("admin_demo_withdrawal_decision", mapOf("investment_id" to inv.optString("investment_id"), "decision" to "reject")) {
+                            toast(it.optString("message", "Withdrawal rejected."))
+                            showAdminUserProfile(user)
+                        }
+                    })
+                }
+                userInvContainer.addView(item)
+                userInvContainer.addView(space(8))
+            }
+            if (count == 0) {
+                userInvContainer.addView(text("No investments recorded for this user yet.", 13f, muted))
+            }
         }
     }
 
