@@ -108,11 +108,10 @@ class DerivConnectionService : Service() {
     private val platformPrefs by lazy { SecureTokenStore.platformPrefs(this) }
     private val obPrefs by lazy { getSharedPreferences("vi_persistent_order_blocks", MODE_PRIVATE) }
      @Volatile var activeAccountId = ""
-    private val tradePrefs get() = getSharedPreferences(
-     "vi_trade_engine_${executionMode.lowercase(Locale.US)}_${activeAccountId.ifBlank { "default" }}", MODE_PRIVATE
- )
- 
-
+        private val tradePrefs get() = getSharedPreferences(
+        "vi_trade_engine_${executionMode.lowercase(Locale.US)}_${(connectionService?.activeAccountId ?: "").ifBlank { "default" }}",
+        MODE_PRIVATE
+    )
     data class OrderBlockState(
         val direction: String,
         val low: Double,
@@ -523,10 +522,13 @@ val req = JSONObject()
 .put("subscribe", 1)
 client.send(req)
 }
-private fun handleOpenContract(contract: JSONObject) {
-val contractId = contract.optLong("contract_id", 0L)
-if (contractId <= 0L) return
-var position = positions.values.firstOrNull { it.contractId == contractId }
+    private fun handleOpenContract(contract: JSONObject) {
+        val contractId = contract.optLong("contract_id", 0L)
+        if (contractId <= 0L) return
+        val isVirtualFlag = contract.optInt("is_virtual", -1)
+        if (isVirtualFlag == 1 && !executionMode.equals("DEMO", true)) return
+        if (isVirtualFlag == 0 && !executionMode.equals("REAL", true)) return
+        var position = positions.values.firstOrNull { it.contractId == contractId }
 if (position == null) {
 val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
 if (symbol !in indexes) return
