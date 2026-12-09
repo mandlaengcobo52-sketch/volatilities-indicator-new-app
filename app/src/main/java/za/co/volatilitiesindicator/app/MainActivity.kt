@@ -1211,8 +1211,19 @@ private fun showTrade(body: LinearLayout) {
         body.addView(autoTradeButton())
         body.addView(space(10))
 
-        val capCard = card()
-        capCard.addView(text("3-DAY STARTING CAPITAL", 12f, cyan, true))
+         if (!accountConnected) {
+         val noDerivCard = card()
+         noDerivCard.addView(text("NO DERIV ACCOUNT CONNECTED", 15f, red, true))
+         noDerivCard.addView(text("Connect your Deriv DEMO or REAL account to view balance and automated trades.", 12f, muted))
+         noDerivCard.addView(space(8))
+         noDerivCard.addView(actionButton("CONNECT DERIV ACCOUNT", true) { showAccountModeDialog() })
+         body.addView(noDerivCard)
+         body.addView(space(10))
+     }
+
+     val capCard = card()
+     capCard.addView(text("3-DAY STARTING CAPITAL", 12f, cyan, true))
+     
         capCard.addView(text(formatMoney(dailyCapital, accountCurrency), 18f, blue, true))
         val isReal = executionMode.equals("REAL", true)
         capCard.addView(text("ACCOUNT MODE: $executionMode", 12f, if (isReal) green else yellow, true))
@@ -1545,16 +1556,32 @@ body.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
 
                 val item = card()
                 item.addView(text(p.optString("name"), 17f, green, true))
-                addProfileField(item, "Minimum investment", "R${moneyText(amt)}")
-                addProfileField(item, "Duration", "${p.optInt("duration_days")} days")
-                addProfileField(item, "Projected return", "${pct.toInt()}% (R${moneyText(pot)})")
-                item.addView(space(8))
-                item.addView(actionButton("SELECT THIS PLAN", true) {
-                    investmentRequest("select_plan", mapOf("plan_id" to p.optString("id"))) { res ->
-                        toast(res.optString("message", "Investment plan selected."))
-                        loadMyInvestments()
-                    }
-                })
+                             addProfileField(item, "Investment range", "R1,000.00 – R5,000.00")
+             addProfileField(item, "Duration", "${p.optInt("duration_days")} days")
+             addProfileField(item, "Projected return", "${pct.toInt()}% return on invested capital")
+             item.addView(space(8))
+             item.addView(actionButton("SELECT THIS PLAN", true) {
+                 val amtIn = EditText(this).apply {
+                     hint = "Amount (R1,000 – R5,000)"
+                     inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                     setText("1000")
+                 }
+                 AlertDialog.Builder(this)
+                     .setTitle(p.optString("name"))
+                     .setMessage("Enter amount between R1,000.00 and R5,000.00:")
+                     .setView(amtIn)
+                     .setPositiveButton("Confirm") { _, _ ->
+                         investmentRequest("select_plan", mapOf(
+                             "plan_id" to p.optString("id"),
+                             "amount" to amtIn.text.toString().trim()
+                         )) { res ->
+                             toast(res.optString("message", "Investment plan selected."))
+                             loadMyInvestments()
+                         }
+                     }
+                     .setNegativeButton("Cancel", null)
+                     .show()
+             })
                 body.addView(item)
                 body.addView(space(10))
             }
