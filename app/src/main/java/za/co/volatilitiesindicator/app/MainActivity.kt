@@ -81,6 +81,9 @@ class MainActivity : Activity() {
     private val tradePlViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
     private val tradeTrailViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
     private var tradeLedgerView: TextView? = null
+    private var homeBalanceView: TextView? = null
+    private var homePlSummaryView: TextView? = null
+    
     
     private var marketFeedConnected = false
     private var accountConnected = false
@@ -292,10 +295,13 @@ class MainActivity : Activity() {
                 accountCurrency = currency
                 balanceLabel = formatMoney(balance, currency)
                 syncFromService()
-                renderedTab = ""
-                render()
+                homeBalanceView?.text = balanceLabel
+                if (selectedTab == "Trade") {
+                    updateTradeTabLive()
+                }
             }
-        }
+                }
+                
 
         override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
@@ -351,11 +357,15 @@ class MainActivity : Activity() {
                     } else {
                         updateTradeTabLive()
                     }
-                } else if (selectedTab == "Home" && prevOpenCount != newOpenCount) {
-                    render()
+                                } else if (selectedTab == "Home") {
+                    if (prevOpenCount != newOpenCount) {
+                        render()
+                    } else {
+                        updateHomeAccountSummary()
+                    }
                 }
             }
-                }
+         }
                 
         override fun onDisconnected() {
             runOnUiThread {
@@ -952,15 +962,18 @@ return nav
         acctCard.addView(text(accountLabel, 17f, if (darkInterface) Color.WHITE else Color.rgb(244, 67, 54), true))
         val isReal = executionMode.equals("REAL", true)
         acctCard.addView(text("Account mode: $executionMode", 12f, if (isReal) green else yellow, true))
-        acctCard.addView(text(balanceLabel, 13f, blue))
+        val balView = text(balanceLabel, 13f, blue)
+        homeBalanceView = balView
+        acctCard.addView(balView)
 
-        val openPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
-        val closedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
-        val totalPl = openPl + closedPl
-        acctCard.addView(text("OPEN TRADE P/L: ${formatSignedMoney(openPl)}", 12f, if (openPl >= 0) green else red, true))
-        acctCard.addView(text("CLOSED TRADE P/L: ${formatSignedMoney(closedPl)}", 12f, if (closedPl >= 0) green else red, true))
-        acctCard.addView(text("TOTAL TRADE P/L: ${formatSignedMoney(totalPl)}", 12f, if (totalPl >= 0) green else red, true))
+        val plSummary = text("", 12f, green, true)
+        homePlSummaryView = plSummary
+        acctCard.addView(plSummary)
+        updateHomeAccountSummary()
+
         acctCard.addView(text(if (accountConnected) "ACCOUNT CONNECTED ($executionMode)" else "ACCOUNT NOT CONNECTED", 12f, if (accountConnected) green else red, true))
+        
+        
         acctCard.addView(space(10))
         acctCard.addView(actionButton(if (accountConnected) "SWITCH / RECONNECT DERIV" else "CONNECT DERIV ACCOUNT", true) {
             showAccountModeDialog()
@@ -1032,7 +1045,18 @@ return nav
             val apkUri = Uri.parse("https://" + "www.volatilitiesindicator.org.za/volatilities-indicator-release.apk")
             startActivity(Intent(Intent.ACTION_VIEW, apkUri))
         })
-        body.addView(dlCard)
+                body.addView(dlCard)
+    }
+
+    private fun updateHomeAccountSummary() {
+        homeBalanceView?.text = balanceLabel
+        val openPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
+        val closedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
+        val totalPl = openPl + closedPl
+        homePlSummaryView?.apply {
+            text = "OPEN TRADE P/L: ${formatSignedMoney(openPl)}\nCLOSED TRADE P/L: ${formatSignedMoney(closedPl)}\nTOTAL TRADE P/L: ${formatSignedMoney(totalPl)}"
+            setTextColor(if (totalPl >= 0) green else red)
+        }
     }
 
     private fun updateIndexCardLive(symbol: String) {
