@@ -466,11 +466,13 @@ closingPosition.status = "CLOSED"
 closingPosition.canSell = false
 closingPosition.trailingClosePending = false
 closingPosition.trailingCloseRejected = false
-closingPosition.stopLossClosePending = false
-closingPosition.closedAt = System.currentTimeMillis() / 1000L
-}
-savePositions()
-}
+                 closingPosition.stopLossClosePending = false
+                 closingPosition.closedAt = System.currentTimeMillis() / 1000L
+             }
+             savePositions()
+             m15CandlesByIndex[closingPosition.symbol]?.let { evaluateFreshM15Choch(closingPosition.symbol, it) }
+             latestPrices[closingPosition.symbol]?.let { evaluateOriginalEntries(closingPosition.symbol, it) }
+            }
 "proposal_open_contract" -> handleOpenContract(json.optJSONObject("proposal_open_contract") ?: return)
 "portfolio" -> {
 if (!accountConnected || client.getAccountType()?.equals(executionMode, true) != true) return
@@ -574,15 +576,19 @@ is String -> v.equals("true", true) || v == "1"
 else -> false
 }
 }
-if (isSold) {
-position.status = "CLOSED"
-position.canSell = false
-position.trailingClosePending = false
-position.trailingCloseRejected = false
-position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
-?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
-?: (System.currentTimeMillis() / 1000L)
-} else if (position.status != "CLOSING") {
+     if (isSold) {
+         position.status = "CLOSED"
+         position.canSell = false
+         position.trailingClosePending = false
+         position.trailingCloseRejected = false
+         position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
+             ?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
+             ?: (System.currentTimeMillis() / 1000L)
+         savePositions()
+         m15CandlesByIndex[position.symbol]?.let { evaluateFreshM15Choch(position.symbol, it) }
+         latestPrices[position.symbol]?.let { evaluateOriginalEntries(position.symbol, it) }
+         return
+     } else if (position.status != "CLOSING") {
 position.status = "OPEN"
 }
 if (position.status == "OPEN" && !isSold) {
@@ -777,7 +783,8 @@ return sent
             val (highs, lows) = structuralSwings(closed, radius = 2)
 
             val active = orderBlocks[symbol]
-            if (active != null && !active.consumed) {
+            if (active != null) {
+                
                 val isStaleSetup = active.h1SweepEpoch > 0L && (closed.last().epoch - active.h1SweepEpoch) > (48L * 3600L)
                 if (active.invalidated || active.high <= active.low || isStaleSetup) {
                     orderBlocks.remove(symbol)
@@ -1054,40 +1061,36 @@ ob.consumed = true
 saveOrderBlockState(symbol)
 return
 }
-val today = utcDayKey(System.currentTimeMillis() / 1000L)
-val tradeKey = "$today|$symbol|H1_M15_CHOCH_EXECUTION"
-if (tradeKey in originalTriggered) return
-if (positions.values.any {
-it.symbol == symbol && it.status != "CLOSED" &&
-!it.status.startsWith("ERROR") && it.status !in setOf("BUY FAILED", "PROPOSAL FAILED")
-}) return
-val stake = roundStake(dailyCapital * 0.25)
-if (stake <= 0.0 || availableBalance + 0.000001 < stake) return
-val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
-val submitted = openPosition(
-symbol = symbol,
-direction = ob.direction,
-role = "ORIGINAL",
-stake = stake,
-originalId = originalId,
-entryMssDirection = ob.marketStructure,
-entryMssCloseEpoch = ob.originEpoch,
-entryChochDirection = ob.direction,
-entryChochCloseEpoch = ob.chochEpoch,
-entryMssPrice = ob.low,
-entryChochPrice = ob.chochPrice,
-entryLastCandleClosePrice = quote,
-entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
-engineType = "RISE_FALL_6_STAGE_${ob.setupMode}"
-)
-if (!submitted) return
-ob.consumed = true
-consumedEngineSignals.add(setupKey)
-obStatus[symbol] = "STAGE 6 EXECUTED (${ob.setupMode}) · WAITING FOR NEW H1 SWEEP"
-saveOrderBlockState(symbol)
-savePositions()
-originalTriggered.add(tradeKey)
-tradePrefs.edit().putStringSet("triggered_$today", originalTriggered.toSet()).commit()
+        val today = utcDayKey(System.currentTimeMillis() / 1000L)
+        if (positions.values.any {
+            it.symbol == symbol && it.status != "CLOSED" &&
+                !it.status.startsWith("ERROR") && it.status !in setOf("BUY FAILED", "PROPOSAL FAILED")
+        }) return
+        val stake = roundStake(dailyCapital * 0.25)
+        if (stake <= 0.0 || availableBalance + 0.000001 < stake) return
+        val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
+        val submitted = openPosition(
+            symbol = symbol,
+            direction = ob.direction,
+            role = "ORIGINAL",
+            stake = stake,
+            originalId = originalId,
+            entryMssDirection = ob.marketStructure,
+            entryMssCloseEpoch = ob.originEpoch,
+            entryChochDirection = ob.direction,
+            entryChochCloseEpoch = ob.chochEpoch,
+            entryMssPrice = ob.low,
+            entryChochPrice = ob.chochPrice,
+            entryLastCandleClosePrice = quote,
+            entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
+            engineType = "RISE_FALL_6_STAGE_${ob.setupMode}"
+        )
+        if (!submitted) return
+        ob.consumed = true
+        consumedEngineSignals.add(setupKey)
+        obStatus[symbol] = "STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
+        saveOrderBlockState(symbol)
+        savePositions()
 }
 // END DerivConnectionService.kt — PART 3 OF 4
 
