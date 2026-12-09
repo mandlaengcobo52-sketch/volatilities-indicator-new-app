@@ -109,7 +109,7 @@ class DerivConnectionService : Service() {
     private val obPrefs by lazy { getSharedPreferences("vi_persistent_order_blocks", MODE_PRIVATE) }
      @Volatile var activeAccountId = ""
         private val tradePrefs get() = getSharedPreferences(
-        "vi_trade_engine_${executionMode.lowercase(Locale.US)}_${(connectionService?.activeAccountId ?: "").ifBlank { "default" }}",
+        "vi_trade_engine_${executionMode.lowercase(Locale.US)}_${activeAccountId.ifBlank { "default" }}",
         MODE_PRIVATE
     )
     data class OrderBlockState(
