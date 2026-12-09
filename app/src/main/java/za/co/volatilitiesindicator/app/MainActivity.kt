@@ -117,8 +117,8 @@ class MainActivity : Activity() {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private val platformAuthUrl = "https://" + "www.volatilitiesindicator.org.za/mobile-auth.php"
-    private val investmentApiUrl = "https://" + "www.volatilitiesindicator.org.za/investment-api.php"
+    private val platformAuthUrl = "https://$platformHost/" + "mobile-auth.php"
+    private val investmentApiUrl = "https://$platformHost/" + "investment-api.php"
 
     private val green get() = if (darkInterface) Color.rgb(0, 200, 83) else Color.rgb(0, 158, 64)
     private val yellow get() = Color.rgb(255, 214, 0)
