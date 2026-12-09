@@ -1968,7 +1968,7 @@ onResult(json)
 }
 }
 }
-    private fun postForm(url: String, action: String, params: Map<String, String>, onResult: (JSONObject) -> Unit, attempt: Int = 1) {
+        private fun postForm(url: String, action: String, params: Map<String, String>, attempt: Int = 1, onResult: (JSONObject) -> Unit) {
         val form = FormBody.Builder().add("action", action)
         params.forEach { (k, v) -> form.add(k, v) }
         val reqBuilder = Request.Builder().url(url).post(form.build())
@@ -1978,11 +1978,12 @@ onResult(json)
         httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (attempt < 2) {
-                    postForm(url, action, params, onResult, attempt + 1)
+                    postForm(url, action, params, attempt + 1, onResult)
                     return
                 }
                 runOnUiThread { toast("Unable to contact the account server. Check your connection.") }
             }
+            
             override fun onResponse(call: Call, response: Response) {
                 val raw = response.body?.string().orEmpty()
                 runOnUiThread {
