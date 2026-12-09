@@ -93,6 +93,7 @@ class MainActivity : Activity() {
 
     private var selectedTab = "Home"
     private var renderedTab = ""
+    private var activeScrollView: ScrollView? = null
     private var pendingProofType = "subscription"
     private var pendingProofUserId = ""
 
@@ -845,26 +846,32 @@ showPlatformAuthScreen(false, "Signed out.")
         topBar.addView(bellBtn)
         root.addView(topBar)
 
-        val scroll = ScrollView(this).apply { isFillViewport = true }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(6), dp(16), dp(24))
-        }
+             val prevScrollY = if (renderedTab == selectedTab) (activeScrollView?.scrollY ?: 0) else 0
+     val scroll = ScrollView(this).apply { isFillViewport = true }
+     activeScrollView = scroll
+     val body = LinearLayout(this).apply {
+         orientation = LinearLayout.VERTICAL
+         setPadding(dp(16), dp(6), dp(16), dp(24))
+     }
 
-        when (selectedTab) {
-            "Home" -> showHome(body)
-            "Trade" -> showTrade(body)
-            "Accounts" -> showAccounts(body)
-            "Profile" -> showInvestorProfile(body)
-            "Settings" -> showSettings(body)
-            else -> showHome(body)
-        }
+     when (selectedTab) {
+         "Home" -> showHome(body)
+         "Trade" -> showTrade(body)
+         "Accounts" -> showAccounts(body)
+         "Profile" -> showInvestorProfile(body)
+         "Settings" -> showSettings(body)
+         else -> showHome(body)
+     }
 
-        scroll.addView(body)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(bottomNavigation())
-        setContentView(root)
-renderedTab = selectedTab
+     scroll.addView(body)
+     root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+     root.addView(bottomNavigation())
+     setContentView(root)
+     renderedTab = selectedTab
+     if (prevScrollY > 0) {
+         scroll.post { scroll.scrollTo(0, prevScrollY) }
+     }
+     
 }
 private fun bottomNavigation(): LinearLayout {
 val isClientTrader = platformUserRole == "investor" || platformUserRole == "trader"
