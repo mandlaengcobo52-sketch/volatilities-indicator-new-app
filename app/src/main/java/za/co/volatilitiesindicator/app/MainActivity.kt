@@ -718,7 +718,7 @@ showPlatformAuthScreen(false, "Signed out.")
      val appId = if (mode.equals("REAL", true)) "130372" else "130372"
      val uri = Uri.Builder()
          .scheme("https")
-         .authority("https://deriv.com")
+         .authority("oauth." + "deriv.com")
          .appendPath("oauth2")
          .appendPath("authorize")
          .appendQueryParameter("app_id", appId)
