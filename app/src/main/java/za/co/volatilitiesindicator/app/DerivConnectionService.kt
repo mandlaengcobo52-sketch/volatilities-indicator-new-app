@@ -50,7 +50,6 @@ class DerivConnectionService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val serviceHandler = Handler(Looper.getMainLooper())
-        private val serviceHandler = Handler(Looper.getMainLooper())
     private val candleRefreshTask = object : Runnable {
         override fun run() {
             client.refreshHistoricalCandles()
