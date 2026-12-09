@@ -651,21 +651,6 @@ showPlatformAuthScreen(false, "Signed out.")
         setContentView(root)
     }
 
-    private fun showAccountModeDialog() {
-        val options = arrayOf("DEMO Account (OAuth Login)", "REAL Account (OAuth Login)", "Enter API Token Manually")
-        AlertDialog.Builder(this)
-            .setTitle("Select Deriv Account Mode")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> startDerivOAuth("DEMO")
-                    1 -> startDerivOAuth("REAL")
-                    2 -> showManualTokenDialog()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     private fun showManualTokenDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
