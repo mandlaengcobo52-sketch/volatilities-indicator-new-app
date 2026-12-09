@@ -707,18 +707,6 @@ showPlatformAuthScreen(false, "Signed out.")
             .show()
     }
 
-        private fun startDerivOAuth(mode: String) {
-        val svc = connectionService
-        if (svc == null) {
-            toast("Service is initializing. Please try again.")
-            return
-        }
-        oauthPrefs.edit().putString("oauth_mode", mode).apply()
-        svc.switchExecutionMode(mode)
-        val uri = svc.client.oauthAuthorizeUri(this)
-        startActivity(Intent(Intent.ACTION_VIEW, uri))
-    }
-
      private fun startDerivOAuth(mode: String) {
      val svc = connectionService
      if (svc == null) {
