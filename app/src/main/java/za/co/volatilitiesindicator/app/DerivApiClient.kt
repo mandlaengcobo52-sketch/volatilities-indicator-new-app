@@ -227,10 +227,11 @@ class DerivApiClient(
     private var marketDataTimeout: java.util.concurrent.ScheduledFuture<*>? = null
     private var marketDataReconnectFuture: ScheduledFuture<*>? = null
     private val marketDataEndpoints = listOf(
-        "wss://ws.binaryws.com/websockets/v3?app_id=1089",
-        "wss://ws.binaryws.com/websockets/v3",
-        "wss://api.derivws.com/trading/v1/options/ws/public"
+        "wss://https://derivws.com",
+        "wss://https://derivws.com",
+        "wss://https://binaryws.com"
     )
+        
 
 private var marketDataRequestId = 1000
 private val candleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
