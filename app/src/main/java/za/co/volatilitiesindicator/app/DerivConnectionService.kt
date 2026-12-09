@@ -774,7 +774,6 @@ return sent
         }
         m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
     }
-
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(orderBlocks) {
             if (candles.size < 14) return
@@ -784,7 +783,6 @@ return sent
 
             val active = orderBlocks[symbol]
             if (active != null) {
-                
                 val isStaleSetup = active.h1SweepEpoch > 0L && (closed.last().epoch - active.h1SweepEpoch) > (48L * 3600L)
                 if (active.invalidated || active.high <= active.low || isStaleSetup) {
                     orderBlocks.remove(symbol)
@@ -827,8 +825,15 @@ return sent
             var sweepCandleIdx = -1
             var sweepExtreme = 0.0
 
+            // Find the latest consumed sweep epoch so we never revert to an already-traded setup
+            val lastConsumedSweepEpoch = consumedEngineSignals
+                .filter { it.startsWith("$symbol|") }
+                .mapNotNull { it.substringAfterLast("|", "").toLongOrNull() }
+                .maxOrNull() ?: 0L
+
             for (i in closed.lastIndex downTo 6) {
                 val c = closed[i]
+                if (c.epoch <= lastConsumedSweepEpoch) break
 
                 // 1. BEARISH SWEEP (Reversal outer high OR Continuation pullback high in downtrend)
                 val priorHigh = highs.lastOrNull { it.first < i - 1 }
@@ -837,14 +842,19 @@ return sent
                     if (reclaimIdx != null) {
                         val extremeHigh = (i..reclaimIdx).maxOf { closed[it].high }
                         if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
-                            val olderHigh = highs.lastOrNull { it.first < priorHigh.first }
-                            val isContinuation = olderHigh != null && priorHigh.second < olderHigh.second
-                            h1Direction = "FALL"
-                            setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
-                            sweepLevel = priorHigh.second
-                            sweepCandleIdx = i
-                            sweepExtreme = extremeHigh
-                            break
+                            val isAlreadyConsumed = consumedEngineSignals.any {
+                                it.startsWith("$symbol|FALL|") && it.endsWith("|${c.epoch}")
+                            }
+                            if (!isAlreadyConsumed) {
+                                val olderHigh = highs.lastOrNull { it.first < priorHigh.first }
+                                val isContinuation = olderHigh != null && priorHigh.second < olderHigh.second
+                                h1Direction = "FALL"
+                                setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
+                                sweepLevel = priorHigh.second
+                                sweepCandleIdx = i
+                                sweepExtreme = extremeHigh
+                                break
+                            }
                         }
                     }
                 }
@@ -856,14 +866,19 @@ return sent
                     if (reclaimIdx != null) {
                         val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
                         if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
-                            val olderLow = lows.lastOrNull { it.first < priorLow.first }
-                            val isContinuation = olderLow != null && priorLow.second > olderLow.second
-                            h1Direction = "RISE"
-                            setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
-                            sweepLevel = priorLow.second
-                            sweepCandleIdx = i
-                            sweepExtreme = extremeLow
-                            break
+                            val isAlreadyConsumed = consumedEngineSignals.any {
+                                it.startsWith("$symbol|RISE|") && it.endsWith("|${c.epoch}")
+                            }
+                            if (!isAlreadyConsumed) {
+                                val olderLow = lows.lastOrNull { it.first < priorLow.first }
+                                val isContinuation = olderLow != null && priorLow.second > olderLow.second
+                                h1Direction = "RISE"
+                                setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
+                                sweepLevel = priorLow.second
+                                sweepCandleIdx = i
+                                sweepExtreme = extremeLow
+                                break
+                            }
                         }
                     }
                 }
@@ -889,62 +904,66 @@ return sent
 
             val breakIndex = if (targetSwing != null) {
                 (sweepCandleIdx + 1..closed.lastIndex).firstOrNull { idx ->
-if (h1Direction == "FALL") closed[idx].close < targetSwing.second
-else closed[idx].close > targetSwing.second
-} ?: -1
-} else -1
-if (targetSwing == null || breakIndex < 0) {
-h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
-h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-if (orderBlocks[symbol]?.touched != true) {
-orderBlocks.remove(symbol)
-saveOrderBlockState(symbol)
-}
-return
-}
-val breakLevel = targetSwing.second
-val breakEpoch = closed[breakIndex].epoch
-h1ChochLevel[symbol] = breakLevel
-h1ChochTime[symbol] = breakEpoch
-h1BosLevel[symbol] = breakLevel
-h1BosTime[symbol] = breakEpoch
-h1StructureEpoch[symbol] = breakEpoch
-if (h1Direction == "FALL") {
-h1SwingHighPrice[symbol] = sweepExtreme
-h1SwingHighEpoch[symbol] = sweepEpoch
-} else {
-h1SwingLowPrice[symbol] = sweepExtreme
-h1SwingLowEpoch[symbol] = sweepEpoch
-}
-val currentOb = orderBlocks[symbol]
-if (currentOb != null && !currentOb.invalidated && !currentOb.consumed && currentOb.h1SweepEpoch == sweepEpoch) {
-return
-}
-// Stage 3: Identify 1H Order Block immediately after H1 CHoCH / H1 BOS close
-val obSearchStart = (sweepCandleIdx - 3).coerceAtLeast(0)
-val obSearchFrom = sweepCandleIdx.coerceIn(obSearchStart, (breakIndex - 1).coerceAtLeast(obSearchStart))
-var foundOb: OrderBlockState? = null
-for (i in obSearchFrom downTo obSearchStart) {
-val c = closed[i]
-val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
-if (!isOpposing) continue
-val candidateLow = c.low
-val candidateHigh = c.high
-val closedThrough = closed.drop(breakIndex + 1).any { later ->
-if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
-}
-if (closedThrough) continue
-foundOb = OrderBlockState(
-direction = h1Direction,
-low = candidateLow,
-high = candidateHigh,
-identifiedEpoch = breakEpoch,
-originEpoch = c.epoch,
-setupMode = setupMode,
-marketStructure = structureLabel,
-h1SweepPrice = sweepLevel,
-h1SweepEpoch = sweepEpoch,
-h1ChochPrice = breakLevel,
+                    if (h1Direction == "FALL") closed[idx].close < targetSwing.second
+                    else closed[idx].close > targetSwing.second
+                } ?: -1
+            } else -1
+
+            if (targetSwing == null || breakIndex < 0) {
+                h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                if (orderBlocks[symbol]?.touched != true) {
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                }
+                return
+            }
+
+            val breakLevel = targetSwing.second
+            val breakEpoch = closed[breakIndex].epoch
+            h1ChochLevel[symbol] = breakLevel
+            h1ChochTime[symbol] = breakEpoch
+            h1BosLevel[symbol] = breakLevel
+            h1BosTime[symbol] = breakEpoch
+            h1StructureEpoch[symbol] = breakEpoch
+            if (h1Direction == "FALL") {
+                h1SwingHighPrice[symbol] = sweepExtreme
+                h1SwingHighEpoch[symbol] = sweepEpoch
+            } else {
+                h1SwingLowPrice[symbol] = sweepExtreme
+                h1SwingLowEpoch[symbol] = sweepEpoch
+            }
+
+            val currentOb = orderBlocks[symbol]
+            if (currentOb != null && !currentOb.invalidated && !currentOb.consumed && currentOb.h1SweepEpoch == sweepEpoch) {
+                return
+            }
+
+            // Stage 3: Identify 1H Order Block immediately after H1 CHoCH / H1 BOS close
+            val obSearchStart = (sweepCandleIdx - 3).coerceAtLeast(0)
+            val obSearchFrom = sweepCandleIdx.coerceIn(obSearchStart, (breakIndex - 1).coerceAtLeast(obSearchStart))
+            var foundOb: OrderBlockState? = null
+            for (i in obSearchFrom downTo obSearchStart) {
+                val c = closed[i]
+                val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+                if (!isOpposing) continue
+                val candidateLow = c.low
+                val candidateHigh = c.high
+                val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
+                }
+                if (closedThrough) continue
+                foundOb = OrderBlockState(
+                    direction = h1Direction,
+                    low = candidateLow,
+                    high = candidateHigh,
+                    identifiedEpoch = breakEpoch,
+                    originEpoch = c.epoch,
+                    setupMode = setupMode,
+                    marketStructure = structureLabel,
+                    h1SweepPrice = sweepLevel,
+                    h1SweepEpoch = sweepEpoch,
+                    h1ChochPrice = breakLevel,
 h1ChochEpoch = breakEpoch,
 h1BosPrice = breakLevel,
 h1BosEpoch = breakEpoch
@@ -973,7 +992,8 @@ if (created.touched) {
 m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 }
 }
-}
+    }
+  
 private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
 val ob = orderBlocks[symbol] ?: return
 if (ob.consumed || ob.invalidated || candles.size < 4) return
@@ -1151,25 +1171,30 @@ return
         return true
     }
 
-    private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
+        private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         synchronized(orderBlocks) {
             val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
             targetSymbols.forEach { sym ->
-                val hasActive = positions.values.any { pos ->
+                val activePositions = positions.values.filter { pos ->
                     pos.symbol == sym && (pos.status == "OPEN" || pos.status == "CLOSING")
                 }
-                if (hasActive) {
+                if (activePositions.isNotEmpty()) {
                     orderBlocks[sym]?.let { ob ->
-                        val setupKey = "$sym|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
-                        var changed = false
-                        if (!ob.consumed) {
-                            ob.consumed = true
-                            changed = true
+                        val matchesRunningTrade = activePositions.any { pos ->
+                            pos.entryMssCloseEpoch == ob.originEpoch || pos.entryMssCloseEpoch == 0L
                         }
-                        if (consumedEngineSignals.add(setupKey)) changed = true
-                        if (changed) {
-                            saveOrderBlockState(sym)
-                            savePositions()
+                        if (matchesRunningTrade) {
+                            val setupKey = "$sym|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
+                            var changed = false
+                            if (!ob.consumed) {
+                                ob.consumed = true
+                                changed = true
+                            }
+                            if (consumedEngineSignals.add(setupKey)) changed = true
+                            if (changed) {
+                                saveOrderBlockState(sym)
+                                savePositions()
+                            }
                         }
                     }
                 }
