@@ -2000,21 +2000,6 @@ onResult(json)
             }
         })
     }
-    
-            
-            override fun onResponse(call: Call, response: Response) {
-                val raw = response.body?.string().orEmpty()
-                runOnUiThread {
-                    val parsed = try {
-                        JSONObject(raw)
-                    } catch (_: Exception) {
-                        JSONObject().put("ok", false).put("message", "Server returned an unexpected response.")
-                    }
-                    onResult(parsed)
-                }
-            }
-        })
-    }
 // =========================================================================
 // UI & FORMATTING HELPERS
 // =========================================================================
