@@ -424,7 +424,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showLoadingScreen(message: String) {
+        private fun showLoadingScreen(message: String) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -440,13 +440,17 @@ class MainActivity : Activity() {
         })
         root.addView(TextView(this).apply {
             text = message
-textSize = 14f
-setTextColor(cyan)
-gravity = Gravity.CENTER
-setPadding(0, dp(12), 0, 0)
-})
-setContentView(root)
-}
+            textSize = 14f
+            setTextColor(cyan)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(20))
+        })
+        root.addView(actionButton("RETRY SESSION", true) { verifyPlatformSession() })
+        root.addView(space(8))
+        root.addView(actionButton("GO TO LOGIN", false) { showPlatformAuthScreen(false, "") })
+        setContentView(root)
+        }
+        
 private fun showPlatformAuthScreen(registerMode: Boolean, statusMessage: String) {
 val scroll = ScrollView(this).apply { setBackgroundColor(pageColor) }
 val root = LinearLayout(this).apply {
