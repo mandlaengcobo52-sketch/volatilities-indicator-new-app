@@ -629,12 +629,10 @@ else -> false
      } else if (position.status != "CLOSING") {
 position.status = "OPEN"
 }
-if (position.status == "OPEN" && !isSold) {
-evaluateContractStopLoss(position)
-if (position.status == "OPEN" && !position.stopLossClosePending) {
-evaluateContractTrailingStop(position)
-}
-}
+        if (position.status == "OPEN" && !isSold) {
+            evaluateContractTrailingStop(position)
+        }
+        
 savePositions()
 }
 private fun evaluateContractStopLoss(position: Position) {
