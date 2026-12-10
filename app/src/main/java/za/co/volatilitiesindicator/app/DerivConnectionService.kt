@@ -527,8 +527,6 @@ positions.values
 
 reconcileRestoredOriginalPairs(null)
 savePositions()
-reconcileRestoredOriginalPairs(null)
-savePositions()
 }
 }
 }
@@ -596,6 +594,13 @@ else -> false
          position.canSell = false
          position.trailingClosePending = false
          position.trailingCloseRejected = false
+     if (isSold) {
+         position.status = "CLOSED"
+         position.canSell = false
+         position.trailingClosePending = false
+         position.trailingCloseRejected = false
+         position.stopLossClosePending = false
+                  
          position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
              ?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
              ?: (System.currentTimeMillis() / 1000L)
@@ -860,16 +865,17 @@ return sent
                             val isAlreadyConsumed = consumedEngineSignals.any {
                                 it.startsWith("$symbol|FALL|") && it.endsWith("|${c.epoch}")
                             }
-                            if (!isAlreadyConsumed) {
+                                                        if (!isAlreadyConsumed) {
                                 val olderHigh = highs.lastOrNull { it.first < priorHigh.first }
                                 val isContinuation = olderHigh != null && priorHigh.second < olderHigh.second
+                                if (isContinuation) continue
                                 h1Direction = "FALL"
-                                setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
+                                setupMode = "REVERSAL"
                                 sweepLevel = priorHigh.second
                                 sweepCandleIdx = i
                                 sweepExtreme = extremeHigh
                                 break
-                            }
+                                                        }
                         }
                     }
                 }
@@ -884,16 +890,17 @@ return sent
                             val isAlreadyConsumed = consumedEngineSignals.any {
                                 it.startsWith("$symbol|RISE|") && it.endsWith("|${c.epoch}")
                             }
-                            if (!isAlreadyConsumed) {
+                                                        if (!isAlreadyConsumed) {
                                 val olderLow = lows.lastOrNull { it.first < priorLow.first }
                                 val isContinuation = olderLow != null && priorLow.second > olderLow.second
+                                if (isContinuation) continue
                                 h1Direction = "RISE"
-                                setupMode = if (isContinuation) "CONTINUATION" else "REVERSAL"
+                                setupMode = "REVERSAL"
                                 sweepLevel = priorLow.second
                                 sweepCandleIdx = i
                                 sweepExtreme = extremeLow
                                 break
-                            }
+                                                        }
                         }
                     }
                 }
