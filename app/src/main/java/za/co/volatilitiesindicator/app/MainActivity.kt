@@ -1367,32 +1367,32 @@ private fun showTrade(body: LinearLayout) {
             }
         }
     }
-private fun showSettings(body: LinearLayout) {
-body.addView(text("SETTINGS", 21f, cyan, true))
-body.addView(text("Application preferences.", 12f, if (darkInterface) Color.WHITE else muted))
-body.addView(space(10))
-val sCard = card()
-sCard.addView(text("APPLICATION", 12f, cyan, true))
-sCard.addView(space(6))
-sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only)") {})
-darkInterface = !darkInterface
-settingsPrefs.edit().putBoolean("dark_interface", darkInterface).apply()
-renderedTab = ""
-render()
-})
-sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
-autoTradingEnabled = !autoTradingEnabled
-connectionService?.setAutoTrading(autoTradingEnabled)
-renderedTab = ""
-render()
-})
-sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal + Continuation)") {})
-sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
-sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
-showAccountModeDialog()
-})
-body.addView(sCard)
-}
+    private fun showSettings(body: LinearLayout) {
+        body.addView(text("SETTINGS", 21f, cyan, true))
+        body.addView(text("Application preferences.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(space(10))
+        val sCard = card()
+        sCard.addView(text("APPLICATION", 12f, cyan, true))
+        sCard.addView(space(6))
+        sCard.addView(settingRow("Interface", if (darkInterface) "Dark" else "Light") {
+            darkInterface = !darkInterface
+            settingsPrefs.edit().putBoolean("dark_interface", darkInterface).apply()
+            renderedTab = ""
+            render()
+        })
+        sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
+            autoTradingEnabled = !autoTradingEnabled
+            connectionService?.setAutoTrading(autoTradingEnabled)
+            renderedTab = ""
+            render()
+        })
+        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only)") {})
+        sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
+        sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
+            showAccountModeDialog()
+        })
+        body.addView(sCard)
+    }
 // END MainActivity.kt — PART 4 OF 6
 
 
