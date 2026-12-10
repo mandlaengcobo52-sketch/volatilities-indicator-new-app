@@ -50,8 +50,17 @@ class DerivConnectionService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val serviceHandler = Handler(Looper.getMainLooper())
-    private val candleRefreshTask = object : Runnable {
-            private val openContractPollTask = object : Runnable {
+        private val candleRefreshTask = object : Runnable {
+        override fun run() {
+            client.refreshHistoricalCandles()
+            if (!accountConnected && !client.isConnected() && !client.isConnecting()) {
+                reconnectStoredSessionIfAllowed()
+            }
+            serviceHandler.postDelayed(this, 60_000L)
+        }
+    }
+
+    private val openContractPollTask = object : Runnable {
         override fun run() {
             if (accountConnected && client.isConnected()) {
                 positions.values
@@ -66,16 +75,8 @@ class DerivConnectionService : Service() {
             }
             serviceHandler.postDelayed(this, 4_000L)
         }
-            }
-        override fun run() {
-            client.refreshHistoricalCandles()
-            if (!accountConnected && !client.isConnected() && !client.isConnecting()) {
-                reconnectStoredSessionIfAllowed()
-            }
-            serviceHandler.postDelayed(this, 60_000L)
-        }
     }
-
+    
     // --- THREAD-SAFE SHARED ENGINE STATE ---
     val indexes = listOf("R_10", "R_25", "R_50", "R_75", "R_100")
     val latestPrices = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
