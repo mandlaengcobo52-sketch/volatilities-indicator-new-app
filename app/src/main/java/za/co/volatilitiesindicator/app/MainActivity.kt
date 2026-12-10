@@ -898,6 +898,7 @@ else -> openUserProfile()
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener {
                 connectionService?.client?.refreshHistoricalCandles()
+                connectionService?.client?.requestOpenTrades()
                 indexes.forEach { sym -> connectionService?.onManualRefreshM15(sym) }
                 syncFromService()
                 renderedTab = ""
