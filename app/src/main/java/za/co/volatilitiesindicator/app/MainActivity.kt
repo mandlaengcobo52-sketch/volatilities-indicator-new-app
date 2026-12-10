@@ -1300,14 +1300,18 @@ private fun showTrade(body: LinearLayout) {
                 if (p.canSell && p.status == "OPEN") {
                     pc.addView(space(8))
                     pc.addView(actionButton("CLOSE TRADE NOW", false) {
-                        connectionService?.closeRunningPosition(p.localId)
-                        toast("Closing ${displayIndexName(p.symbol)}...")
+                        val currentPl = formatSignedMoney(p.profit)
+                        AlertDialog.Builder(this)
+                            .setTitle("Confirm Close Trade")
+                            .setMessage("Close ${displayIndexName(p.symbol)} (${p.direction}) now?\nCurrent P/L: $currentPl")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Close Trade") { _, _ ->
+                                connectionService?.closeRunningPosition(p.localId)
+                                toast("Closing ${displayIndexName(p.symbol)}...")
+                            }
+                            .show()
                     })
-                }
-                body.addView(pc)
-            }
-        }
-
+                                }
         body.addView(divider())
         body.addView(text("TRADE HISTORY", 16f, cyan, true))
         body.addView(text("Completed original contracts.", 12f, if (darkInterface) Color.WHITE else muted))
