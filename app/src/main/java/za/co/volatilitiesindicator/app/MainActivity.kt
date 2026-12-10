@@ -327,16 +327,19 @@ class MainActivity : Activity() {
                 }
                 
 
-        override fun onTick(symbol: String, quote: Double, epoch: Long) {
+                override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
                 latestPrices[symbol] = quote
                 marketFeedConnected = true
                 connectionService?.orderBlocks?.get(symbol)?.let { orderBlocks[symbol] = it }
                 if (selectedTab == "Home") {
                     updateIndexCardLive(symbol)
+                } else if (selectedTab == "Trade") {
+                    syncFromService()
+                    updateTradeTabLive()
                 }
             }
-        }
+                }
 
         override fun onCandles(symbol: String, candles: List<DerivApiClient.Candle>) {
             runOnUiThread {
