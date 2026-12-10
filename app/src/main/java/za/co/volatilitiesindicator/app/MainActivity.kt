@@ -1230,7 +1230,7 @@ setPadding(0, dp(2), 0, dp(2))
 }
 private fun showTrade(body: LinearLayout) {
         body.addView(text("RUNNING TRADES", 21f, cyan, true))
-        body.addView(text("Six-stage H1/M15 Reversal & Continuation executions.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Six-stage H1/M15 Reversal executions.", 12f, if (darkInterface) Color.WHITE else muted))      
         body.addView(space(10))
         body.addView(autoTradeButton())
         body.addView(space(10))
@@ -1374,7 +1374,7 @@ body.addView(space(10))
 val sCard = card()
 sCard.addView(text("APPLICATION", 12f, cyan, true))
 sCard.addView(space(6))
-sCard.addView(settingRow("Interface", if (darkInterface) "Dark" else "Light") {
+sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only)") {})
 darkInterface = !darkInterface
 settingsPrefs.edit().putBoolean("dark_interface", darkInterface).apply()
 renderedTab = ""
