@@ -49,16 +49,21 @@ class DerivConnectionService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-    private val serviceHandler = Handler(Looper.getMainLooper())
-        private val candleRefreshTask = object : Runnable {
+        private val serviceHandler = Handler(Looper.getMainLooper())
+    private val candleRefreshTask = object : Runnable {
         override fun run() {
             client.refreshHistoricalCandles()
             if (!accountConnected && !client.isConnected() && !client.isConnecting()) {
                 reconnectStoredSessionIfAllowed()
+            } else if (accountConnected) {
+                positions.values
+                    .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
+                    .forEach { subscribePosition(it.contractId) }
             }
-            serviceHandler.postDelayed(this, 60_000L)
+            serviceHandler.postDelayed(this, 15_000L)
         }
     }
+
 
     private val openContractPollTask = object : Runnable {
         override fun run() {
