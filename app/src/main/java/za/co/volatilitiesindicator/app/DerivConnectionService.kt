@@ -1281,7 +1281,7 @@ return
                 try {
                     val j = JSONObject(raw)
                     val savedStructure = j.optString("marketStructure")
-                    if (savedStructure.isNotBlank()) {
+                    if (savedStructure.isNotBlank() && j.optString("setupMode", "REVERSAL") == "REVERSAL" && !savedStructure.contains("CONTINUATION")) {
                         orderBlocks[symbol] = OrderBlockState(
                             direction = j.getString("direction"),
                             low = j.getDouble("low"),
@@ -1570,10 +1570,10 @@ return builder
 }
 companion object {
 const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
-const val CHANNEL_ID = "deriv_connection_service"
+const val CHANNEL_ID = "deriv_connection_service_v2"
 const val TRADE_CHANNEL_ID = "trade_execution_alerts"
 const val NOTIFICATION_ID = 7401
-const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"    
 }
 }
 // END DerivConnectionService.kt — PART 4 OF 4
