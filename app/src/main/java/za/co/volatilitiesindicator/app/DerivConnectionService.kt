@@ -707,7 +707,6 @@ position.status = "OPEN"
 savePositions()
 }
 }
-}
 fun closeRunningPosition(localId: String): Boolean {
 val position = positions[localId] ?: return false
 if (!accountConnected || position.contractId <= 0L || !position.canSell || position.status != "OPEN") {
