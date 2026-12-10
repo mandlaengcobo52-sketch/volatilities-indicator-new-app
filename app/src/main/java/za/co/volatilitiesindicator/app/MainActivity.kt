@@ -189,6 +189,7 @@ class MainActivity : Activity() {
             bindDerivService()
         }
         syncFromService()
+    }
 
     override fun onDestroy() {
         if (isBound) {
