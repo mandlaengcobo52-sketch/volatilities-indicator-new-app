@@ -594,7 +594,6 @@ else -> false
          position.canSell = false
          position.trailingClosePending = false
          position.trailingCloseRejected = false
-     if (isSold) {
          position.status = "CLOSED"
          position.canSell = false
          position.trailingClosePending = false
@@ -705,6 +704,7 @@ pendingRequests.remove(req)
 position.trailingClosePending = false
 position.status = "OPEN"
 savePositions()
+}
 }
 }
 fun closeRunningPosition(localId: String): Boolean {
