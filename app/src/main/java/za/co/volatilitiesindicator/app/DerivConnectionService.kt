@@ -51,6 +51,22 @@ class DerivConnectionService : Service() {
 
     private val serviceHandler = Handler(Looper.getMainLooper())
     private val candleRefreshTask = object : Runnable {
+            private val openContractPollTask = object : Runnable {
+        override fun run() {
+            if (accountConnected && client.isConnected()) {
+                positions.values
+                    .filter { it.status in setOf("OPEN", "CLOSING") && it.contractId > 0L }
+                    .forEach { pos ->
+                        client.send(
+                            JSONObject()
+                                .put("proposal_open_contract", 1)
+                                .put("contract_id", pos.contractId)
+                        )
+                    }
+            }
+            serviceHandler.postDelayed(this, 4_000L)
+        }
+            }
         override fun run() {
             client.refreshHistoricalCandles()
             if (!accountConnected && !client.isConnected() && !client.isConnecting()) {
@@ -362,6 +378,8 @@ class DerivConnectionService : Service() {
         client.requestHistoricalCandles()
         serviceHandler.removeCallbacks(candleRefreshTask)
         serviceHandler.postDelayed(candleRefreshTask, 60_000L)
+        serviceHandler.removeCallbacks(openContractPollTask)
+        serviceHandler.postDelayed(openContractPollTask, 4_000L)  
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1444,6 +1462,8 @@ networkCallback?.let { cm.unregisterNetworkCallback(it) }
 override fun onBind(intent: Intent?): IBinder = binder
 override fun onDestroy() {
 serviceHandler.removeCallbacks(candleRefreshTask)
+serviceHandler.removeCallbacks(openContractPollTask)
+        
 savePositions()
 unregisterNetworkCallback()
 releaseWakeLock()
