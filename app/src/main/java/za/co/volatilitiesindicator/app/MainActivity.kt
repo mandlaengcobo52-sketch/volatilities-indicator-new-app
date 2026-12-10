@@ -1297,7 +1297,7 @@ private fun showTrade(body: LinearLayout) {
                 tradeTrailViews[p.localId] = trailView
                 pc.addView(trailView)
 
-                if (p.canSell && p.status == "OPEN") {
+                                if (p.canSell && p.status == "OPEN") {
                     pc.addView(space(8))
                     pc.addView(actionButton("CLOSE TRADE NOW", false) {
                         val currentPl = formatSignedMoney(p.profit)
@@ -1311,7 +1311,10 @@ private fun showTrade(body: LinearLayout) {
                             }
                             .show()
                     })
-                                }
+                }
+                body.addView(pc)
+            }
+        }
         body.addView(divider())
         body.addView(text("TRADE HISTORY", 16f, cyan, true))
         body.addView(text("Completed original contracts.", 12f, if (darkInterface) Color.WHITE else muted))
