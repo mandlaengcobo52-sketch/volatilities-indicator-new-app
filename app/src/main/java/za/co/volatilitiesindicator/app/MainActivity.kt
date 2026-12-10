@@ -184,11 +184,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        loadNotifications()
         if (platformAuthenticated && !isBound) {
             bindDerivService()
         }
         syncFromService()
-    }
 
     override fun onDestroy() {
         if (isBound) {
@@ -371,6 +371,7 @@ class MainActivity : Activity() {
 
          override fun onTradeData(json: JSONObject) {
             runOnUiThread {
+                        loadNotifications()
                 val prevOpenCount = positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
                 syncFromService()
                 val newOpenCount = positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
