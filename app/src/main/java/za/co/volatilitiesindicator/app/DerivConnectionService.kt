@@ -809,13 +809,13 @@ class DerivConnectionService : Service() {
         m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
     }
 
-    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+        private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(orderBlocks) {
             if (candles.size < 14) return
             val closed = candles.sortedBy { it.epoch }.dropLast(1)
             if (closed.size < 13) return
-            val (highs, lows) = structuralSwings(closed, radius = 2)
-
+            val (highs, lows) = confirmedSwings(closed)
+            
             val active = orderBlocks[symbol]
             if (active != null) {
                 val isStaleSetup = active.h1SweepEpoch > 0L && (closed.last().epoch - active.h1SweepEpoch) > (48L * 3600L)
@@ -906,6 +906,11 @@ class DerivConnectionService : Service() {
             if (h1Direction.isBlank() || sweepCandleIdx < 0) return
             val sweepEpoch = closed[sweepCandleIdx].epoch
             if ((closed.last().epoch - sweepEpoch) > (48L * 3600L)) return
+            val activePos = positions.values.firstOrNull {
+                it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
+            }
+            if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
+            
 
             val breakTag = if (setupMode == "CONTINUATION") "H1 BOS" else "H1 CHoCH"
             val structureLabel = if (h1Direction == "FALL") {
