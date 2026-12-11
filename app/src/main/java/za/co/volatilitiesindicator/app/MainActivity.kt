@@ -1652,7 +1652,7 @@ class MainActivity : Activity() {
         val acctIn = EditText(this).apply { hint = "Account number"; inputType = InputType.TYPE_CLASS_NUMBER }
         layout.addView(amountIn); layout.addView(bankIn); layout.addView(holderIn); layout.addView(acctIn)
 
-        AlertDialog.Builder(this)
+                        AlertDialog.Builder(this)
             .setTitle("Request Withdrawal")
             .setView(layout)
             .setPositiveButton("Submit Request") { _, _ ->
@@ -1661,21 +1661,80 @@ class MainActivity : Activity() {
                     "withdrawal_amount" to amountIn.text.toString().trim(),
                     "bank_name" to bankIn.text.toString().trim(),
                     "account_holder" to holderIn.text.toString().trim(),
-                    completed."))
-if (platformUserRole == "investor" || platformUserRole == "trader") {
-render()
-} else {
-openUserProfile()
-}
-}
-}
-})
-} catch (: Exception) {
-toast("Unable to read selected file.")
-}
-}
+                    "account_number" to acctIn.text.toString().trim()
+                )) { res ->
+                    toast(res.optString("message", "Withdrawal request submitted."))
+                    loadMyInvestments()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun openPaymentProofPicker(proofType: String, targetUserId: String = "") {
+        pendingProofType = proofType
+        pendingProofUserId = targetUserId
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/jpeg", "image/png"))
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        startActivityForResult(Intent.createChooser(intent, "Select Proof of Payment"), 9102)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 9102 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            uploadPaymentProof(uri)
+        }
+    }
+
+    private fun uploadPaymentProof(uri: Uri) {
+        try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
+            var fileName = "proof_of_payment.pdf"
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) fileName = cursor.getString(idx)
+            }
+            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+            val bodyBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("action", "upload_payment_proof")
+                .addFormDataPart("proof_type", pendingProofType)
+                .addFormDataPart("proof", fileName, bytes.toRequestBody(mime.toMediaType()))
+            if (pendingProofUserId.isNotBlank()) bodyBuilder.addFormDataPart("user_id", pendingProofUserId)
+
+            val req = Request.Builder()
+                .url(platformAuthUrl)
+                .header("Authorization", "Bearer $platformToken")
+                .post(bodyBuilder.build())
+                .build()
+            toast("Uploading proof of payment...")
+            httpClient.newCall(req).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    runOnUiThread { toast("Upload failed. Check your connection.") }
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val raw = response.body?.string().orEmpty()
+                    runOnUiThread {
+                        val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                        toast(json.optString("message", "Proof upload completed."))
+                        if (platformUserRole == "investor" || platformUserRole == "trader") {
+                            render()
+                        } else {
+                            openUserProfile()
+                        }
+                    }
+                }
+            })
+        } catch (_: Exception) {
+            toast("Unable to read selected file.")
+        }
+    }
 // END CHUNK 13 OF 14
-// CHUNK 14A
+    
     // =========================================================================
     // ADMIN DASHBOARD, INVESTMENTS, PROOF VIEWER & NOTIFICATIONS
     // =========================================================================
@@ -1839,11 +1898,74 @@ toast("Unable to read selected file.")
                             showAdminUserProfile(user)
                         }
                     })
-                    item.addView(space(6))
+                                        item.addView(space(6))
                     item.addView(actionButton("REJECT WITHDRAWAL", false) {
                         investmentRequest("admin_demo_withdrawal_decision", mapOf("investment_id" to inv.optString("investment_id"), "decision" to "reject")) {
-                        ))
-val wStatus = inv.optString("withdrawal_status").trim()
+                            toast(it.optString("message", "Withdrawal rejected."))
+                            showAdminUserProfile(user)
+                        }
+                    })
+                }
+                userInvContainer.addView(item)
+                userInvContainer.addView(space(8))
+            }
+            if (count == 0) {
+                userInvContainer.addView(text("No investments recorded for this user yet.", 13f, muted))
+            }
+        }
+    }
+
+    private fun viewPaymentProof(userId: String, proofType: String) {
+        platformRequest("admin_get_payment_proof", mapOf("user_id" to userId, "proof_type" to proofType)) { res ->
+            if (!res.optBoolean("ok")) {
+                toast(res.optString("message", "No proof uploaded."))
+                return@platformRequest
+            }
+            val mime = res.optString("mime", "")
+            val b64 = res.optString("content", "")
+            val fileName = res.optString("file_name", "proof")
+            if (mime.startsWith("image/") && b64.isNotBlank()) {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val iv = ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(fileName)
+                    .setView(iv)
+                    .setPositiveButton("Close", null)
+                    .show()
+            } else {
+                toast("Proof file on server: $fileName ($mime)")
+            }
+        }
+    }
+
+    private fun loadAdminInvestments() {
+        investmentRequest("admin_investments") { result ->
+            showAdminInvestments(result.optJSONArray("investments") ?: JSONArray())
+        }
+    }
+
+    private fun showAdminInvestments(investments: JSONArray) {
+        val body = accountSubPage("INVESTMENT REQUESTS", "Administrator review of selected plans, growth and withdrawals.")
+        if (investments.length() == 0) body.addView(text("No investment requests found.", 14f, muted))
+        for (i in 0 until investments.length()) {
+            val inv = investments.optJSONObject(i) ?: continue
+            val item = card()
+            item.addView(text(inv.optString("plan_name"), 17f, green, true))
+            addProfileField(item, "User", inv.optString("user_email"))
+            addProfileField(item, "Invested amount", "R${moneyText(inv.optDouble("invested_amount"))}")
+            addProfileField(item, "Plan duration", "${inv.optInt("duration_days")} days (Elapsed: ${inv.optInt("elapsed_days")}d · Remaining: ${inv.optInt("remaining_days")}d)")
+            addProfileField(item, "Investment date", inv.optString("investment_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+            addProfileField(item, "Expiry date", inv.optString("expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+            addProfileField(item, "Daily projected growth", "R${moneyText(inv.optDouble("daily_growth_amount"))}")
+            addProfileField(item, "Projected growth to date", "R${moneyText(inv.optDouble("accrued_projected_growth"))}")
+            addProfileField(item, "Current total value", "R${moneyText(inv.optDouble("current_total_value", inv.optDouble("potential_return")))}")
+            addProfileField(item, "Potential projected return", "R${moneyText(inv.optDouble("potential_return"))}")
+            addProfileField(item, "Status", friendlyInvestmentStatus(inv.optString("status")))
+            val wStatus = inv.optString("withdrawal_status").trim()
 if (wStatus.isNotEmpty() && wStatus != "null") {
 addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
 val wAmt = inv.optDouble("withdrawal_amount", 0.0)
