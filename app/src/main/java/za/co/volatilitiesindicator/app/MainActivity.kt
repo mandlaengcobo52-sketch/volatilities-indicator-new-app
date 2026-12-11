@@ -1297,7 +1297,7 @@ class MainActivity : Activity() {
                 tradeTrailViews[p.localId] = trailView
                 pc.addView(trailView)
 
-                                if (p.canSell && p.status == "OPEN") {
+                                    if (p.canSell && p.status == "OPEN") {
                     pc.addView(space(8))
                     pc.addView(actionButton("CLOSE TRADE NOW", false) {
                         AlertDialog.Builder(this)
@@ -1312,7 +1312,6 @@ class MainActivity : Activity() {
                             .setNegativeButton("CANCEL", null)
                             .show()
                     })
-                                }
                 }
                 body.addView(pc)
             }
