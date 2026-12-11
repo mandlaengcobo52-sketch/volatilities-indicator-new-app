@@ -1570,14 +1570,19 @@ tradePrefs.edit()
             } else {
                 @Suppress("DEPRECATION") Notification.Builder(this)
             }
+                        @Suppress("DEPRECATION")
             val alert = builder
                 .setSmallIcon(R.drawable.volatilities_indicator_logo)
                 .setContentTitle(title)
                 .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setDefaults(Notification.DEFAULT_ALL)
+                .setPriority(Notification.PRIORITY_HIGH)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .build()
             getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 8000, alert)
+            
         } catch (_: Exception) {}
     }
 
