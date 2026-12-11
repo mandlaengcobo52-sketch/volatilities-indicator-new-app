@@ -1029,8 +1029,19 @@ class DerivConnectionService : Service() {
             ob.touched = true
             ob.touchedEpoch = lockedTouchEpoch
         }
-        if (!ob.touched || ob.touchedEpoch <= 0L) return
-        val afterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(64)
+                if (!ob.touched || ob.touchedEpoch <= 0L) return
+        if (ob.chochEpoch == 0L) {
+            val latestTouchM15 = closed.lastOrNull {
+                it.epoch >= ob.identifiedEpoch && it.high >= ob.low && it.low <= ob.high
+            }
+            if (latestTouchM15 != null && latestTouchM15.epoch > ob.touchedEpoch) {
+                ob.touchedEpoch = latestTouchM15.epoch
+                ob.touchedCandleHigh = latestTouchM15.high
+                ob.touchedCandleLow = latestTouchM15.low
+                saveOrderBlockState(symbol)
+            }
+        }
+        val afterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(96)
         if (afterTouch.size < 2) return
         val m15Highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
         val m15Lows = ArrayList(listOf(0 to 0.0)).apply { clear() }
@@ -1049,10 +1060,9 @@ class DerivConnectionService : Service() {
                 m15Highs.add(0, 0 to afterTouch[0].high)
             }
         }
-                if (ob.chochEpoch == 0L) {
+        if (ob.chochEpoch == 0L) {
             val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
-            val maxSwingDistance = zoneHeight * 3.0
-            val maxDelaySec = 12L * 3600L
+            val maxSwingDistance = zoneHeight * 4.0
 
             val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
             var chochSwing: Pair<Int, Double>? = null
@@ -1063,8 +1073,7 @@ class DerivConnectionService : Service() {
                 if (!swingNearZone) continue
                 val brkIdx = (sw.first + 1..afterTouch.lastIndex).firstOrNull { idx ->
                     val candidate = afterTouch[idx]
-                    val freshEnough = (candidate.epoch - ob.touchedEpoch) in 0L..maxDelaySec
-                    candidate.epoch > swCandle.epoch && freshEnough &&
+                    candidate.epoch > swCandle.epoch &&
                         if (ob.direction == "FALL") candidate.close < sw.second
                         else candidate.close > sw.second
                 }
