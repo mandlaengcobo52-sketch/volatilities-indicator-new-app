@@ -141,8 +141,13 @@ class MainActivity : Activity() {
     private val ink get() = if (darkInterface) Color.rgb(255, 214, 0) else Color.rgb(28, 39, 51)
     private val muted get() = if (darkInterface) Color.rgb(166, 184, 175) else Color.rgb(69, 90, 100)
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+        override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
+            }
+        }
         darkInterface = settingsPrefs.getBoolean("dark_interface", true)
         autoTradingEnabled = settingsPrefs.getBoolean("auto_trading_enabled", true)
         executionMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
@@ -344,9 +349,11 @@ class MainActivity : Activity() {
             }
         }
 
-        override fun onTradeData(json: JSONObject) {
+            override fun onTradeData(json: JSONObject) {
             runOnUiThread {
+                loadNotifications()
                 syncFromService()
+                
                 val newOpenCount = positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
                 val newClosedCount = positions.values.count { it.status == "CLOSED" || it.status.startsWith("ERROR") }
                 if (selectedTab == "Trade") {
@@ -1117,11 +1124,17 @@ class MainActivity : Activity() {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
 
-        val isRevStructure = h1Structure.startsWith("BULLISH REVERSAL") || h1Structure.startsWith("BEARISH REVERSAL")
+                val isRevStructure = h1Structure.startsWith("BULLISH REVERSAL") || h1Structure.startsWith("BEARISH REVERSAL")
         val h1Bull = h1Structure.startsWith("BULLISH REVERSAL")
         val h1Bear = h1Structure.startsWith("BEARISH REVERSAL")
-        val obActive = ob != null && !ob.invalidated && !ob.consumed && ob.setupMode == "REVERSAL"
-        val obDirection = if (obActive) ob?.direction.orEmpty() else ""
+        val obUnconsumed = ob != null && !ob.invalidated && !ob.consumed && ob.setupMode == "REVERSAL"
+        val obRunningThis = runningPos != null && ob != null && !ob.invalidated && ob.consumed
+        val obActive = obUnconsumed || obRunningThis
+        val obDirection = when {
+            obActive -> ob?.direction.orEmpty()
+            runningPos != null -> runningPos.direction
+            else -> ""
+        }
         val dirLabel = when (obDirection) {
             "RISE" -> "BULLISH"
             "FALL" -> "BEARISH"
@@ -1129,19 +1142,19 @@ class MainActivity : Activity() {
         }
         val modeLabel = "REVERSAL"
 
-        val step1Done = (isRevStructure || obActive) && (h1SweepLevel[symbol] ?: 0.0) > 0.0
-        val step2Done = (isRevStructure || obActive) && (h1ChochLevel[symbol] ?: 0.0) > 0.0
-        val step3Done = obActive
-        val step4Done = obActive && ob!!.touched
-        val step5Done = obActive && ob!!.chochEpoch > 0L
-        val step6Done = runningPos != null
-
         val sweepEpochNow = h1SweepTime[symbol] ?: 0L
         val hasNewSetupBuilding = runningPos != null &&
             sweepEpochNow > runningPos.executionEpoch &&
-            (step1Done || obActive)
+            (isRevStructure || obUnconsumed)
 
         val showBlueRunning = runningPos != null && !hasNewSetupBuilding
+        val step1Done = showBlueRunning || ((isRevStructure || obUnconsumed) && (h1SweepLevel[symbol] ?: 0.0) > 0.0)
+        val step2Done = showBlueRunning || ((isRevStructure || obUnconsumed) && (h1ChochLevel[symbol] ?: 0.0) > 0.0)
+        val step3Done = showBlueRunning || obUnconsumed
+        val step4Done = showBlueRunning || (obUnconsumed && ob!!.touched)
+        val step5Done = showBlueRunning || (obUnconsumed && ob!!.chochEpoch > 0L)
+        val step6Done = runningPos != null
+        
         val activeStageColor = if (showBlueRunning) blue else green
         
         val sideWord = if (dirLabel == "NEUTRAL") "" else "$dirLabel "
