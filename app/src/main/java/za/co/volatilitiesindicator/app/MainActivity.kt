@@ -118,14 +118,56 @@ class MainActivity : Activity() {
         "vi_trade_engine_${executionMode.lowercase(Locale.US)}_${(connectionService?.activeAccountId ?: "").ifBlank { "default" }}",
         MODE_PRIVATE
     )
+    private val fallbackDns = object : okhttp3.Dns {
+        private val dohClient = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
 
-        private val httpClient = OkHttpClient.Builder()
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            try {
+                val sys = okhttp3.Dns.SYSTEM.lookup(hostname)
+                if (sys.isNotEmpty()) return sys
+            } catch (_: Exception) { }
+
+            val endpoints = listOf(
+                "https://dns.google",
+                "https://cloudflare-dns.com"
+            )
+            for (ep in endpoints) {
+                try {
+                    val req = Request.Builder()
+                        .url(ep)
+                        .header("Accept", "application/dns-json")
+                        .build()
+                    dohClient.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val answers = JSONObject(body).optJSONArray("Answer") ?: continue
+                        val addrs = ArrayList<java.net.InetAddress>()
+                        for (i in 0 until answers.length()) {
+                            val ans = answers.optJSONObject(i) ?: continue
+                            if (ans.optInt("type") == 1) {
+                                val ip = ans.optString("data").trim()
+                                if (ip.isNotEmpty()) addrs.add(java.net.InetAddress.getByName(ip))
+                            }
+                        }
+                        if (addrs.isNotEmpty()) return addrs
+                    }
+                } catch (_: Exception) { }
+            }
+            throw java.net.UnknownHostException("Unable to resolve host $hostname")
+        }
+    }
+
+    private val httpClient = OkHttpClient.Builder()
+        .dns(fallbackDns)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
         .build()
+        
     private val platformAuthUrl = "https://" + "volatilitiesindicator.org.za/mobile-auth.php"
     private val investmentApiUrl = "https://" + "volatilitiesindicator.org.za/investment-api.php"
 
