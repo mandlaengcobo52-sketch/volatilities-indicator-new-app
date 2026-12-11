@@ -1137,13 +1137,13 @@ class MainActivity : Activity() {
         val step6Done = runningPos != null
 
         val sweepEpochNow = h1SweepTime[symbol] ?: 0L
-        val hasNewOpposingBuilding = runningPos != null &&
-            ((runningPos.direction == "RISE" && dirLabel == "BEARISH") ||
-                (runningPos.direction == "FALL" && dirLabel == "BULLISH")) &&
-            sweepEpochNow > runningPos.executionEpoch
+        val hasNewSetupBuilding = runningPos != null &&
+            sweepEpochNow > runningPos.executionEpoch &&
+            (step1Done || obActive)
 
-        val showBlueRunning = runningPos != null && !hasNewOpposingBuilding
+        val showBlueRunning = runningPos != null && !hasNewSetupBuilding
         val activeStageColor = if (showBlueRunning) blue else green
+        
         val sideWord = if (dirLabel == "NEUTRAL") "" else "$dirLabel "
 
         val sweepText = if (step1Done) {
@@ -1188,10 +1188,11 @@ class MainActivity : Activity() {
             else -> "WAITING"
         }
 
-        val masterDecision = when {
+            val masterDecision = when {
             showBlueRunning -> "TRADE IS RUNNING · ${sideWord}${runningPos!!.direction} ($modeLabel)"
-            hasNewOpposingBuilding -> "TRADE IS RUNNING (${runningPos!!.direction}) · NEW OPPOSING $dirLabel BUILDING"
+            hasNewSetupBuilding -> "TRADE IS RUNNING (${runningPos!!.direction}) · NEW $dirLabel SETUP BUILDING"
             step5Done -> "STAGE 5 ${sideWord}15M CHoCH CONFIRMED ($modeLabel) · EXECUTING ${ob?.direction.orEmpty()}"
+                    
             step4Done -> "STAGE 4 ${sideWord}1H OB TOUCHED · WAITING FOR STAGE 5 15M CHoCH"
             step3Done -> "STAGE 3 ${sideWord}1H OB (${formatPrice(symbol, ob!!.low)}-${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
             step2Done -> "STAGE 2 $h1Structure · IDENTIFYING 1H ORDER BLOCK"
@@ -1201,9 +1202,9 @@ class MainActivity : Activity() {
         
         val decView = decisionViews[symbol]
         decView?.text = masterDecision
-        decView?.setTextColor(when {
+                decView?.setTextColor(when {
             showBlueRunning -> blue
-            hasNewOpposingBuilding -> green
+            hasNewSetupBuilding -> green
             dirLabel == "BEARISH" -> red
             else -> green
         })
