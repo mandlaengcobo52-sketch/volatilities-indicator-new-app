@@ -78,12 +78,13 @@ class MainActivity : Activity() {
     private val decisionViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val qualificationViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val checklistContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
-
     private val tradePlViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
     private val tradeTrailViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
     private var tradeLedgerView: TextView? = null
     private var homeBalanceView: TextView? = null
     private var homePlSummaryView: TextView? = null
+    private var lastRenderedRunningCount = -1
+    private var lastRenderedClosedCount = -1
 // END CHUNK 1 OF 14
 // CHUNK 2 OF 14
     private var marketFeedConnected = false
@@ -97,22 +98,18 @@ class MainActivity : Activity() {
     private var tradingDayKey = ""
     private var autoTradingEnabled = true
     private var darkInterface = true
-
     private var selectedTab = "Home"
     private var renderedTab = ""
     private var activeScrollView: ScrollView? = null
     private var pendingProofType = "subscription"
     private var pendingProofUserId = ""
-
     private var platformAuthenticated = false
     private var platformToken = ""
     private var platformUser = JSONObject()
     private var platformUserName = ""
     private var platformUserRole = "user"
     private var selectedRegistrationRole = "user"
-
     private val notifications = ArrayList(listOf(JSONObject())).apply { clear() }
-
     private val settingsPrefs by lazy { getSharedPreferences("vi_settings", MODE_PRIVATE) }
     private val oauthPrefs by lazy { SecureTokenStore.oauthPrefs(this) }
     private val platformPrefs by lazy { SecureTokenStore.platformPrefs(this) }
@@ -122,12 +119,13 @@ class MainActivity : Activity() {
         MODE_PRIVATE
     )
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
         .build()
-
     private val platformAuthUrl = "https://" + "volatilitiesindicator.org.za/mobile-auth.php"
     private val investmentApiUrl = "https://" + "volatilitiesindicator.org.za/investment-api.php"
 
@@ -348,25 +346,25 @@ class MainActivity : Activity() {
 
         override fun onTradeData(json: JSONObject) {
             runOnUiThread {
-                val prevOpenCount = positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
                 syncFromService()
                 val newOpenCount = positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
+                val newClosedCount = positions.values.count { it.status == "CLOSED" || it.status.startsWith("ERROR") }
                 if (selectedTab == "Trade") {
-                    if (prevOpenCount != newOpenCount) {
+                    if (lastRenderedRunningCount != newOpenCount || lastRenderedClosedCount != newClosedCount) {
                         render()
                     } else {
                         updateTradeTabLive()
                     }
                 } else if (selectedTab == "Home") {
-                    if (prevOpenCount != newOpenCount) {
+                    if (lastRenderedRunningCount != newOpenCount) {
+                        lastRenderedRunningCount = newOpenCount
                         render()
                     } else {
                         updateHomeAccountSummary()
                     }
                 }
             }
-        }
-
+                }
         override fun onDisconnected() {
             runOnUiThread {
                 accountConnected = false
@@ -553,8 +551,16 @@ class MainActivity : Activity() {
             panel.addView(confirmInput); panel.addView(space(10))
         }
 
+        var authInFlight = false
         panel.addView(actionButton(if (registerMode) "REGISTER" else "LOGIN", true) {
-            val fields = HashMap(mapOf("email" to emailInput.text.toString().trim(), "password" to passInput.text.toString()))
+            if (authInFlight) return@actionButton
+            val emailVal = emailInput.text.toString().trim()
+            val passVal = passInput.text.toString()
+            if (emailVal.isBlank() || passVal.isBlank()) {
+                status.text = "Please enter your email and password."
+                return@actionButton
+            }
+            val fields = HashMap(mapOf("email" to emailVal, "password" to passVal))
             if (registerMode) {
                 fields["role"] = selectedRegistrationRole
                 fields["first_name"] = firstInput?.text?.toString()?.trim().orEmpty()
@@ -562,9 +568,40 @@ class MainActivity : Activity() {
                 fields["phone"] = phoneInput?.text?.toString()?.trim().orEmpty()
                 fields["password_confirm"] = confirmInput?.text?.toString().orEmpty()
             }
+            authInFlight = true
             status.text = if (registerMode) "Submitting application..." else "Signing in..."
-            submitPlatformAuth(if (registerMode) "register" else "login", fields, status)
+            platformRequest(if (registerMode) "register" else "login", fields) { result ->
+                authInFlight = false
+                if (!result.optBoolean("ok")) {
+                    status.text = result.optString("message", "Authentication failed.")
+                    return@platformRequest
+                }
+                if (registerMode) {
+                    showPlatformAuthScreen(false, result.optString("message", "Application submitted. Sign in after approval."))
+                    return@platformRequest
+                }
+                val token = result.optString("token", "")
+                val user = result.optJSONObject("user") ?: JSONObject()
+                if (token.isBlank()) {
+                    status.text = "Login did not return a valid session."
+                    return@platformRequest
+                }
+                platformToken = token
+                platformPrefs.edit().putString("token", token).apply()
+                platformUser = user
+                platformUserName = user.optString("full_name", "")
+                platformUserRole = user.optString("role", "user").lowercase(Locale.US)
+                platformAuthenticated = true
+                bindDerivService()
+
+                when (platformUserRole) {
+                    "admin" -> showDerivRequiredScreen()
+                    "investor", "trader" -> showInvestorDerivScreen()
+                    else -> openUserProfile()
+                }
+            }
         })
+        
 
         panel.addView(TextView(this).apply {
             text = if (registerMode) "Already have an account? Login" else "New user? Register here"
@@ -1080,23 +1117,24 @@ class MainActivity : Activity() {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
 
-        val h1Bull = h1Structure.startsWith("BULLISH")
-        val h1Bear = h1Structure.startsWith("BEARISH")
-        val obActive = ob != null && !ob.invalidated
-        val obDirection = ob?.direction.orEmpty()
+        val isRevStructure = h1Structure.startsWith("BULLISH REVERSAL") || h1Structure.startsWith("BEARISH REVERSAL")
+        val h1Bull = h1Structure.startsWith("BULLISH REVERSAL")
+        val h1Bear = h1Structure.startsWith("BEARISH REVERSAL")
+        val obActive = ob != null && !ob.invalidated && !ob.consumed && ob.setupMode == "REVERSAL"
+        val obDirection = if (obActive) ob?.direction.orEmpty() else ""
         val dirLabel = when (obDirection) {
             "RISE" -> "BULLISH"
             "FALL" -> "BEARISH"
             else -> if (h1Bull) "BULLISH" else if (h1Bear) "BEARISH" else "NEUTRAL"
         }
-        val modeLabel = ob?.setupMode ?: if (h1Structure.contains("CONTINUATION")) "CONTINUATION" else "REVERSAL"
+        val modeLabel = "REVERSAL"
 
-        val step1Done = (h1Bull || h1Bear || obActive) && (h1SweepLevel[symbol] ?: 0.0) > 0.0
-        val step2Done = (h1Bull || h1Bear || obActive) && (h1ChochLevel[symbol] ?: 0.0) > 0.0
+        val step1Done = (isRevStructure || obActive) && (h1SweepLevel[symbol] ?: 0.0) > 0.0
+        val step2Done = (isRevStructure || obActive) && (h1ChochLevel[symbol] ?: 0.0) > 0.0
         val step3Done = obActive
         val step4Done = obActive && ob!!.touched
         val step5Done = obActive && ob!!.chochEpoch > 0L
-        val step6Done = runningPos != null || (obActive && ob!!.consumed)
+        val step6Done = runningPos != null
 
         val sweepEpochNow = h1SweepTime[symbol] ?: 0L
         val hasNewOpposingBuilding = runningPos != null &&
@@ -1113,18 +1151,18 @@ class MainActivity : Activity() {
         } else {
             "WAITING FOR 1H LIQUIDITY SWEEP"
         }
-        val stage2Label = if (modeLabel == "CONTINUATION") "2. ${sideWord}H1 BOS (CONTINUATION)" else "2. ${sideWord}H1 CHoCH (REVERSAL)"
+        val stage2Label = "2. ${sideWord}H1 CHoCH (REVERSAL)"
         val breakText = if (step2Done) {
             "$h1Structure · BROKEN LEVEL ${formatPrice(symbol, h1ChochLevel[symbol] ?: 0.0)} @ ${formatDateTime(h1ChochTime[symbol] ?: 0L)}"
         } else {
-            "WAITING FOR 1H STRUCTURAL CLOSE"
+            "WAITING FOR 1H CHoCH CLOSE"
         }
         val obText = if (step3Done) {
             "$modeLabel ${sideWord}1H OB ${formatPrice(symbol, ob!!.low)}-${formatPrice(symbol, ob.high)} · ORIGIN ${formatDateTime(ob.originEpoch)}"
         } else if (ob != null && ob.invalidated) {
             "1H OB INVALIDATED (H1 CLOSE BEYOND ZONE) · SCANNING NEXT"
         } else {
-            "WAITING FOR 1H OB AFTER BREAK"
+            "WAITING FOR 1H OB AFTER CHoCH"
         }
         val touchText = if (step4Done) {
             val touchDetail = if (ob!!.touchedCandleHigh > 0.0 && ob.touchedCandleLow > 0.0) {
@@ -1144,25 +1182,23 @@ class MainActivity : Activity() {
             "WAITING"
         }
         val execText = when {
-            runningPos != null -> "EXECUTED ${sideWord}${runningPos.direction} (${formatStake(runningPos.stake)})"
-            obActive && ob!!.consumed -> "EXECUTED ${sideWord}${ob.direction} @ ${formatDateTime(ob.entryEpoch)}"
+            runningPos != null -> "TRADE IS RUNNING · ${sideWord}${runningPos.direction} (${formatStake(runningPos.stake)})"
             step5Done && !autoTradingEnabled -> "READY ($dirLabel) · AUTO TRADING OFF"
             step5Done -> "READY TO EXECUTE ${sideWord}${ob?.direction.orEmpty()}"
             else -> "WAITING"
         }
 
         val masterDecision = when {
-            showBlueRunning -> "TRADE RUNNING · ${sideWord}${runningPos!!.direction} ($modeLabel)"
-            hasNewOpposingBuilding -> "NEW OPPOSING $dirLabel BUILDING · ${runningPos!!.direction} TRADE RUNNING"
-            obActive && ob!!.consumed -> "STAGE 6 ${sideWord}EXECUTION COMPLETED ($modeLabel)"
+            showBlueRunning -> "TRADE IS RUNNING · ${sideWord}${runningPos!!.direction} ($modeLabel)"
+            hasNewOpposingBuilding -> "TRADE IS RUNNING (${runningPos!!.direction}) · NEW OPPOSING $dirLabel BUILDING"
             step5Done -> "STAGE 5 ${sideWord}15M CHoCH CONFIRMED ($modeLabel) · EXECUTING ${ob?.direction.orEmpty()}"
             step4Done -> "STAGE 4 ${sideWord}1H OB TOUCHED · WAITING FOR STAGE 5 15M CHoCH"
             step3Done -> "STAGE 3 ${sideWord}1H OB (${formatPrice(symbol, ob!!.low)}-${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
             step2Done -> "STAGE 2 $h1Structure · IDENTIFYING 1H ORDER BLOCK"
-            step1Done -> "STAGE 1 ${sideWord}LIQUIDITY SWEEP H1 (${formatPrice(symbol, h1SweepLevel[symbol] ?: 0.0)}) · WAITING FOR H1 CHoCH / BOS"
+            step1Done -> "STAGE 1 ${sideWord}LIQUIDITY SWEEP H1 (${formatPrice(symbol, h1SweepLevel[symbol] ?: 0.0)}) · WAITING FOR H1 CHoCH"
             else -> "WAITING FOR STAGE 1 H1 LIQUIDITY SWEEP"
         }
-
+        
         val decView = decisionViews[symbol]
         decView?.text = masterDecision
         decView?.setTextColor(when {
@@ -1198,9 +1234,9 @@ class MainActivity : Activity() {
     }
 // END CHUNK 10 OF 14
 // CHUNK 11 OF 14
-    private fun showTrade(body: LinearLayout) {
+        private fun showTrade(body: LinearLayout) {
         body.addView(text("RUNNING TRADES", 21f, cyan, true))
-        body.addView(text("Six-stage H1/M15 Reversal & Continuation executions.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Six-stage H1/M15 Reversal executions.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(10))
         body.addView(autoTradeButton())
         body.addView(space(10))
@@ -1261,12 +1297,22 @@ class MainActivity : Activity() {
                 tradeTrailViews[p.localId] = trailView
                 pc.addView(trailView)
 
-                if (p.canSell && p.status == "OPEN") {
+                                if (p.canSell && p.status == "OPEN") {
                     pc.addView(space(8))
                     pc.addView(actionButton("CLOSE TRADE NOW", false) {
-                        connectionService?.closeRunningPosition(p.localId)
-                        toast("Closing ${displayIndexName(p.symbol)}...")
+                        AlertDialog.Builder(this)
+                            .setTitle("Confirm Close Trade")
+                            .setMessage("Close ${displayIndexName(p.symbol)} (${p.direction}) now?\nCurrent P/L: ${formatSignedMoney(p.profit)}")
+                            .setPositiveButton("YES, CLOSE TRADE") { _, _ ->
+                                connectionService?.closeRunningPosition(p.localId)
+                                syncFromService()
+                                render()
+                                toast("Closing ${displayIndexName(p.symbol)}...")
+                            }
+                            .setNegativeButton("CANCEL", null)
+                            .show()
                     })
+                                }
                 }
                 body.addView(pc)
             }
@@ -1287,9 +1333,11 @@ class MainActivity : Activity() {
             toast("Completed trade history cleared.")
         })
         body.addView(space(8))
-
-        val closed = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }
+      val closed = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }
             .sortedByDescending { it.closedAt }
+        lastRenderedRunningCount = running.size
+        lastRenderedClosedCount = closed.size
+    
         if (closed.isEmpty()) {
             val emptyHist = card()
             emptyHist.addView(text("No completed trades yet.", 13f, muted))
@@ -1369,7 +1417,7 @@ class MainActivity : Activity() {
             connectionService?.setAutoTrading(autoTradingEnabled)
             render()
         })
-        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal + Continuation · 10% Stake)") {})
+        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only · 10% Stake)") {})        
         sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% · +10% Step)") {})
         sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
         sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
@@ -2084,20 +2132,29 @@ loadAdminInvestments()
         postFormWithRetry(url, action, params, 1, onResult)
     }
 
-    private fun postFormWithRetry(url: String, action: String, params: Map<String, String>, attempt: Int, onResult: (JSONObject) -> Unit) {
+        private fun postFormWithRetry(url: String, action: String, params: Map<String, String>, attempt: Int, onResult: (JSONObject) -> Unit) {
         val form = FormBody.Builder().add("action", action)
         params.forEach { (k, v) -> form.add(k, v) }
-        val reqBuilder = Request.Builder().url(url).post(form.build())
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Connection", "close")
+            .post(form.build())
         if (platformToken.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer $platformToken")
         }
         httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (attempt < 2) {
-                    postFormWithRetry(url, action, params, attempt + 1, onResult)
+                if (attempt < 3) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        postFormWithRetry(url, action, params, attempt + 1, onResult)
+                    }, 1200L * attempt)
                     return
                 }
-                runOnUiThread { toast("Unable to contact the account server. Check your connection.") }
+                runOnUiThread {
+                    val msg = "Unable to contact the account server (${e.javaClass.simpleName}). Check your connection and try again."
+                    toast(msg)
+                    onResult(JSONObject().put("ok", false).put("message", msg))
+                }
             }
             override fun onResponse(call: Call, response: Response) {
                 val raw = response.body?.string().orEmpty()
@@ -2105,14 +2162,14 @@ loadAdminInvestments()
                     val parsed = try {
                         JSONObject(raw)
                     } catch (_: Exception) {
-                        JSONObject().put("ok", false).put("message", "Server returned an unexpected response.")
+                        JSONObject().put("ok", false).put("message", "Server error (HTTP ${response.code}). Please try again.")
                     }
                     onResult(parsed)
                 }
             }
         })
-    }
-
+        }
+        
     // =========================================================================
     // UI & FORMATTING HELPERS
     // =========================================================================
