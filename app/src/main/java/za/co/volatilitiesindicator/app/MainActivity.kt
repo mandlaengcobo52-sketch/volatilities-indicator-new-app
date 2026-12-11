@@ -1947,6 +1947,7 @@ val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
 return fmt.format(Date(epochSeconds * 1000L))
 }
 }
+}
 // END MainActivity.kt — PART 7 OF 7
 
                                  
