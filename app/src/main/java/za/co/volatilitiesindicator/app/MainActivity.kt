@@ -130,7 +130,7 @@ class MainActivity : Activity() {
                 if (sys.isNotEmpty()) return sys
             } catch (_: Exception) { }
 
-            val endpoints = listOf(
+                        val endpoints = listOf(
                 "https://dns.google",
                 "https://cloudflare-dns.com"
             )
@@ -140,19 +140,19 @@ class MainActivity : Activity() {
                         .url(ep)
                         .header("Accept", "application/dns-json")
                         .build()
-                    dohClient.newCall(req).execute().use { resp ->
-                        val body = resp.body?.string().orEmpty()
-                        val answers = JSONObject(body).optJSONArray("Answer") ?: continue
-                        val addrs = ArrayList<java.net.InetAddress>()
-                        for (i in 0 until answers.length()) {
-                            val ans = answers.optJSONObject(i) ?: continue
-                            if (ans.optInt("type") == 1) {
-                                val ip = ans.optString("data").trim()
-                                if (ip.isNotEmpty()) addrs.add(java.net.InetAddress.getByName(ip))
-                            }
-                        }
-                        if (addrs.isNotEmpty()) return addrs
+                    val body = dohClient.newCall(req).execute().use { resp ->
+                        resp.body?.string().orEmpty()
                     }
+                    val answers = JSONObject(body).optJSONArray("Answer") ?: continue
+                    val addrs = ArrayList<java.net.InetAddress>()
+                    for (i in 0 until answers.length()) {
+                        val ans = answers.optJSONObject(i) ?: continue
+                        if (ans.optInt("type") == 1) {
+                            val ip = ans.optString("data").trim()
+                            if (ip.isNotEmpty()) addrs.add(java.net.InetAddress.getByName(ip))
+                        }
+                    }
+                    if (addrs.isNotEmpty()) return addrs
                 } catch (_: Exception) { }
             }
             throw java.net.UnknownHostException("Unable to resolve host $hostname")
