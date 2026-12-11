@@ -7,13 +7,15 @@ android {
     namespace = "za.co.volatilitiesindicator.app"
     compileSdk = 35
 
-    defaultConfig {
+        defaultConfig {
         applicationId = "za.co.volatilitiesindicator.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = runNumber + 100
+        versionName = "1.0.$runNumber"
     }
+
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
