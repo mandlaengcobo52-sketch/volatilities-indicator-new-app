@@ -743,8 +743,9 @@ class DerivConnectionService : Service() {
 
 // START DerivConnectionService.kt — PART 6 OF 10
     // =========================================================================
-    // 6-STAGE DUAL ENGINE (REVERSAL & CONTINUATION · 10% STAKE · FULL AUDIT)
+    // 6-STAGE REVERSAL ENGINE (10% STAKE · 2-DAY CYCLE · FULL AUDIT)
     // =========================================================================
+    
     private fun utcDayKey(epochSeconds: Long): String = "CYCLE_${epochSeconds / (2L * 86400L)}"
     private fun roundStake(value: Double): Double =
         BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
@@ -860,7 +861,7 @@ class DerivConnectionService : Service() {
             var sweepCandleIdx = -1
             var sweepExtreme = 0.0
 
-            for (i in closed.lastIndex downTo 6) {
+                        for (i in closed.lastIndex downTo 6) {
                 val c = closed[i]
 
                 val priorHigh = highs.lastOrNull { it.first < i - 1 }
@@ -869,39 +870,32 @@ class DerivConnectionService : Service() {
                     if (reclaimIdx != null) {
                         val extremeHigh = (i..reclaimIdx).maxOf { closed[it].high }
                         if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
-                        val olderHigh = highs.lastOrNull { it.first < priorHigh.first }
-                        val isContinuation = olderHigh != null && priorHigh.second < olderHigh.second
-                        if (isContinuation) continue
-                        h1Direction = "FALL"
-                        setupMode = "REVERSAL"
-                        sweepLevel = priorHigh.second
-                        sweepCandleIdx = i
-                        sweepExtreme = extremeHigh
-                        break
-                    }
-                }
-            }
-
-            val priorLow = lows.lastOrNull { it.first < i - 1 }
-            if (priorLow != null && c.low < priorLow.second && closed[i - 1].low >= priorLow.second) {
-                val reclaimIdx = (i..minOf(i + 3, closed.lastIndex)).firstOrNull { idx -> closed[idx].close > priorLow.second }
-                if (reclaimIdx != null) {
-                    val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
-                    if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
-                        val olderLow = lows.lastOrNull { it.first < priorLow.first }
-                        val isContinuation = olderLow != null && priorLow.second > olderLow.second
-                        if (isContinuation) continue
-                        h1Direction = "RISE"
-                        setupMode = "REVERSAL"
-                        sweepLevel = priorLow.second
-                        sweepCandleIdx = i
-                        sweepExtreme = extremeLow
-                        break
-                        
+                            h1Direction = "FALL"
+                            setupMode = "REVERSAL"
+                            sweepLevel = priorHigh.second
+                            sweepCandleIdx = i
+                            sweepExtreme = extremeHigh
+                            break
                         }
                     }
                 }
-            }
+
+                val priorLow = lows.lastOrNull { it.first < i - 1 }
+                if (priorLow != null && c.low < priorLow.second && closed[i - 1].low >= priorLow.second) {
+                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex)).firstOrNull { idx -> closed[idx].close > priorLow.second }
+                    if (reclaimIdx != null) {
+                        val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
+                        if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
+                            h1Direction = "RISE"
+                            setupMode = "REVERSAL"
+                            sweepLevel = priorLow.second
+                            sweepCandleIdx = i
+                            sweepExtreme = extremeLow
+                            break
+                        }
+                    }
+                }
+                        }
             if (h1Direction.isBlank() || sweepCandleIdx < 0) return
             val sweepEpoch = closed[sweepCandleIdx].epoch
             if ((closed.last().epoch - sweepEpoch) > (48L * 3600L)) return
@@ -911,12 +905,12 @@ class DerivConnectionService : Service() {
             if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
             
 
-            val breakTag = if (setupMode == "CONTINUATION") "H1 BOS" else "H1 CHoCH"
             val structureLabel = if (h1Direction == "FALL") {
-                "BEARISH $setupMode (BEARISH SWEEP → BEARISH $breakTag)"
+                "BEARISH REVERSAL (BEARISH SWEEP → BEARISH H1 CHoCH)"
             } else {
-                "BULLISH $setupMode (BULLISH SWEEP → BULLISH $breakTag)"
-            }
+                "BULLISH REVERSAL (BULLISH SWEEP → BULLISH H1 CHoCH)"
+                        }
+                        
             h1MarketStructure[symbol] = structureLabel
             h1SweepLevel[symbol] = sweepLevel
             h1SweepTime[symbol] = sweepEpoch
@@ -1138,7 +1132,8 @@ class DerivConnectionService : Service() {
         )
         if (!submitted) return
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-        val st2Name = if (ob.setupMode == "CONTINUATION") "$dirWord H1 BOS" else "$dirWord H1 CHoCH"
+        val st2Name = "$dirWord H1 CHoCH"
+        
         val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
         fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
         positions.values.firstOrNull { it.originalId == originalId }?.apply {
