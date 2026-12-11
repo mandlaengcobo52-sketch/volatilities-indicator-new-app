@@ -745,8 +745,7 @@ class DerivConnectionService : Service() {
     // =========================================================================
     // 6-STAGE DUAL ENGINE (REVERSAL & CONTINUATION · 10% STAKE · FULL AUDIT)
     // =========================================================================
-    private fun utcDayKey(epochSeconds: Long): String = "CYCLE_${epochSeconds / (3L * 86400L)}"
-
+    private fun utcDayKey(epochSeconds: Long): String = "CYCLE_${epochSeconds / (2L * 86400L)}"
     private fun roundStake(value: Double): Double =
         BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
 
@@ -1202,7 +1201,7 @@ class DerivConnectionService : Service() {
             .put("basis", "stake")
             .put("contract_type", contractType)
             .put("currency", accountCurrency)
-            .put("duration", 3)
+            .put("duration", 2)
             .put("duration_unit", "d")
             .put("underlying_symbol", symbol)
             .put("req_id", req)
