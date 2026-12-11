@@ -2164,8 +2164,66 @@ toast("Unable to read selected file.")
                         }
                     })
                     item.addView(space(6))
-                    item.addView(actionButton("REJECT WITHDRAWAL", false) {
-                        ue", inv.optDouble("potential_return")))}")
+                    investmentRequest("admin_demo_withdrawal_decision", mapOf("investment_id" to inv.optString("investment_id"), "decision" to "reject")) {
+toast(it.optString("message", "Withdrawal rejected."))
+showAdminUserProfile(user)
+}
+})
+}
+userInvContainer.addView(item)
+userInvContainer.addView(space(8))
+}
+if (count == 0) {
+userInvContainer.addView(text("No investments recorded for this user yet.", 13f, muted))
+}
+}
+}
+private fun viewPaymentProof(userId: String, proofType: String) {
+platformRequest("admin_get_payment_proof", mapOf("user_id" to userId, "proof_type" to proofType)) { res ->
+if (!res.optBoolean("ok")) {
+toast(res.optString("message", "No proof uploaded."))
+return@platformRequest
+}
+val mime = res.optString("mime", "")
+val b64 = res.optString("content", "")
+val fileName = res.optString("file_name", "proof")
+if (mime.startsWith("image/") && b64.isNotBlank()) {
+val bytes = Base64.decode(b64, Base64.DEFAULT)
+val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+val iv = ImageView(this).apply {
+setImageBitmap(bmp)
+adjustViewBounds = true
+}
+AlertDialog.Builder(this)
+.setTitle(fileName)
+.setView(iv)
+.setPositiveButton("Close", null)
+.show()
+} else {
+toast("Proof file on server: $fileName ($mime)")
+}
+}
+}
+private fun loadAdminInvestments() {
+investmentRequest("admin_investments") { result ->
+showAdminInvestments(result.optJSONArray("investments") ?: JSONArray())
+}
+}
+private fun showAdminInvestments(investments: JSONArray) {
+val body = accountSubPage("INVESTMENT REQUESTS", "Administrator review of selected plans, growth and withdrawals.")
+if (investments.length() == 0) body.addView(text("No investment requests found.", 14f, muted))
+for (i in 0 until investments.length()) {
+val inv = investments.optJSONObject(i) ?: continue
+val item = card()
+item.addView(text(inv.optString("plan_name"), 17f, green, true))
+addProfileField(item, "User", inv.optString("user_email"))
+addProfileField(item, "Invested amount", "R${moneyText(inv.optDouble("invested_amount"))}")
+addProfileField(item, "Plan duration", "${inv.optInt("duration_days")} days (Elapsed: ${inv.optInt("elapsed_days")}d · Remaining: ${inv.optInt("remaining_days")}d)")
+addProfileField(item, "Investment date", inv.optString("investment_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+addProfileField(item, "Expiry date", inv.optString("expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+addProfileField(item, "Daily projected growth", "R${moneyText(inv.optDouble("daily_growth_amount"))}")
+addProfileField(item, "Projected growth to date", "R${moneyText(inv.optDouble("accrued_projected_growth"))}")
+addProfileField(item, "Current total value", "R${moneyText(inv.optDouble("current_total_value", inv.optDouble("potential_return")))}")
 addProfileField(item, "Potential projected return", "R${moneyText(inv.optDouble("potential_return"))}")
 addProfileField(item, "Status", friendlyInvestmentStatus(inv.optString("status")))
 val wStatus = inv.optString("withdrawal_status").trim()
@@ -2174,4 +2232,309 @@ addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
 val wAmt = inv.optDouble("withdrawal_amount", 0.0)
 if (wAmt > 0.0) addProfileField(item, "Requested withdrawal", "R${moneyText(wAmt)}")
 }
-              
+if (inv.optString("status") in listOf("PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT")) {
+item.addView(space(6))
+item.addView(actionButton("APPROVE DEPOSIT", true) {
+investmentRequest("admin_demo_approve_deposit", mapOf("investment_id" to inv.optString("investment_id"))) {
+toast(it.optString("message", "Deposit approved."))
+loadAdminInvestments()
+}
+})
+}
+if (wStatus in listOf("PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW")) {
+                    item.addView(space(6))
+                    item.addView(actionButton("APPROVE WITHDRAWAL", true) {
+                        investmentRequest("admin_demo_withdrawal_decision", mapOf("investment_id" to inv.optString("investment_id"), "decision" to "approve")) {
+                            toast(it.optString("message", "Withdrawal approved."))
+                            showAdminUserProfile(user)
+                        }
+                    })
+                    item.addView(space(6))
+                    item.addView(actionButton("REJECT WITHDRAWAL", false) {
+private fun decideInvestmentWithdrawal(inv: JSONObject, decision: String) {
+investmentRequest("admin_demo_withdrawal_decision", mapOf(
+"investment_id" to inv.optString("investment_id"),
+"decision" to decision
+)) {
+toast(it.optString("message", "Withdrawal decision saved."))
+loadAdminInvestments()
+}
+}
+// =========================================================================
+// NOTIFICATIONS & HTTP RETRY HELPERS
+// =========================================================================
+private fun loadNotifications() {
+notifications.clear()
+val raw = notifPrefs.getString("items", "").orEmpty()
+if (raw.isBlank()) return
+try {
+val arr = JSONArray(raw)
+for (i in 0 until arr.length()) {
+notifications.add(arr.getJSONObject(i))
+}
+} catch (_: Exception) {}
+}
+private fun saveNotifications() {
+val arr = JSONArray()
+notifications.take(150).forEach { arr.put(it) }
+notifPrefs.edit().putString("items", arr.toString()).apply()
+}
+private fun addNotification(page: String, title: String, message: String) {
+val obj = JSONObject()
+.put("page", page)
+.put("title", title)
+.put("message", message)
+.put("time", System.currentTimeMillis() / 1000L)
+.put("read", false)
+notifications.add(0, obj)
+saveNotifications()
+}
+private fun handleNotificationIntent(intent: Intent?) {
+val page = intent?.getStringExtra("open_tab").orEmpty()
+if (page.isNotBlank()) {
+selectedTab = page
+activeScrollView = null
+render()
+}
+}
+private fun showNotificationsDialog() {
+notifications.forEach { it.put("read", true) }
+saveNotifications()
+val lines = if (notifications.isEmpty()) {
+arrayOf("No notifications yet.")
+} else {
+notifications.take(30).map { n ->
+"${n.optString("title")} · ${formatDateTime(n.optLong("time"))}\n${n.optString("message")}"
+}.toTypedArray()
+}
+AlertDialog.Builder(this)
+.setTitle("Notifications")
+.setItems(lines, null)
+.setNeutralButton("Clear All") { _, _ ->
+notifications.clear()
+saveNotifications()
+render()
+}
+.setPositiveButton("Close") { _, _ ->
+render()
+}
+.show()
+}
+private fun platformRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
+postForm(platformAuthUrl, action, params, onResult)
+}
+private fun investmentRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
+postForm(investmentApiUrl, action, params) { json ->
+if (!json.optBoolean("ok")) {
+toast(json.optString("message", "Investment request could not be completed."))
+} else {
+onResult(json)
+}
+}
+}
+private fun postForm(url: String, action: String, params: Map<String, String>, onResult: (JSONObject) -> Unit) {
+postFormWithRetry(url, action, params, 1, onResult)
+}
+private fun postFormWithRetry(url: String, action: String, params: Map<String, String>, attempt: Int, onResult: (JSONObject) -> Unit) {
+val form = FormBody.Builder().add("action", action)
+params.forEach { (k, v) -> form.add(k, v) }
+val reqBuilder = Request.Builder().url(url).post(form.build())
+if (platformToken.isNotBlank()) {
+reqBuilder.header("Authorization", "Bearer $platformToken")
+}
+httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+override fun onFailure(call: Call, e: IOException) {
+if (attempt < 2) {
+postFormWithRetry(url, action, params, attempt + 1, onResult)
+return
+}
+runOnUiThread { toast("Unable to contact the account server. Check your connection.") }
+}
+override fun onResponse(call: Call, response: Response) {
+val raw = response.body?.string().orEmpty()
+runOnUiThread {
+val parsed = try {
+JSONObject(raw)
+} catch (_: Exception) {
+JSONObject().put("ok", false).put("message", "Server returned an unexpected response.")
+}
+onResult(parsed)
+}
+}
+})
+}
+// =========================================================================
+// UI & FORMATTING HELPERS
+// =========================================================================
+private fun accountSubPage(title: String, subtitle: String): LinearLayout {
+val root = LinearLayout(this).apply {
+orientation = LinearLayout.VERTICAL
+setBackgroundColor(pageColor)
+}
+val scroll = ScrollView(this).apply { isFillViewport = true }
+val body = LinearLayout(this).apply {
+orientation = LinearLayout.VERTICAL
+setPadding(dp(16), dp(16), dp(16), dp(24))
+}
+body.addView(text(title, 20f, cyan, true))
+body.addView(text(subtitle, 12f, if (darkInterface) Color.WHITE else muted))
+body.addView(space(10))
+scroll.addView(body)
+root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+val backBar = LinearLayout(this).apply {
+setPadding(dp(16), dp(8), dp(16), dp(12))
+setBackgroundColor(pageColor)
+}
+backBar.addView(actionButton("BACK TO ACCOUNTS", false) {
+selectedTab = "Accounts"
+activeScrollView = null
+render()
+})
+root.addView(backBar)
+setContentView(root)
+return body
+}
+private fun autoTradeButton(): Button {
+return Button(this).apply {
+text = if (autoTradingEnabled) "AUTO TRADING: ON" else "AUTO TRADING: OFF"
+textSize = 13f
+typeface = Typeface.DEFAULT_BOLD
+setTextColor(Color.BLACK)
+background = rounded(if (autoTradingEnabled) green else red, if (autoTradingEnabled) green else red, 12)
+setPadding(dp(14), dp(12), dp(14), dp(12))
+setOnClickListener {
+autoTradingEnabled = !autoTradingEnabled
+connectionService?.setAutoTrading(autoTradingEnabled)
+render()
+}
+}
+}
+private fun settingRow(label: String, value: String, onClick: () -> Unit): LinearLayout {
+return LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER_VERTICAL
+setPadding(0, dp(10), 0, dp(10))
+addView(text(label, 14f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
+addView(text(value, 13f, ink))
+setOnClickListener { onClick() }
+}
+}
+private fun addProfileField(parent: LinearLayout, label: String, value: String) {
+parent.addView(text(label.uppercase(Locale.US), 10.5f, green, true))
+parent.addView(text(value.ifBlank { "Not provided" }, 14f, ink))
+parent.addView(space(6))
+}
+private fun authInput(hintText: String, type: Int): EditText {
+return EditText(this).apply {
+hint = hintText
+inputType = type
+textSize = 15f
+setTextColor(if (darkInterface) Color.WHITE else Color.BLACK)
+setHintTextColor(muted)
+background = rounded(if (darkInterface) Color.rgb(2, 13, 8) else Color.WHITE, lineColor, 10)
+setPadding(dp(14), dp(12), dp(14), dp(12))
+}
+}
+private fun actionButton(label: String, primary: Boolean = true, action: () -> Unit): Button {
+return Button(this).apply {
+text = label
+textSize = 12f
+typeface = Typeface.DEFAULT_BOLD
+isAllCaps = false
+setTextColor(if (primary) Color.WHITE else green)
+background = rounded(
+if (primary) green else if (darkInterface) Color.rgb(8, 42, 28) else Color.rgb(235, 247, 241),
+if (primary) green else if (darkInterface) lineColor else Color.rgb(210, 235, 222),
+10
+)
+setPadding(dp(12), dp(10), dp(12), dp(10))
+setOnClickListener { action() }
+}
+}
+private fun card(): LinearLayout {
+return LinearLayout(this).apply {
+orientation = LinearLayout.VERTICAL
+background = rounded(cardColor, lineColor, 14)
+setPadding(dp(14), dp(14), dp(14), dp(14))
+}
+}
+private fun pill(label: String, live: Boolean): TextView {
+return TextView(this).apply {
+text = label
+textSize = 10f
+typeface = Typeface.DEFAULT_BOLD
+setTextColor(if (live) Color.BLACK else cyan)
+background = rounded(if (live) green else Color.WHITE, if (live) green else cyan, 18)
+setPadding(dp(12), dp(5), dp(12), dp(5))
+}
+}
+private fun text(value: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView {
+return TextView(this).apply {
+text = value
+textSize = sizeSp
+setTextColor(color)
+if (bold) typeface = Typeface.DEFAULT_BOLD
+}
+}
+private fun divider(): View = View(this).apply {
+setBackgroundColor(lineColor)
+layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
+topMargin = dp(8); bottomMargin = dp(8)
+}
+}
+private fun space(dpHeight: Int): View = View(this).apply {
+layoutParams = LinearLayout.LayoutParams(-1, dp(dpHeight))
+}
+private fun spaceWidth(dpWidth: Int): View = View(this).apply {
+layoutParams = LinearLayout.LayoutParams(dp(dpWidth), 1)
+}
+private fun rounded(fill: Int, stroke: Int, radiusDp: Int): GradientDrawable {
+return GradientDrawable().apply {
+setColor(fill)
+setStroke(dp(1), stroke)
+cornerRadius = dp(radiusDp).toFloat()
+}
+}
+private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+private fun toast(message: String) {
+Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+}
+private fun displayIndexName(symbol: String): String = when (symbol) {
+"R_10" -> "VIX 10"
+"R_25" -> "VIX 25"
+"R_50" -> "VIX 50"
+"R_75" -> "VIX 75"
+"R_100" -> "VIX 100"
+else -> symbol
+}
+private fun indexColor(symbol: String): Int = when (symbol) {
+"R_10" -> blue
+"R_25" -> green
+"R_50" -> cyan
+"R_75" -> red
+"R_100" -> purple
+else -> yellow
+}
+private fun formatPrice(symbol: String, value: Double): String {
+val decimals = when (symbol) {
+"R_10", "R_25" -> 3
+"R_50" -> 4
+else -> 2
+}
+return String.format(Locale.US, "%,.${decimals}f", value)
+}
+private fun formatMoney(amount: Double, currency: String): String =
+"${String.format(Locale.US, "%.2f", amount)} $currency"
+private fun formatSignedMoney(amount: Double): String {
+val sign = if (amount > 0.0) "+" else ""
+return "$sign${String.format(Locale.US, "%.2f", amount)} $accountCurrency"
+}
+private fun formatStake(amount: Double): String = formatMoney(amount, accountCurrency)
+private fun moneyText(amount: Double): String = String.format(Locale.US, "%,.2f", amount)
+private fun formatDateTime(epochSeconds: Long): String {
+if (epochSeconds <= 0L) return "TIME NOT RECORDED"
+val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+return fmt.format(Date(epochSeconds * 1000L))
+}
+}
+// END MainActivity.kt — PART 6 OF 6
