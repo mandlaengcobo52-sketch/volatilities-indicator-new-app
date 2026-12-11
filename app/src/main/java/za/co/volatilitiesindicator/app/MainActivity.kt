@@ -1957,49 +1957,52 @@ val uri = data?.data ?: return
 uploadPaymentProof(uri)
 }
 }
-private fun uploadPaymentProof(uri: Uri) {
-try {
-val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-var fileName = "proof_of_payment.pdf"
-contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-if (idx >= 0 && cursor.moveToFirst()) fileName = cursor.getString(idx)
-}
-val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-val bodyBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
-.addFormDataPart("action", "upload_payment_proof")
-.addFormDataPart("proof_type", pendingProofType)
-.addFormDataPart("proof", fileName, bytes.toRequestBody(mime.toMediaType()))
-if (pendingProofUserId.isNotBlank()) bodyBuilder.addFormDataPart("user_id", pendingProofUserId)
-val req = Request.Builder()
-.url(platformAuthUrl)
-.header("Authorization", "Bearer $platformToken")
-.post(bodyBuilder.build())
-.build()
-toast("Uploading proof of payment...")
-httpClient.newCall(req).enqueue(object : Callback {
-override fun onFailure(call: Call, e: IOException) {
-runOnUiThread { toast("Upload failed. Check your connection.") }
-}
-override fun onResponse(call: Call, response: Response) {
-val raw = response.body?.string().orEmpty()
-runOnUiThread {
-val json = try { JSONObject(raw) } catch (: Exception) { JSONObject() }
-toast(json.optString("message", "Proof upload completed."))
-if (platformUserRole == "investor" || platformUserRole == "trader") {
-render()
-} else {
-openUserProfile()
-}
-}
-}
-})
-} catch (: Exception) {
-toast("Unable to read selected file.")
-}
-}
+    private fun uploadPaymentProof(uri: Uri) {
+        try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
+            var fileName = "proof_of_payment.pdf"
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) fileName = cursor.getString(idx)
+            }
+            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+            val bodyBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("action", "upload_payment_proof")
+                .addFormDataPart("proof_type", pendingProofType)
+                .addFormDataPart("proof", fileName, bytes.toRequestBody(mime.toMediaType()))
+            if (pendingProofUserId.isNotBlank()) bodyBuilder.addFormDataPart("user_id", pendingProofUserId)
+
+            val req = Request.Builder()
+                .url(platformAuthUrl)
+                .header("Authorization", "Bearer $platformToken")
+                .post(bodyBuilder.build())
+                .build()
+            toast("Uploading proof of payment...")
+            httpClient.newCall(req).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    runOnUiThread { toast("Upload failed. Check your connection.") }
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val raw = response.body?.string().orEmpty()
+                    runOnUiThread {
+                        val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                        toast(json.optString("message", "Proof upload completed."))
+                        if (platformUserRole == "investor" || platformUserRole == "trader") {
+                            render()
+                        } else {
+                            openUserProfile()
+                        }
+                    }
+                }
+            })
+        } catch (_: Exception) {
+            toast("Unable to read selected file.")
+        }
+    }
 // END MainActivity.kt — PART 5 OF 6
+
 // START MainActivity.kt — PART 6 OF 6
+
     // =========================================================================
     // ADMIN DASHBOARD, INVESTMENTS, PROOF VIEWER & NOTIFICATIONS
     // =========================================================================
