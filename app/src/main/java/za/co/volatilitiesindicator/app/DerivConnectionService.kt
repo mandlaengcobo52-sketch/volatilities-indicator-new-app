@@ -1049,21 +1049,22 @@ class DerivConnectionService : Service() {
                 m15Highs.add(0, 0 to afterTouch[0].high)
             }
         }
-        if (ob.chochEpoch == 0L) {
+                if (ob.chochEpoch == 0L) {
             val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
-            val maxDistance = zoneHeight * 1.5
-            val maxDelaySec = 4L * 3600L
+            val maxSwingDistance = zoneHeight * 3.0
+            val maxDelaySec = 12L * 3600L
 
             val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
             var chochSwing: Pair<Int, Double>? = null
             var chochIdx = -1
             for (sw in internalSwings.asReversed()) {
                 val swCandle = afterTouch[sw.first]
+                val swingNearZone = sw.second >= (ob.low - maxSwingDistance) && sw.second <= (ob.high + maxSwingDistance)
+                if (!swingNearZone) continue
                 val brkIdx = (sw.first + 1..afterTouch.lastIndex).firstOrNull { idx ->
                     val candidate = afterTouch[idx]
                     val freshEnough = (candidate.epoch - ob.touchedEpoch) in 0L..maxDelaySec
-                    val nearZone = candidate.close >= (ob.low - maxDistance) && candidate.close <= (ob.high + maxDistance)
-                    candidate.epoch > swCandle.epoch && freshEnough && nearZone &&
+                    candidate.epoch > swCandle.epoch && freshEnough &&
                         if (ob.direction == "FALL") candidate.close < sw.second
                         else candidate.close > sw.second
                 }
