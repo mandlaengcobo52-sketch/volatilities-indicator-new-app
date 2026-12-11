@@ -1308,11 +1308,11 @@ class MainActivity : Activity() {
         }
 
         val capCard = card()
-        capCard.addView(text("3-DAY STARTING CAPITAL", 12f, cyan, true))
+        capCard.addView(text("2-DAY STARTING CAPITAL", 12f, cyan, true))
         capCard.addView(text(formatMoney(dailyCapital, accountCurrency), 18f, blue, true))
         val isReal = executionMode.equals("REAL", true)
         capCard.addView(text("ACCOUNT MODE: $executionMode", 12f, if (isReal) green else yellow, true))
-        capCard.addView(text("ORIGINAL TRADE STAKE: 10% OF FIXED 3-DAY STARTING CAPITAL", 11f, cyan))
+        capCard.addView(text("ORIGINAL TRADE STAKE: 10% OF FIXED 2-DAY STARTING CAPITAL", 11f, cyan))
         capCard.addView(text("TRAILING STOP: ON · WAITING TRIGGER AT +20.0% PROFIT (+10% STEP)", 11f, green, true))
         body.addView(capCard)
 
@@ -1422,13 +1422,13 @@ class MainActivity : Activity() {
     }
 
     private fun updateTradeTabLive() {
-        val ck = tradingDayKey.ifBlank { "CYCLE_${(System.currentTimeMillis() / 1000L) / (3L * 86400L)}" }
+        val ck = tradingDayKey.ifBlank { "CYCLE_${(System.currentTimeMillis() / 1000L) / (2L * 86400L)}" }
         val openBal = tradePrefs.getFloat("cycle_open_$ck", dailyCapital.toFloat()).toDouble()
         val cycleClosedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
         val cycleOpenPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
         tradeLedgerView?.text = buildString {
             appendLine("CYCLE KEY: $ck")
-            appendLine("3-DAY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
+            appendLine("2-DAY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
             appendLine("CYCLE CLOSED P/L: ${formatSignedMoney(cycleClosedPl)}")
             appendLine("CYCLE OPEN P/L: ${formatSignedMoney(cycleOpenPl)}")
             append("CURRENT BALANCE: ${formatMoney(availableBalance, accountCurrency)}")
