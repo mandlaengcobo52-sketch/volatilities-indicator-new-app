@@ -1253,25 +1253,38 @@ class MainActivity : Activity() {
         } else {
             "WAITING FOR 1H CHoCH CLOSE"
         }
-        val obText = if (step3Done) {
-            "$modeLabel ${sideWord}1H OB ${formatPrice(symbol, ob!!.low)}-${formatPrice(symbol, ob.high)} · ORIGIN ${formatDateTime(ob.originEpoch)}"
+
+                val obText = if (step3Done) {
+            if (ob != null) {
+                "$modeLabel ${sideWord}1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · ORIGIN ${formatDateTime(ob.originEpoch)}"
+            } else {
+                "$modeLabel ${sideWord}1H OB · QUALIFIED FOR ACTIVE TRADE"
+            }
         } else if (ob != null && ob.invalidated) {
             "1H OB INVALIDATED (H1 CLOSE BEYOND ZONE) · SCANNING NEXT"
         } else {
             "WAITING FOR 1H OB AFTER CHoCH"
         }
         val touchText = if (step4Done) {
-            val touchDetail = if (ob!!.touchedCandleHigh > 0.0 && ob.touchedCandleLow > 0.0) {
-                " · HIGH ${formatPrice(symbol, ob.touchedCandleHigh)} / LOW ${formatPrice(symbol, ob.touchedCandleLow)}"
-            } else ""
-            "${sideWord}1H OB TOUCHED$touchDetail · ${formatDateTime(ob.touchedEpoch)}"
-        } else if (step3Done) {
-            "WAITING FOR PRICE TO TOUCH ${formatPrice(symbol, ob!!.low)}-${formatPrice(symbol, ob.high)}"
+            if (ob != null) {
+                val touchDetail = if (ob.touchedCandleHigh > 0.0 && ob.touchedCandleLow > 0.0) {
+                    " · HIGH ${formatPrice(symbol, ob.touchedCandleHigh)} / LOW ${formatPrice(symbol, ob.touchedCandleLow)}"
+                } else ""
+                "${sideWord}1H OB TOUCHED$touchDetail · ${formatDateTime(ob.touchedEpoch)}"
+            } else {
+                "${sideWord}1H OB TOUCHED · ACTIVE TRADE"
+            }
+        } else if (step3Done && ob != null) {
+            "WAITING FOR PRICE TO TOUCH ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}"
         } else {
             "WAITING"
         }
         val choch15Text = if (step5Done) {
-            "CONFIRMED ${sideWord}15M CHoCH @ ${formatPrice(symbol, ob!!.chochPrice)} · ${formatDateTime(ob.chochEpoch)}"
+            if (ob != null && ob.chochEpoch > 0L) {
+                "CONFIRMED ${sideWord}15M CHoCH @ ${formatPrice(symbol, ob.chochPrice)} · ${formatDateTime(ob.chochEpoch)}"
+            } else {
+                "CONFIRMED ${sideWord}15M CHoCH · ACTIVE TRADE"
+            }
         } else if (step4Done) {
             "WAITING FOR 15M CHoCH BODY CLOSE"
         } else {
@@ -1284,31 +1297,30 @@ class MainActivity : Activity() {
             else -> "WAITING"
         }
 
-            val masterDecision = when {
+        val masterDecision = when {
             showBlueRunning -> "TRADE IS RUNNING · ${sideWord}${runningPos!!.direction} ($modeLabel)"
             hasNewSetupBuilding -> "TRADE IS RUNNING (${runningPos!!.direction}) · NEW $dirLabel SETUP BUILDING"
             step5Done -> "STAGE 5 ${sideWord}15M CHoCH CONFIRMED ($modeLabel) · EXECUTING ${ob?.direction.orEmpty()}"
-                    
             step4Done -> "STAGE 4 ${sideWord}1H OB TOUCHED · WAITING FOR STAGE 5 15M CHoCH"
-            step3Done -> "STAGE 3 ${sideWord}1H OB (${formatPrice(symbol, ob!!.low)}-${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
+            step3Done && ob != null -> "STAGE 3 ${sideWord}1H OB (${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
             step2Done -> "STAGE 2 $h1Structure · IDENTIFYING 1H ORDER BLOCK"
             step1Done -> "STAGE 1 ${sideWord}LIQUIDITY SWEEP H1 (${formatPrice(symbol, h1SweepLevel[symbol] ?: 0.0)}) · WAITING FOR H1 CHoCH"
             else -> "WAITING FOR STAGE 1 H1 LIQUIDITY SWEEP"
         }
-        
+
         val decView = decisionViews[symbol]
         decView?.text = masterDecision
-                decView?.setTextColor(when {
+        decView?.setTextColor(when {
             showBlueRunning -> blue
             hasNewSetupBuilding -> green
             dirLabel == "BEARISH" -> red
             else -> green
         })
 
-        qualificationViews[symbol]?.text = if (step3Done) {
-            "MODE: $modeLabel · DIRECTION: $dirLabel (${ob!!.direction})"
+        val activeDir = ob?.direction ?: runningPos?.direction.orEmpty()
+        qualificationViews[symbol]?.text = if (step3Done && activeDir.isNotBlank()) {
+            "MODE: $modeLabel · DIRECTION: $dirLabel ($activeDir)"
         } else ""
-
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
         val items = listOf(
