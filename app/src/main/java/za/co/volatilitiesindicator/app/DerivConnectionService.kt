@@ -946,18 +946,17 @@ class DerivConnectionService : Service() {
             if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
             
 
-            val structureLabel = if (h1Direction == "FALL") {
-                "BEARISH REVERSAL (BEARISH SWEEP → BEARISH H1 CHoCH)"
-            } else {
-                "BULLISH REVERSAL (BULLISH SWEEP → BULLISH H1 CHoCH)"
-                        }
-                        
-            h1MarketStructure[symbol] = structureLabel
+                        val existingOb = orderBlocks[symbol]
+            if (existingOb != null && sweepEpoch > existingOb.h1SweepEpoch) {
+                orderBlocks.remove(symbol)
+                saveOrderBlockState(symbol)
+            }
+
             h1SweepLevel[symbol] = sweepLevel
             h1SweepTime[symbol] = sweepEpoch
 
-            val targetSwing = if (h1Direction == "FALL") lows.lastOrNull { it.first <= sweepCandleIdx }
-            else highs.lastOrNull { it.first <= sweepCandleIdx }
+            val targetSwing = if (h1Direction == "FALL") lows.lastOrNull { it.first in 1 until sweepCandleIdx }
+            else highs.lastOrNull { it.first in 1 until sweepCandleIdx }
 
             val breakIndex = if (targetSwing != null) {
                 (sweepCandleIdx + 1..closed.lastIndex).firstOrNull { idx ->
@@ -967,14 +966,20 @@ class DerivConnectionService : Service() {
             } else -1
 
             if (targetSwing == null || breakIndex < 0) {
+                h1MarketStructure[symbol] = if (h1Direction == "FALL") "BEARISH SWEEP" else "BULLISH SWEEP"
                 h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
                 h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-                if (orderBlocks[symbol]?.touched != true) {
-                    orderBlocks.remove(symbol)
-                    saveOrderBlockState(symbol)
-                }
+                orderBlocks.remove(symbol)
+                saveOrderBlockState(symbol)
                 return
             }
+
+            val structureLabel = if (h1Direction == "FALL") {
+                "BEARISH REVERSAL (BEARISH SWEEP → BEARISH H1 CHoCH)"
+            } else {
+                "BULLISH REVERSAL (BULLISH SWEEP → BULLISH H1 CHoCH)"
+            }
+            h1MarketStructure[symbol] = structureLabel
 
             val breakLevel = targetSwing.second
             val breakEpoch = closed[breakIndex].epoch
@@ -991,7 +996,7 @@ class DerivConnectionService : Service() {
                 h1SwingLowPrice[symbol] = sweepExtreme
                 h1SwingLowEpoch[symbol] = sweepEpoch
             }
-                        val currentOb = orderBlocks[symbol]
+            val currentOb = orderBlocks[symbol]
             if (currentOb != null && sweepEpoch < currentOb.h1SweepEpoch) {
                 return
             }
