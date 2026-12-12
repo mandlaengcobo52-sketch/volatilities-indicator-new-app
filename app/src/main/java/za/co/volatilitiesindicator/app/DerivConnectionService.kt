@@ -852,11 +852,13 @@ class DerivConnectionService : Service() {
         return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
     }
 
-    private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+        private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         synchronized(orderBlocks) {
             val ob = orderBlocks[symbol] ?: return
             if (ob.invalidated || ob.consumed || ob.touched) return
-            if (!quote.isFinite() || quote < ob.low || quote > ob.high) return
+            val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
+            if (!quote.isFinite() || quote < (ob.low - touchBuffer) || quote > (ob.high + touchBuffer)) return
+            
             val liveM15 = m15CandlesByIndex[symbol]?.lastOrNull()
             val liveH1 = candlesByIndex[symbol]?.lastOrNull()
             val touchEpoch = (liveM15?.epoch ?: liveH1?.epoch ?: epoch).takeIf { it > 0L }
@@ -903,13 +905,15 @@ class DerivConnectionService : Service() {
                             invalidatedNow = true
                             break
                         }
-                        if (!active.touched && candle.high >= active.low && candle.low <= active.high) {
+                        val touchBuffer = ((active.high - active.low) * 0.05).coerceAtLeast(0.0)
+                        if (!active.touched && candle.high >= (active.low - touchBuffer) && candle.low <= (active.high + touchBuffer)) {
                             active.touched = true
                             active.touchedEpoch = candle.epoch
                             active.touchedCandleHigh = candle.high
                             active.touchedCandleLow = candle.low
                             saveOrderBlockState(symbol)
                         }
+                        
                     }
                     if (invalidatedNow) {
                         orderBlocks.remove(symbol)
@@ -1066,9 +1070,10 @@ class DerivConnectionService : Service() {
                 )
                 break
             }
-        val created = foundOb ?: return
+                val created = foundOb ?: return
+        val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
         for (c in closed.drop(breakIndex + 1)) {
-            if (c.high >= created.low && c.low <= created.high) {
+            if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
                 created.touched = true
                 created.touchedEpoch = c.epoch
                 created.touchedCandleHigh = c.high
@@ -1103,10 +1108,26 @@ class DerivConnectionService : Service() {
         if (ob.consumed || ob.invalidated || candles.size < 4) return
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 3) return
-        val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
+                val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
         if (!ob.touched && lockedTouchEpoch > 0L) {
             ob.touched = true
             ob.touchedEpoch = lockedTouchEpoch
+        }
+        if (!ob.touched) {
+            val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
+            val m15Touch = closed.firstOrNull {
+                it.epoch >= (ob.identifiedEpoch + 3600L) &&
+                    it.high >= (ob.low - touchBuffer) &&
+                    it.low <= (ob.high + touchBuffer)
+            }
+            if (m15Touch != null) {
+                ob.touched = true
+                ob.touchedEpoch = m15Touch.epoch
+                ob.touchedCandleHigh = m15Touch.high
+                ob.touchedCandleLow = m15Touch.low
+                touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = m15Touch.epoch
+                saveOrderBlockState(symbol)
+            }
         }
         if (!ob.touched || ob.touchedEpoch <= 0L) return
         if (ob.chochEpoch == 0L) {
@@ -1120,22 +1141,28 @@ class DerivConnectionService : Service() {
                 saveOrderBlockState(symbol)
             }
         }
-                val recentM15 = closed.takeLast(32)
-        if (recentM15.size < 4) return
+        val afterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(96)
+        if (afterTouch.size < 2) return
         val m15Highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
         val m15Lows = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        for (i in 1 until recentM15.lastIndex) {
-            if (recentM15[i].high >= recentM15[i - 1].high && recentM15[i].high > recentM15[i + 1].high) {
-                m15Highs.add(i to recentM15[i].high)
+        for (i in 1 until afterTouch.lastIndex) {
+            if (afterTouch[i].high >= afterTouch[i - 1].high && afterTouch[i].high > afterTouch[i + 1].high) {
+                m15Highs.add(i to afterTouch[i].high)
             }
-            if (recentM15[i].low <= recentM15[i - 1].low && recentM15[i].low < recentM15[i + 1].low) {
-                m15Lows.add(i to recentM15[i].low)
+            if (afterTouch[i].low <= afterTouch[i - 1].low && afterTouch[i].low < afterTouch[i + 1].low) {
+                m15Lows.add(i to afterTouch[i].low)
+            }
+        }
+        if (afterTouch.size >= 2) {
+            if (ob.direction == "FALL" && afterTouch[0].low < afterTouch[1].low && m15Lows.none { it.first == 0 }) {
+                m15Lows.add(0, 0 to afterTouch[0].low)
+            } else if (ob.direction == "RISE" && afterTouch[0].high > afterTouch[1].high && m15Highs.none { it.first == 0 }) {
+                m15Highs.add(0, 0 to afterTouch[0].high)
             }
         }
         if (ob.chochEpoch == 0L) {
             val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
-            val maxSwingDistance = zoneHeight * 3.0
-
+            val maxSwingDistance = zoneHeight * 4.0
             val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
             var chochSwing: Pair<Int, Double>? = null
             var chochIdx = -1
