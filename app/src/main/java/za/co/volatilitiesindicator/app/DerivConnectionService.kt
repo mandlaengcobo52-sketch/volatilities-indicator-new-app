@@ -80,11 +80,9 @@ class DerivConnectionService : Service() {
     val candlesByIndex = ConcurrentHashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
     val m15CandlesByIndex = ConcurrentHashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
     val dailyLevels = ConcurrentHashMap(mapOf("R_10" to (0.0 to 0.0))).apply { clear() }
-
     val positions = ConcurrentHashMap(mapOf("init" to Position("init", "R_10", "RISE", "ORIGINAL", 0.0))).apply { clear() }
     val pendingRequests = ConcurrentHashMap(mapOf(0 to "")).apply { clear() }
     val orderBlocks = ConcurrentHashMap(mapOf("init" to OrderBlockState("RISE", 0.0, 0.0, 0L))).apply { clear() }
-
     val h1MarketStructure = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val h1SweepLevel = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val h1SweepTime = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -102,6 +100,8 @@ class DerivConnectionService : Service() {
     val freshChochEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val freshChochPrice = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val touchedOrderBlockEpochs = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
+    val invalidatedSweepEpochs = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
+    
 
     @Volatile var marketFeedConnected = false
     @Volatile var accountConnected = false
@@ -857,13 +857,23 @@ class DerivConnectionService : Service() {
             if (closed.size < 13) return
             val (highs, lows) = confirmedSwings(closed)
             
-            val active = orderBlocks[symbol]
+                        val active = orderBlocks[symbol]
             if (active != null) {
                 val isStaleSetup = active.h1SweepEpoch > 0L && (closed.last().epoch - active.h1SweepEpoch) > (48L * 3600L)
                 if (active.invalidated || active.high <= active.low || isStaleSetup) {
+                    val deadSweepEpoch = active.h1SweepEpoch
+                    if (deadSweepEpoch > 0L) invalidatedSweepEpochs[symbol] = deadSweepEpoch
                     orderBlocks.remove(symbol)
+                    if ((h1SweepTime[symbol] ?: 0L) == deadSweepEpoch) {
+                        h1MarketStructure.remove(symbol)
+                        h1SweepLevel.remove(symbol)
+                        h1SweepTime.remove(symbol)
+                        h1ChochLevel.remove(symbol)
+                        h1ChochTime.remove(symbol)
+                    }
                     saveOrderBlockState(symbol)
                 } else if (!active.consumed) {
+                    
                     val subsequentCandles = closed.filter { it.epoch > active.identifiedEpoch }
                     var invalidatedNow = false
                     for (candle in subsequentCandles) {
@@ -940,7 +950,9 @@ class DerivConnectionService : Service() {
             if (h1Direction.isBlank() || sweepCandleIdx < 0) return
             val sweepEpoch = closed[sweepCandleIdx].epoch
             if ((closed.last().epoch - sweepEpoch) > (48L * 3600L)) return
+            if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) return
             val activePos = positions.values.firstOrNull {
+                
                 it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
             }
             if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
@@ -1075,7 +1087,7 @@ class DerivConnectionService : Service() {
             ob.touched = true
             ob.touchedEpoch = lockedTouchEpoch
         }
-                if (!ob.touched || ob.touchedEpoch <= 0L) return
+        if (!ob.touched || ob.touchedEpoch <= 0L) return
         if (ob.chochEpoch == 0L) {
             val latestTouchM15 = closed.lastOrNull {
                 it.epoch >= ob.identifiedEpoch && it.high >= ob.low && it.low <= ob.high
