@@ -991,15 +991,13 @@ class DerivConnectionService : Service() {
                 h1SwingLowPrice[symbol] = sweepExtreme
                 h1SwingLowEpoch[symbol] = sweepEpoch
             }
-            val currentOb = orderBlocks[symbol]
+                        val currentOb = orderBlocks[symbol]
             if (currentOb != null && sweepEpoch < currentOb.h1SweepEpoch) {
                 return
             }
-            if (currentOb != null && currentOb.h1SweepEpoch == sweepEpoch && currentOb.identifiedEpoch == obCandle.epoch) {
+            if (currentOb != null && currentOb.h1SweepEpoch == sweepEpoch && !currentOb.invalidated) {
                 return
             }
-            
-
             val obSearchStart = (sweepCandleIdx - 3).coerceAtLeast(0)
             val obSearchFrom = sweepCandleIdx.coerceIn(obSearchStart, (breakIndex - 1).coerceAtLeast(obSearchStart))
             var foundOb: OrderBlockState? = null
