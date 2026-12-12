@@ -130,10 +130,11 @@ class MainActivity : Activity() {
                 if (sys.isNotEmpty()) return sys
             } catch (_: Exception) { }
 
-                                    val endpoints = listOf(
+        val endpoints = listOf(
                 "https://dns.google",
                 "https://cloudflare-dns.com"
             )
+                        
                                     
             for (ep in endpoints) {
                 try {
@@ -488,11 +489,11 @@ class MainActivity : Activity() {
                     else -> openUserProfile()
                 }
             } else {
-                val msg = result.optString("message", "")
-                val explicitlyInvalid = msg.contains("invalid", true) ||
-                    msg.contains("expired", true) ||
-                    msg.contains("unauthorized", true) ||
-                    msg.contains("not found", true)
+            val msg = result.optString("message", "")
+                val explicitlyInvalid = msg.contains("invalid token", true) ||
+                    msg.contains("session expired", true) ||
+                    msg.contains("unauthorized", true)
+                    
                 val cachedUserRaw = platformPrefs.getString("cached_user", "").orEmpty()
                                 if (!explicitlyInvalid && cachedUserRaw.isNotBlank()) {
                     val user = try { JSONObject(cachedUserRaw) } catch (_: Exception) { JSONObject() }
