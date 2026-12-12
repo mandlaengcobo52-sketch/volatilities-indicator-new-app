@@ -391,7 +391,7 @@ class DerivConnectionService : Service() {
             startForeground(NOTIFICATION_ID, buildNotification(if (accountConnected) "Deriv connected ($executionMode)" else "Background service active"))
         } catch (_: Throwable) { }
         acquireWakeLock()
-                if (intent?.action == ACTION_HEARTBEAT) {
+         if (intent?.action == ACTION_HEARTBEAT) {
             val nowSec = System.currentTimeMillis() / 1000L
             val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
             val ticksStale = newestTick <= 0L || (nowSec - newestTick) > 45L
@@ -399,15 +399,25 @@ class DerivConnectionService : Service() {
                 if (!client.isConnecting()) {
                     if (ticksStale && client.isConnected()) {
                         client.disconnectAccount()
+                        serviceHandler.postDelayed({ reconnectStoredSessionIfAllowed() }, 800L)
+                    } else {
+                        reconnectStoredSessionIfAllowed()
                     }
-                    reconnectStoredSessionIfAllowed()
                 }
             } else {
                 client.refreshHistoricalCandles()
+                positions.values
+                    .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
+                    .forEach { pollPositionSnapshot(it.contractId) }
+                indexes.forEach { sym ->
+                    m15CandlesByIndex[sym]?.let { evaluateFreshM15Choch(sym, it) }
+                    latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
+                }
             }
             scheduleWakeupHeartbeat()
             return START_STICKY
-                }
+                        }
+                        
         if (intent == null || intent.action == ACTION_BOOT_RECONNECT) {
             reconnectStoredSessionIfAllowed()
         } else {
