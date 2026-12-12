@@ -937,18 +937,27 @@ class DerivConnectionService : Service() {
             var sweepCandleIdx = -1
             var sweepExtreme = 0.0
 
-                        for (i in closed.lastIndex downTo 6) {
+            for (i in closed.lastIndex downTo 6) {
                 val c = closed[i]
 
-                val priorHigh = highs.lastOrNull { it.first < i - 1 }
-                if (priorHigh != null && c.high > priorHigh.second && closed[i - 1].high <= priorHigh.second) {
-                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex)).firstOrNull { idx -> closed[idx].close < priorHigh.second }
+                val sweptHigh = highs
+                    .filter { it.first < i - 1 }
+                    .asReversed()
+                    .firstOrNull { sh ->
+                        c.high > sh.second &&
+                            closed[i - 1].high <= sh.second &&
+                            (sh.first + 1 until i).none { idx -> closed[idx].high > sh.second }
+                    }
+
+                if (sweptHigh != null) {
+                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex))
+                        .firstOrNull { idx -> closed[idx].close < sweptHigh.second }
                     if (reclaimIdx != null) {
                         val extremeHigh = (i..reclaimIdx).maxOf { closed[it].high }
                         if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
                             h1Direction = "FALL"
                             setupMode = "REVERSAL"
-                            sweepLevel = priorHigh.second
+                            sweepLevel = sweptHigh.second
                             sweepCandleIdx = i
                             sweepExtreme = extremeHigh
                             break
@@ -956,32 +965,40 @@ class DerivConnectionService : Service() {
                     }
                 }
 
-                val priorLow = lows.lastOrNull { it.first < i - 1 }
-                if (priorLow != null && c.low < priorLow.second && closed[i - 1].low >= priorLow.second) {
-                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex)).firstOrNull { idx -> closed[idx].close > priorLow.second }
+                val sweptLow = lows
+                    .filter { it.first < i - 1 }
+                    .asReversed()
+                    .firstOrNull { sl ->
+                        c.low < sl.second &&
+                            closed[i - 1].low >= sl.second &&
+                            (sl.first + 1 until i).none { idx -> closed[idx].low < sl.second }
+                    }
+
+                if (sweptLow != null) {
+                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex))
+                        .firstOrNull { idx -> closed[idx].close > sweptLow.second }
                     if (reclaimIdx != null) {
                         val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
                         if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
                             h1Direction = "RISE"
                             setupMode = "REVERSAL"
-                            sweepLevel = priorLow.second
+                            sweepLevel = sweptLow.second
                             sweepCandleIdx = i
                             sweepExtreme = extremeLow
                             break
                         }
                     }
                 }
-                        }
+            }
+
             if (h1Direction.isBlank() || sweepCandleIdx < 0) return
             val sweepEpoch = closed[sweepCandleIdx].epoch
             if ((closed.last().epoch - sweepEpoch) > (48L * 3600L)) return
             if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) return
             val activePos = positions.values.firstOrNull {
-                
                 it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
             }
             if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
-            
 
             val existingOb = orderBlocks[symbol]
             if (existingOb != null && sweepEpoch > existingOb.h1SweepEpoch) {
@@ -992,8 +1009,11 @@ class DerivConnectionService : Service() {
             h1SweepLevel[symbol] = sweepLevel
             h1SweepTime[symbol] = sweepEpoch
 
-            val targetSwing = if (h1Direction == "FALL") lows.lastOrNull { it.first in 1 until sweepCandleIdx }
-            else highs.lastOrNull { it.first in 1 until sweepCandleIdx }
+            val targetSwing = if (h1Direction == "FALL") {
+                lows.lastOrNull { it.first in 1 until sweepCandleIdx }
+            } else {
+                highs.lastOrNull { it.first in 1 until sweepCandleIdx }
+            }
 
             val breakIndex = if (targetSwing != null) {
                 (sweepCandleIdx + 1..closed.lastIndex).firstOrNull { idx ->
@@ -1033,6 +1053,7 @@ class DerivConnectionService : Service() {
                 h1SwingLowPrice[symbol] = sweepExtreme
                 h1SwingLowEpoch[symbol] = sweepEpoch
             }
+
             val currentOb = orderBlocks[symbol]
             if (currentOb != null && sweepEpoch < currentOb.h1SweepEpoch) {
                 return
@@ -1040,8 +1061,9 @@ class DerivConnectionService : Service() {
             if (currentOb != null && currentOb.h1SweepEpoch == sweepEpoch && !currentOb.invalidated) {
                 return
             }
+
             val obSearchStart = (sweepCandleIdx - 3).coerceAtLeast(0)
-            val obSearchFrom = sweepCandleIdx.coerceIn(obSearchStart, (breakIndex - 1).coerceAtLeast(obSearchStart))
+            val obSearchFrom = (breakIndex - 1).coerceAtLeast(sweepCandleIdx)
             var foundOb: OrderBlockState? = null
             for (i in obSearchFrom downTo obSearchStart) {
                 val c = closed[i]
@@ -1070,32 +1092,30 @@ class DerivConnectionService : Service() {
                 )
                 break
             }
-                val created = foundOb ?: return
-        val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
-        for (c in closed.drop(breakIndex + 1)) {
-            if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
-                created.touched = true
-                created.touchedEpoch = c.epoch
-                created.touchedCandleHigh = c.high
-                created.touchedCandleLow = c.low
-                break
+
+            val created = foundOb ?: return
+            val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
+            for (c in closed.drop(breakIndex + 1)) {
+                if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
+                    created.touched = true
+                    created.touchedEpoch = c.epoch
+                    created.touchedCandleHigh = c.high
+                    created.touchedCandleLow = c.low
+                    break
+                }
             }
-        }
-        orderBlocks[symbol] = created
-        saveOrderBlockState(symbol)
-        if (created.touched) {
-            val m15List = m15CandlesByIndex[symbol]
-            if (!m15List.isNullOrEmpty()) {
-                evaluateFreshM15Choch(symbol, m15List)
-            }
-        }
+
+            orderBlocks[symbol] = created
             obStatus[symbol] = if (h1Direction == "FALL") {
                 "STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED"
             } else {
                 "STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED"
             }
-            freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
+            freshChochDirection.remove(symbol)
+            freshChochEpoch.remove(symbol)
+            freshChochPrice.remove(symbol)
             saveOrderBlockState(symbol)
+
             if (created.touched) {
                 m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             }
@@ -1108,7 +1128,8 @@ class DerivConnectionService : Service() {
         if (ob.consumed || ob.invalidated || candles.size < 4) return
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 3) return
-                val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
+
+        val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
         if (!ob.touched && lockedTouchEpoch > 0L) {
             ob.touched = true
             ob.touchedEpoch = lockedTouchEpoch
@@ -1129,13 +1150,15 @@ class DerivConnectionService : Service() {
                 saveOrderBlockState(symbol)
             }
         }
-                if (!ob.touched || ob.touchedEpoch <= 0L) return
+
+        if (!ob.touched || ob.touchedEpoch <= 0L) return
         val nowCheckSec = System.currentTimeMillis() / 1000L
         if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 7200L) {
             ob.invalidated = true
             saveOrderBlockState(symbol)
             return
         }
+
         val recentM15 = closed.takeLast(32)
         if (recentM15.size < 4) return
         val m15Highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
@@ -1148,9 +1171,10 @@ class DerivConnectionService : Service() {
                 m15Lows.add(i to recentM15[i].low)
             }
         }
+
         if (ob.chochEpoch == 0L) {
             val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
-            val maxSwingDistance = zoneHeight * 4.0
+            val maxSwingDistance = maxOf(zoneHeight * 4.0, ob.high * 0.0025)
             val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
             var chochSwing: Pair<Int, Double>? = null
             var chochIdx = -1
@@ -1173,7 +1197,7 @@ class DerivConnectionService : Service() {
                 }
             }
             if (chochSwing != null && chochIdx >= 0) {
-                val breakCandle = recentM15[chochIdx]          
+                val breakCandle = recentM15[chochIdx]
                 val nowSec = System.currentTimeMillis() / 1000L
                 val chochCloseEpoch = breakCandle.epoch + 900L
                 if ((nowSec - chochCloseEpoch) > 1800L) {
@@ -1194,11 +1218,17 @@ class DerivConnectionService : Service() {
                 saveOrderBlockState(symbol)
             }
         }
+
         if (ob.chochEpoch > 0L) {
             val nowSec = System.currentTimeMillis() / 1000L
             val chochCloseEpoch = ob.chochEpoch + 900L
             if ((nowSec - chochCloseEpoch) > 1800L) {
-                ob.invalidated = true
+                ob.chochEpoch = 0L
+                ob.chochPrice = 0.0
+                ob.chochClosePrice = 0.0
+                freshChochDirection.remove(symbol)
+                freshChochEpoch.remove(symbol)
+                freshChochPrice.remove(symbol)
                 saveOrderBlockState(symbol)
                 return
             }
@@ -1213,7 +1243,9 @@ class DerivConnectionService : Service() {
         val nowSec = System.currentTimeMillis() / 1000L
         val chochCloseEpoch = ob.chochEpoch + 900L
         if ((nowSec - chochCloseEpoch) > 1800L) {
-            ob.invalidated = true
+            ob.chochEpoch = 0L
+            ob.chochPrice = 0.0
+            ob.chochClosePrice = 0.0
             saveOrderBlockState(symbol)
             return
         }
@@ -1250,7 +1282,7 @@ class DerivConnectionService : Service() {
         if (!submitted) return
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
         val st2Name = "$dirWord H1 CHoCH"
-        
+
         val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
         fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
         positions.values.firstOrNull { it.originalId == originalId }?.apply {
@@ -1268,6 +1300,7 @@ class DerivConnectionService : Service() {
         savePositions()
     }
 // END DerivConnectionService.kt — PART 8 OF 10
+                    
 // START DerivConnectionService.kt — PART 9 OF 10
     private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
