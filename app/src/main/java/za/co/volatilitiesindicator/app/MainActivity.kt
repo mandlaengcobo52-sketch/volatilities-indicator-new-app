@@ -183,37 +183,49 @@ class MainActivity : Activity() {
     private val ink get() = if (darkInterface) Color.rgb(255, 214, 0) else Color.rgb(28, 39, 51)
     private val muted get() = if (darkInterface) Color.rgb(166, 184, 175) else Color.rgb(69, 90, 100)
 
-        override fun onCreate(savedInstanceState: Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
-            }
-        }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
-                val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-                if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
-                    val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                }
+                getSharedPreferences("vi_crash", MODE_PRIVATE).edit()
+                    .putString("last_crash", android.util.Log.getStackTraceString(throwable))
+                    .commit()
             } catch (_: Throwable) { }
-                }
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+
         darkInterface = settingsPrefs.getBoolean("dark_interface", true)
         autoTradingEnabled = settingsPrefs.getBoolean("auto_trading_enabled", true)
         executionMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
         platformToken = platformPrefs.getString("token", "").orEmpty()
         loadNotifications()
 
+        val lastCrash = getSharedPreferences("vi_crash", MODE_PRIVATE).getString("last_crash", "").orEmpty()
+        if (lastCrash.isNotBlank()) {
+            getSharedPreferences("vi_crash", MODE_PRIVATE).edit().remove("last_crash").apply()
+            AlertDialog.Builder(this)
+                .setTitle("Previous Crash Details")
+                .setMessage(lastCrash.take(1500))
+                .setPositiveButton("OK", null)
+                .show()
+        }
+
         if (platformToken.isNotBlank()) {
             verifyPlatformSession()
         } else {
             showPlatformAuthScreen(false, "")
         }
-    }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
+                }
+            } catch (_: Throwable) { }
+        }
+            }
+            
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -1503,11 +1515,26 @@ class MainActivity : Activity() {
         sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only · 10% Stake)") {})        
         sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% · +10% Step)") {})
         sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
-        sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
+                sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
             showAccountModeDialog()
         })
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val unrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
+            sCard.addView(settingRow("Background battery", if (unrestricted) "Unrestricted (24/7)" else "Tap to allow 24/7") {
+                try {
+                    val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (_: Throwable) {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (_: Throwable) { }
+                }
+            })
+        }
         body.addView(sCard)
-    }
 
     private fun showAccounts(body: LinearLayout) {
         body.addView(text("ACCOUNTS", 21f, cyan, true))
