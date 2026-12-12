@@ -1361,16 +1361,17 @@ class MainActivity : Activity() {
         }
 
         val capCard = card()
-        capCard.addView(text("2-DAY STARTING CAPITAL", 12f, cyan, true))
+        capCard.addView(text("DAILY STARTING CAPITAL (RESETS 00:00)", 12f, cyan, true))
         capCard.addView(text(formatMoney(dailyCapital, accountCurrency), 18f, blue, true))
         val isReal = executionMode.equals("REAL", true)
         capCard.addView(text("ACCOUNT MODE: $executionMode", 12f, if (isReal) green else yellow, true))
-        capCard.addView(text("ORIGINAL TRADE STAKE: 10% OF FIXED 2-DAY STARTING CAPITAL", 11f, cyan))
+        capCard.addView(text("ORIGINAL TRADE STAKE: 5% OF DAILY STARTING CAPITAL · 6H EXPIRY", 11f, cyan))
         capCard.addView(text("TRAILING STOP: ON · WAITING TRIGGER AT +20.0% PROFIT (+10% STEP)", 11f, green, true))
         body.addView(capCard)
 
         val ledgerCard = card()
-        ledgerCard.addView(text("3-DAY CYCLE PROFIT LEDGER", 12f, cyan, true))
+        ledgerCard.addView(text("DAILY PROFIT LEDGER (RESETS 00:00)", 12f, cyan, true))
+        
         val ledgerText = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
@@ -1473,19 +1474,19 @@ class MainActivity : Activity() {
         }
         updateTradeTabLive()
     }
-
-    private fun updateTradeTabLive() {
-        val ck = tradingDayKey.ifBlank { "CYCLE_${(System.currentTimeMillis() / 1000L) / (2L * 86400L)}" }
+        private fun updateTradeTabLive() {
+        val ck = tradingDayKey.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
         val openBal = tradePrefs.getFloat("cycle_open_$ck", dailyCapital.toFloat()).toDouble()
         val cycleClosedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
         val cycleOpenPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
         tradeLedgerView?.text = buildString {
-            appendLine("CYCLE KEY: $ck")
-            appendLine("2-DAY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
-            appendLine("CYCLE CLOSED P/L: ${formatSignedMoney(cycleClosedPl)}")
-            appendLine("CYCLE OPEN P/L: ${formatSignedMoney(cycleOpenPl)}")
+            appendLine("TRADING DATE: $ck")
+            appendLine("DAILY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
+            appendLine("DAILY CLOSED P/L: ${formatSignedMoney(cycleClosedPl)}")
+            appendLine("DAILY OPEN P/L: ${formatSignedMoney(cycleOpenPl)}")
             append("CURRENT BALANCE: ${formatMoney(availableBalance, accountCurrency)}")
         }
+        
         positions.values.forEach { p ->
             val pct = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
             tradePlViews[p.localId]?.apply {
@@ -1525,7 +1526,7 @@ class MainActivity : Activity() {
             connectionService?.setAutoTrading(autoTradingEnabled)
             render()
         })
-        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only · 10% Stake)") {})        
+        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only · 5% Stake · 6H)") {})
         sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% · +10% Step)") {})
         sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
                 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
