@@ -1528,13 +1528,14 @@ class MainActivity : Activity() {
                     }
                     startActivity(intent)
                 } catch (_: Throwable) {
-                    try {
+                                        try {
                         startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                     } catch (_: Throwable) { }
                 }
             })
         }
         body.addView(sCard)
+    }
 
     private fun showAccounts(body: LinearLayout) {
         body.addView(text("ACCOUNTS", 21f, cyan, true))
