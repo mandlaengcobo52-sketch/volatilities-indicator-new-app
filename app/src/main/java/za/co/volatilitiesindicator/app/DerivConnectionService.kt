@@ -1120,39 +1120,34 @@ class DerivConnectionService : Service() {
                 saveOrderBlockState(symbol)
             }
         }
-        val afterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(96)
-        if (afterTouch.size < 2) return
+                val recentM15 = closed.takeLast(32)
+        if (recentM15.size < 4) return
         val m15Highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
         val m15Lows = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        for (i in 1 until afterTouch.lastIndex) {
-            if (afterTouch[i].high >= afterTouch[i - 1].high && afterTouch[i].high > afterTouch[i + 1].high) {
-                m15Highs.add(i to afterTouch[i].high)
+        for (i in 1 until recentM15.lastIndex) {
+            if (recentM15[i].high >= recentM15[i - 1].high && recentM15[i].high > recentM15[i + 1].high) {
+                m15Highs.add(i to recentM15[i].high)
             }
-            if (afterTouch[i].low <= afterTouch[i - 1].low && afterTouch[i].low < afterTouch[i + 1].low) {
-                m15Lows.add(i to afterTouch[i].low)
-            }
-        }
-        if (afterTouch.size >= 2) {
-            if (ob.direction == "FALL" && afterTouch[0].low < afterTouch[1].low && m15Lows.none { it.first == 0 }) {
-                m15Lows.add(0, 0 to afterTouch[0].low)
-            } else if (ob.direction == "RISE" && afterTouch[0].high > afterTouch[1].high && m15Highs.none { it.first == 0 }) {
-                m15Highs.add(0, 0 to afterTouch[0].high)
+            if (recentM15[i].low <= recentM15[i - 1].low && recentM15[i].low < recentM15[i + 1].low) {
+                m15Lows.add(i to recentM15[i].low)
             }
         }
         if (ob.chochEpoch == 0L) {
             val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
-            val maxSwingDistance = zoneHeight * 4.0
+            val maxSwingDistance = zoneHeight * 3.0
 
             val internalSwings = if (ob.direction == "FALL") m15Lows else m15Highs
             var chochSwing: Pair<Int, Double>? = null
             var chochIdx = -1
             for (sw in internalSwings.asReversed()) {
-                val swCandle = afterTouch[sw.first]
+                val swCandle = recentM15[sw.first]
+                if (swCandle.epoch < (ob.touchedEpoch - 3600L)) continue
                 val swingNearZone = sw.second >= (ob.low - maxSwingDistance) && sw.second <= (ob.high + maxSwingDistance)
                 if (!swingNearZone) continue
-                val brkIdx = (sw.first + 1..afterTouch.lastIndex).firstOrNull { idx ->
-                    val candidate = afterTouch[idx]
-                    candidate.epoch > swCandle.epoch &&
+                val brkIdx = (sw.first + 1..recentM15.lastIndex).firstOrNull { idx ->
+                    val candidate = recentM15[idx]
+                    candidate.epoch >= ob.touchedEpoch &&
+                        candidate.epoch > swCandle.epoch &&
                         if (ob.direction == "FALL") candidate.close < sw.second
                         else candidate.close > sw.second
                 }
@@ -1162,8 +1157,8 @@ class DerivConnectionService : Service() {
                     break
                 }
             }
-                        if (chochSwing != null && chochIdx >= 0) {
-                val breakCandle = afterTouch[chochIdx]
+            if (chochSwing != null && chochIdx >= 0) {
+                val breakCandle = recentM15[chochIdx]          
                 val nowSec = System.currentTimeMillis() / 1000L
                 val chochCloseEpoch = breakCandle.epoch + 900L
                 if ((nowSec - chochCloseEpoch) > 1800L) {
