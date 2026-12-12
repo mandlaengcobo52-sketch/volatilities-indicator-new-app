@@ -780,11 +780,14 @@ class DerivConnectionService : Service() {
 // END DerivConnectionService.kt — PART 5 OF 10
 
 // START DerivConnectionService.kt — PART 6 OF 10
-    // =========================================================================
-    // 6-STAGE REVERSAL ENGINE (10% STAKE · 2-DAY CYCLE · FULL AUDIT)
-    // =========================================================================
+// =========================================================================   
+// 6-STAGE REVERSAL ENGINE (5% STAKE · DAILY 00:00 RESET · 6H EXPIRY)
+// =========================================================================
+    private fun utcDayKey(epochSeconds: Long): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return fmt.format(java.util.Date(epochSeconds * 1000L))
+    }
     
-    private fun utcDayKey(epochSeconds: Long): String = "CYCLE_${epochSeconds / (2L * 86400L)}"
     private fun roundStake(value: Double): Double =
         BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
 
@@ -988,11 +991,14 @@ class DerivConnectionService : Service() {
                 h1SwingLowPrice[symbol] = sweepExtreme
                 h1SwingLowEpoch[symbol] = sweepEpoch
             }
-
             val currentOb = orderBlocks[symbol]
-            if (currentOb != null && !currentOb.invalidated && currentOb.h1SweepEpoch == sweepEpoch) {
+            if (currentOb != null && sweepEpoch < currentOb.h1SweepEpoch) {
                 return
             }
+            if (currentOb != null && currentOb.h1SweepEpoch == sweepEpoch && currentOb.identifiedEpoch == obCandle.epoch) {
+                return
+            }
+            
 
             val obSearchStart = (sweepCandleIdx - 3).coerceAtLeast(0)
             val obSearchFrom = sweepCandleIdx.coerceIn(obSearchStart, (breakIndex - 1).coerceAtLeast(obSearchStart))
@@ -1114,8 +1120,15 @@ class DerivConnectionService : Service() {
                     break
                 }
             }
-            if (chochSwing != null && chochIdx > 0) {
+                        if (chochSwing != null && chochIdx >= 0) {
                 val breakCandle = afterTouch[chochIdx]
+                val nowSec = System.currentTimeMillis() / 1000L
+                val chochCloseEpoch = breakCandle.epoch + 900L
+                if ((nowSec - chochCloseEpoch) > 1800L) {
+                    ob.invalidated = true
+                    saveOrderBlockState(symbol)
+                    return
+                }
                 ob.m15SwingPrice = chochSwing.second
                 ob.m15SwingEpoch = breakCandle.epoch
                 ob.chochPrice = chochSwing.second
@@ -1130,15 +1143,29 @@ class DerivConnectionService : Service() {
             }
         }
         if (ob.chochEpoch > 0L) {
-            evaluateOriginalEntries(symbol, latestPrices[symbol] ?: closed.last().close)
+            val nowSec = System.currentTimeMillis() / 1000L
+            val chochCloseEpoch = ob.chochEpoch + 900L
+            if ((nowSec - chochCloseEpoch) > 1800L) {
+                ob.invalidated = true
+                saveOrderBlockState(symbol)
+                return
+            }
+            evaluateOriginalEntries(symbol, latestPrices[symbol] ?: return)
         }
     }
 
     private fun evaluateOriginalEntries(symbol: String, quote: Double) {
-        if (!autoTradingEnabled || !accountConnected || dailyCapital <= 0.0 || !quote.isFinite()) return
+        if (!autoTradingEnabled || !accountConnected || quote <= 0.0) return
         val ob = orderBlocks[symbol] ?: return
         if (ob.consumed || ob.invalidated || ob.chochEpoch <= 0L) return
-        val setupKey = "$symbol|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
+        val nowSec = System.currentTimeMillis() / 1000L
+        val chochCloseEpoch = ob.chochEpoch + 900L
+        if ((nowSec - chochCloseEpoch) > 1800L) {
+            ob.invalidated = true
+            saveOrderBlockState(symbol)
+            return
+        }
+        val setupKey = "$symbol|${ob.direction}|${ob.identifiedEpoch}|${ob.chochEpoch}"
         if (setupKey in consumedEngineSignals) {
             ob.consumed = true
             saveOrderBlockState(symbol)
@@ -1147,9 +1174,9 @@ class DerivConnectionService : Service() {
         val today = utcDayKey(System.currentTimeMillis() / 1000L)
         if (positions.values.any {
             it.symbol == symbol && it.status != "CLOSED" &&
-                !it.status.startsWith("ERROR") && it.status !in setOf("BUY FAILED", "PROPOSAL FAILED")
+                !it.status.startsWith("ERROR") && !it.trailingCloseRejected
         }) return
-        val stake = roundStake(dailyCapital * 0.10)
+        val stake = roundStake(dailyCapital * 0.05)
         if (stake <= 0.0 || availableBalance + 0.000001 < stake) return
         val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
         val submitted = openPosition(
@@ -1234,10 +1261,11 @@ class DerivConnectionService : Service() {
             .put("basis", "stake")
             .put("contract_type", contractType)
             .put("currency", accountCurrency)
-            .put("duration", 2)
-            .put("duration_unit", "d")
+            .put("duration", 6)
+            .put("duration_unit", "h")
             .put("underlying_symbol", symbol)
             .put("req_id", req)
+            
         if (!client.send(proposal)) {
             pendingRequests.remove(req)
             positions.remove(localId)
