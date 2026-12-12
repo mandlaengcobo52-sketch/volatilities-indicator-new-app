@@ -454,7 +454,7 @@ class MainActivity : Activity() {
                 val tokenKey = if (savedMode == "REAL") "real_token" else "demo_token"
                 val hasSavedDerivToken = oauthPrefs.getString(tokenKey, "").orEmpty().isNotBlank()
 
-                                platformPrefs.edit().putString("cached_user", user.toString()).apply()
+                platformPrefs.edit().putString("cached_user", user.toString()).apply()
                 when (platformUserRole) {
                     "admin" -> {
                         if (hasSavedDerivToken) {
