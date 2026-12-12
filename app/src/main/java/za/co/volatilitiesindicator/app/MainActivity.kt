@@ -1207,9 +1207,9 @@ class MainActivity : Activity() {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
 
-                val isRevStructure = h1Structure.startsWith("BULLISH REVERSAL") || h1Structure.startsWith("BEARISH REVERSAL")
-        val h1Bull = h1Structure.startsWith("BULLISH REVERSAL")
-        val h1Bear = h1Structure.startsWith("BEARISH REVERSAL")
+        val isRevStructure = h1Structure.startsWith("BULLISH") || h1Structure.startsWith("BEARISH")
+        val h1Bull = h1Structure.startsWith("BULLISH")
+        val h1Bear = h1Structure.startsWith("BEARISH")
         val obUnconsumed = ob != null && !ob.invalidated && !ob.consumed && ob.setupMode == "REVERSAL"
         val obRunningThis = runningPos != null && ob != null && !ob.invalidated && ob.consumed
         val obActive = obUnconsumed || obRunningThis
@@ -1232,7 +1232,7 @@ class MainActivity : Activity() {
 
         val showBlueRunning = runningPos != null && !hasNewSetupBuilding
         val step1Done = showBlueRunning || ((isRevStructure || obUnconsumed) && (h1SweepLevel[symbol] ?: 0.0) > 0.0)
-        val step2Done = showBlueRunning || ((isRevStructure || obUnconsumed) && (h1ChochLevel[symbol] ?: 0.0) > 0.0)
+        val step2Done = showBlueRunning || (((h1Structure.contains("REVERSAL")) || obUnconsumed) && (h1ChochLevel[symbol] ?: 0.0) > 0.0) 
         val step3Done = showBlueRunning || obUnconsumed
         val step4Done = showBlueRunning || (obUnconsumed && ob!!.touched)
         val step5Done = showBlueRunning || (obUnconsumed && ob!!.chochEpoch > 0L)
