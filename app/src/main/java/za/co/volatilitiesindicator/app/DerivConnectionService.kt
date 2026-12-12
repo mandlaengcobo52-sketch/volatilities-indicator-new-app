@@ -49,7 +49,9 @@ class DerivConnectionService : Service() {
     private var activePlatformUserId: String = ""
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    
 
     private val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
     private val serviceHandler = Handler(Looper.getMainLooper())
@@ -389,14 +391,23 @@ class DerivConnectionService : Service() {
             startForeground(NOTIFICATION_ID, buildNotification(if (accountConnected) "Deriv connected ($executionMode)" else "Background service active"))
         } catch (_: Throwable) { }
         acquireWakeLock()
-        if (intent?.action == ACTION_HEARTBEAT) {
-            client.refreshHistoricalCandles()
-            if (!accountConnected && !client.isConnected() && !client.isConnecting()) {
-                reconnectStoredSessionIfAllowed()
+                if (intent?.action == ACTION_HEARTBEAT) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
+            val ticksStale = newestTick <= 0L || (nowSec - newestTick) > 45L
+            if (!accountConnected || !client.isConnected() || ticksStale) {
+                if (!client.isConnecting()) {
+                    if (ticksStale && client.isConnected()) {
+                        client.disconnectAccount()
+                    }
+                    reconnectStoredSessionIfAllowed()
+                }
+            } else {
+                client.refreshHistoricalCandles()
             }
             scheduleWakeupHeartbeat()
             return START_STICKY
-        }
+                }
         if (intent == null || intent.action == ACTION_BOOT_RECONNECT) {
             reconnectStoredSessionIfAllowed()
         } else {
@@ -1524,20 +1535,38 @@ tradePrefs.edit()
     // =========================================================================
     // LIFECYCLE, WAKELOCK, NETWORK RECOVERY & TRADE VIBRATION ALERTS
     // =========================================================================
-    private fun acquireWakeLock() {
+        private fun acquireWakeLock() {
         try {
-            if (wakeLock?.isHeld == true) return
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VolatilitiesIndicator::DerivWebSocketWakeLock").apply {
-                setReferenceCounted(false)
-                acquire()
+            if (wakeLock?.isHeld != true) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VolatilitiesIndicator::DerivWebSocketWakeLock")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } catch (_: Exception) {}
+        try {
+            if (wifiLock?.isHeld != true) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "VolatilitiesIndicator::DerivWifiLock")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
             }
         } catch (_: Exception) {}
     }
 
     private fun releaseWakeLock() {
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {} finally { wakeLock = null }
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {} finally { wifiLock = null }
     }
+    
 
     private fun registerNetworkCallback() {
         try {
@@ -1561,6 +1590,11 @@ tradePrefs.edit()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        scheduleWakeupHeartbeat()
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
         serviceHandler.removeCallbacks(candleRefreshTask)
@@ -1651,7 +1685,7 @@ tradePrefs.edit()
             } else {
                 @Suppress("DEPRECATION") Notification.Builder(this)
             }
-                        @Suppress("DEPRECATION")
+                @Suppress("DEPRECATION")
             val alert = builder
                 .setSmallIcon(R.drawable.volatilities_indicator_logo)
                 .setContentTitle(title)
