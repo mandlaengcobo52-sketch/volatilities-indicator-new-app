@@ -946,7 +946,7 @@ class DerivConnectionService : Service() {
             if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
             
 
-                        val existingOb = orderBlocks[symbol]
+            val existingOb = orderBlocks[symbol]
             if (existingOb != null && sweepEpoch > existingOb.h1SweepEpoch) {
                 orderBlocks.remove(symbol)
                 saveOrderBlockState(symbol)
@@ -1033,18 +1033,24 @@ class DerivConnectionService : Service() {
                 )
                 break
             }
-
-            val created = foundOb ?: return
-            for (c in closed.drop(breakIndex + 1)) {
-                if (c.high >= created.low && c.low <= created.high) {
-                    created.touched = true
-                    created.touchedEpoch = c.epoch
-                    created.touchedCandleHigh = c.high
-                    created.touchedCandleLow = c.low
-                    break
-                }
+        val created = foundOb ?: return
+        for (c in closed.drop(breakIndex + 1)) {
+            if (c.high >= created.low && c.low <= created.high) {
+                created.touched = true
+                created.touchedEpoch = c.epoch
+                created.touchedCandleHigh = c.high
+                created.touchedCandleLow = c.low
+                break
             }
-            orderBlocks[symbol] = created
+        }
+        orderBlocks[symbol] = created
+        saveOrderBlockState(symbol)
+        if (created.touched) {
+            val m15List = m15CandlesByIndex[symbol]
+            if (!m15List.isNullOrEmpty()) {
+                evaluateFreshM15Choch(symbol, m15List)
+            }
+        }
             obStatus[symbol] = if (h1Direction == "FALL") {
                 "STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED"
             } else {
