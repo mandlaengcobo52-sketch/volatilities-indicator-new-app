@@ -1129,35 +1129,23 @@ class DerivConnectionService : Service() {
                 saveOrderBlockState(symbol)
             }
         }
-        if (!ob.touched || ob.touchedEpoch <= 0L) return
-        if (ob.chochEpoch == 0L) {
-            val latestTouchM15 = closed.lastOrNull {
-                it.epoch >= ob.identifiedEpoch && it.high >= ob.low && it.low <= ob.high
-            }
-            if (latestTouchM15 != null && latestTouchM15.epoch > ob.touchedEpoch) {
-                ob.touchedEpoch = latestTouchM15.epoch
-                ob.touchedCandleHigh = latestTouchM15.high
-                ob.touchedCandleLow = latestTouchM15.low
-                saveOrderBlockState(symbol)
-            }
+                if (!ob.touched || ob.touchedEpoch <= 0L) return
+        val nowCheckSec = System.currentTimeMillis() / 1000L
+        if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 7200L) {
+            ob.invalidated = true
+            saveOrderBlockState(symbol)
+            return
         }
-        val afterTouch = closed.filter { it.epoch >= ob.touchedEpoch }.takeLast(96)
-        if (afterTouch.size < 2) return
+        val recentM15 = closed.takeLast(32)
+        if (recentM15.size < 4) return
         val m15Highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
         val m15Lows = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        for (i in 1 until afterTouch.lastIndex) {
-            if (afterTouch[i].high >= afterTouch[i - 1].high && afterTouch[i].high > afterTouch[i + 1].high) {
-                m15Highs.add(i to afterTouch[i].high)
+        for (i in 1 until recentM15.lastIndex) {
+            if (recentM15[i].high >= recentM15[i - 1].high && recentM15[i].high > recentM15[i + 1].high) {
+                m15Highs.add(i to recentM15[i].high)
             }
-            if (afterTouch[i].low <= afterTouch[i - 1].low && afterTouch[i].low < afterTouch[i + 1].low) {
-                m15Lows.add(i to afterTouch[i].low)
-            }
-        }
-        if (afterTouch.size >= 2) {
-            if (ob.direction == "FALL" && afterTouch[0].low < afterTouch[1].low && m15Lows.none { it.first == 0 }) {
-                m15Lows.add(0, 0 to afterTouch[0].low)
-            } else if (ob.direction == "RISE" && afterTouch[0].high > afterTouch[1].high && m15Highs.none { it.first == 0 }) {
-                m15Highs.add(0, 0 to afterTouch[0].high)
+            if (recentM15[i].low <= recentM15[i - 1].low && recentM15[i].low < recentM15[i + 1].low) {
+                m15Lows.add(i to recentM15[i].low)
             }
         }
         if (ob.chochEpoch == 0L) {
