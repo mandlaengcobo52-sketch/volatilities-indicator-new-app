@@ -384,7 +384,10 @@ class DerivConnectionService : Service() {
         scheduleWakeupHeartbeat()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification(if (accountConnected) "Deriv connected ($executionMode)" else "Background service active"))
+        } catch (_: Throwable) { }
         acquireWakeLock()
         if (intent?.action == ACTION_HEARTBEAT) {
             client.refreshHistoricalCandles()
@@ -404,22 +407,29 @@ class DerivConnectionService : Service() {
         return START_STICKY
     }
 
-    private fun scheduleWakeupHeartbeat() {
+        private fun scheduleWakeupHeartbeat() {
         try {
             val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
             val i = Intent(this, DerivConnectionService::class.java).apply { action = ACTION_HEARTBEAT }
-            val pi = PendingIntent.getService(
-                this, 7402, i,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    this, 7402, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    this, 7402, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
             val triggerAt = android.os.SystemClock.elapsedRealtime() + 60_000L
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.setAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
             } else {
                 am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
             }
-        } catch (_: Exception) { }
-    }
+        } catch (_: Throwable) { }
+        }
 
     private fun reconnectStoredSessionIfAllowed() {
         val platformToken = platformPrefs.getString("token", "").orEmpty()
