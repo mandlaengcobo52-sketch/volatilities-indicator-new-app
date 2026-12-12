@@ -185,9 +185,20 @@ class MainActivity : Activity() {
 
         override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                try {
+                    val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (_: Exception) { }
             }
         }
         darkInterface = settingsPrefs.getBoolean("dark_interface", true)
@@ -443,6 +454,7 @@ class MainActivity : Activity() {
                 val tokenKey = if (savedMode == "REAL") "real_token" else "demo_token"
                 val hasSavedDerivToken = oauthPrefs.getString(tokenKey, "").orEmpty().isNotBlank()
 
+                                platformPrefs.edit().putString("cached_user", user.toString()).apply()
                 when (platformUserRole) {
                     "admin" -> {
                         if (hasSavedDerivToken) {
@@ -463,13 +475,30 @@ class MainActivity : Activity() {
                     else -> openUserProfile()
                 }
             } else {
-                platformToken = ""
-                platformPrefs.edit().remove("token").apply()
-                showPlatformAuthScreen(false, result.optString("message", "Please sign in."))
+                val msg = result.optString("message", "")
+                val explicitlyInvalid = msg.contains("invalid", true) ||
+                    msg.contains("expired", true) ||
+                    msg.contains("unauthorized", true) ||
+                    msg.contains("not found", true)
+                val cachedUserRaw = platformPrefs.getString("cached_user", "").orEmpty()
+                if (!explicitlyInvalid && cachedUserRaw.isNotBlank()) {
+                    val user = try { JSONObject(cachedUserRaw) } catch (_: Exception) { JSONObject() }
+                    platformUser = user
+                    platformUserName = user.optString("full_name", "")
+                    platformUserRole = user.optString("role", "admin").lowercase(Locale.US)
+                    platformAuthenticated = true
+                    bindDerivService()
+                    selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
+                    render()
+                } else {
+                platformToken = token
+                platformPrefs.edit().putString("token", token).putString("cached_user", user.toString()).apply()
+                platformUser = user
+                    
+                }
             }
         }
     }
-
     private fun showLoadingScreen(message: String) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
