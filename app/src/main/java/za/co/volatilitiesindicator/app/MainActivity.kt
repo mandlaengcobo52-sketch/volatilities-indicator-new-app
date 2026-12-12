@@ -481,7 +481,7 @@ class MainActivity : Activity() {
                     msg.contains("unauthorized", true) ||
                     msg.contains("not found", true)
                 val cachedUserRaw = platformPrefs.getString("cached_user", "").orEmpty()
-                if (!explicitlyInvalid && cachedUserRaw.isNotBlank()) {
+                                if (!explicitlyInvalid && cachedUserRaw.isNotBlank()) {
                     val user = try { JSONObject(cachedUserRaw) } catch (_: Exception) { JSONObject() }
                     platformUser = user
                     platformUserName = user.optString("full_name", "")
@@ -491,11 +491,10 @@ class MainActivity : Activity() {
                     selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
                     render()
                 } else {
-                platformToken = token
-                platformPrefs.edit().putString("token", token).putString("cached_user", user.toString()).apply()
-                platformUser = user
-                    
-                }
+                    platformToken = ""
+                    platformPrefs.edit().remove("token").remove("cached_user").apply()
+                    showPlatformAuthScreen(false, msg.ifBlank { "Please sign in." })
+                                }
             }
         }
     }
