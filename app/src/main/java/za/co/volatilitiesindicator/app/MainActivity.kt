@@ -1233,14 +1233,13 @@ class MainActivity : Activity() {
 
         val showBlueRunning = runningPos != null && !hasNewSetupBuilding
         val step1Done = showBlueRunning || ((isRevStructure || obUnconsumed) && (h1SweepLevel[symbol] ?: 0.0) > 0.0)
-        val step2Done = showBlueRunning || (((h1Structure.contains("REVERSAL")) || obUnconsumed) && (h1ChochLevel[symbol] ?: 0.0) > 0.0) 
+        val step2Done = showBlueRunning || (((h1Structure.contains("REVERSAL")) || obUnconsumed) && (h1ChochLevel[symbol] ?: 0.0) > 0.0)
         val step3Done = showBlueRunning || obUnconsumed
         val step4Done = showBlueRunning || (obUnconsumed && ob!!.touched)
         val step5Done = showBlueRunning || (obUnconsumed && ob!!.chochEpoch > 0L)
-        val step6Done = runningPos != null
-        
+        val step6Done = showBlueRunning
+
         val activeStageColor = if (showBlueRunning) blue else green
-        
         val sideWord = if (dirLabel == "NEUTRAL") "" else "$dirLabel "
 
         val sweepText = if (step1Done) {
@@ -1255,7 +1254,7 @@ class MainActivity : Activity() {
             "WAITING FOR 1H CHoCH CLOSE"
         }
 
-                val obText = if (step3Done) {
+        val obText = if (step3Done) {
             if (ob != null) {
                 "$modeLabel ${sideWord}1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · ORIGIN ${formatDateTime(ob.originEpoch)}"
             } else {
@@ -1292,7 +1291,8 @@ class MainActivity : Activity() {
             "WAITING"
         }
         val execText = when {
-            runningPos != null -> "TRADE IS RUNNING · ${sideWord}${runningPos.direction} (${formatStake(runningPos.stake)})"
+            showBlueRunning -> "TRADE IS RUNNING · ${sideWord}${runningPos!!.direction} (${formatStake(runningPos.stake)})"
+            hasNewSetupBuilding -> "WAITING (PREVIOUS ${runningPos!!.direction} TRADE RUNNING)"
             step5Done && !autoTradingEnabled -> "READY ($dirLabel) · AUTO TRADING OFF"
             step5Done -> "READY TO EXECUTE ${sideWord}${ob?.direction.orEmpty()}"
             else -> "WAITING"
@@ -1330,7 +1330,7 @@ class MainActivity : Activity() {
             "3. ${sideWord}1H OB [${if (step3Done) "✓" else " "}] $obText" to (step3Done || showBlueRunning),
             "4. ${sideWord}TOUCH 1H OB [${if (step4Done) "✓" else " "}] $touchText" to (step4Done || showBlueRunning),
             "5. ${sideWord}CHoCH ON 15M [${if (step5Done) "✓" else " "}] $choch15Text" to (step5Done || showBlueRunning),
-            "6. ${sideWord}EXECUTION [${if (step6Done) "✓" else " "}] $execText" to (step6Done || showBlueRunning)
+            "6. ${sideWord}EXECUTION [${if (step6Done) "✓" else " "}] $execText" to step6Done
         )
         items.forEach { (lineText, done) ->
             box.addView(TextView(this).apply {
