@@ -378,19 +378,47 @@ class DerivConnectionService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        client.requestHistoricalCandles()
+                client.requestHistoricalCandles()
         serviceHandler.removeCallbacks(candleRefreshTask)
         serviceHandler.postDelayed(candleRefreshTask, 15_000L)
+        scheduleWakeupHeartbeat()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        acquireWakeLock()
+        if (intent?.action == ACTION_HEARTBEAT) {
+            client.refreshHistoricalCandles()
+            if (!accountConnected && !client.isConnected() && !client.isConnecting()) {
+                reconnectStoredSessionIfAllowed()
+            }
+            scheduleWakeupHeartbeat()
+            return START_STICKY
+        }
         if (intent == null || intent.action == ACTION_BOOT_RECONNECT) {
             reconnectStoredSessionIfAllowed()
         } else {
             val requestedOwner = intent.getStringExtra(EXTRA_PLATFORM_USER_ID).orEmpty()
             if (requestedOwner.isNotBlank()) setPlatformUser(requestedOwner)
         }
+        scheduleWakeupHeartbeat()
         return START_STICKY
+    }
+
+    private fun scheduleWakeupHeartbeat() {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+            val i = Intent(this, DerivConnectionService::class.java).apply { action = ACTION_HEARTBEAT }
+            val pi = PendingIntent.getService(
+                this, 7402, i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val triggerAt = android.os.SystemClock.elapsedRealtime() + 60_000L
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        } catch (_: Exception) { }
     }
 
     private fun reconnectStoredSessionIfAllowed() {
@@ -1615,6 +1643,7 @@ const val CHANNEL_ID = "deriv_connection_service"
 const val TRADE_CHANNEL_ID = "trade_execution_alerts"
 const val NOTIFICATION_ID = 7401
 const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
 }
 }
 // END DerivConnectionService.kt — PART 10 OF 10
