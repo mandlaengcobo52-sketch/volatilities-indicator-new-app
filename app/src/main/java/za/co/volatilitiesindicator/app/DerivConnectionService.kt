@@ -1230,7 +1230,7 @@ val (highs, lows) = confirmedSwings(closed)
                 return
             }
 
-            val obSearchStart = (sweepCandleIdx - 3).coerceAtLeast(0)
+                        val obSearchStart = (sweepCandleIdx - 4).coerceAtLeast(0)
             val obSearchFrom = (breakIndex - 1).coerceAtLeast(sweepCandleIdx)
             var foundOb: OrderBlockState? = null
             for (i in obSearchFrom downTo obSearchStart) {
@@ -1261,7 +1261,33 @@ val (highs, lows) = confirmedSwings(closed)
                 break
             }
 
-                        val created = foundOb ?: return
+            // Fallback: if the sweep candle itself wicked the liquidity and closed in the reversal direction, use the sweep candle as the rejection OB
+            if (foundOb == null && sweepCandleIdx in closed.indices) {
+                val sweepCandle = closed[sweepCandleIdx]
+                val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.close > sweepCandle.high else later.close < sweepCandle.low
+                }
+                if (!closedThrough) {
+                    foundOb = OrderBlockState(
+                        direction = h1Direction,
+                        low = sweepCandle.low,
+                        high = sweepCandle.high,
+                        identifiedEpoch = breakEpoch,
+                        originEpoch = sweepCandle.epoch,
+                        setupMode = setupMode,
+                        marketStructure = structureLabel,
+                        h1SweepPrice = sweepLevel,
+                        h1SweepEpoch = sweepEpoch,
+                        h1ChochPrice = breakLevel,
+                        h1ChochEpoch = breakEpoch,
+                        h1BosPrice = breakLevel,
+                        h1BosEpoch = breakEpoch
+                    )
+                }
+            }
+
+            val created = foundOb ?: return
+            
             val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
             for (c in closed.drop(breakIndex + 1)) {
                 if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
