@@ -1518,7 +1518,6 @@ class MainActivity : Activity() {
         }
         updateTradeTabLive()
     }
-            }
 
     private val tradeTimeViews = HashMap<String, TextView>()
 
