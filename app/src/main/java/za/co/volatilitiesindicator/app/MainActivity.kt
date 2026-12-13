@@ -1269,8 +1269,7 @@ class MainActivity : Activity() {
 
         body.addView(idxCard)
         updateIndexCardLive(symbol)
-            
-
+        }
         body.addView(space(10))
         val dlCard = card()
         dlCard.addView(text("DOWNLOAD ANDROID APP", 13f, green, true))
