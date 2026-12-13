@@ -829,7 +829,7 @@ class DerivConnectionService : Service() {
         }
     }
 
-    private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+        private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         if (!quote.isFinite() || quote <= 0.0) return
         val ob = orderBlocks[symbol] ?: return
         if (ob.consumed || ob.invalidated) return
@@ -877,6 +877,35 @@ class DerivConnectionService : Service() {
                 }
             }
 
+            if (insideZone) {
+                ob.touched = true
+                ob.touchedEpoch = nowSec
+                ob.touchedCandleHigh = quote
+                ob.touchedCandleLow = quote
+                ob.m15ObTouched = false
+                touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
+                saveOrderBlockState(symbol)
+                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+            }
+        } else {
+            // Track if price left the OB zone after 1st touch and returned for a 2nd touch
+            if (!insideZone && !ob.m15ObTouched && (nowSec - ob.touchedEpoch) >= 300L) {
+                ob.m15ObTouched = true
+                saveOrderBlockState(symbol)
+            } else if (insideZone && ob.m15ObTouched && ob.chochEpoch == 0L) {
+                ob.invalidated = true
+                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                reportInvalidation(
+                    symbol,
+                    "$dirWord 1H OB ${ob.low}-${ob.high}",
+                    "1H Order Block touched 2x without 15M CHoCH confirmation"
+                )
+                orderBlocks.remove(symbol)
+                saveOrderBlockState(symbol)
+            }
+        }
+        }
             if (insideZone) {
                 ob.touched = true
                 ob.touchedEpoch = nowSec
@@ -1008,13 +1037,14 @@ class DerivConnectionService : Service() {
                 val nowCheckSec = System.currentTimeMillis() / 1000L
                 val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
-                if ((nowCheckSec - existing.identifiedEpoch) > (8L * 3600L)) {
+                                // Order Block valid up to 16 hours unless broken by H1 close or 2x runaway
+                if ((nowCheckSec - existing.identifiedEpoch) > (16L * 3600L)) {
                     existing.invalidated = true
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
                     reportInvalidation(
                         symbol,
                         "$dirWord 1H OB ${existing.low}-${existing.high}",
-                        "Order Block exceeded max 1 session (8 hours) without execution"
+                        "Order Block expired (>16 hours) without 15M CHoCH confirmation"
                     )
                     orderBlocks.remove(symbol)
                     saveOrderBlockState(symbol)
@@ -1185,7 +1215,8 @@ val (highs, lows) = confirmedSwings(closed)
             }
 
             // Rule 2: CHoCH must happen within max ~3-4 hours (4 H1 candles) after sweep
-            val maxChochIdx = minOf(sweepCandleIdx + 4, closed.lastIndex)
+                        // CHoCH must happen within 8 H1 candles (8 hours) after sweep
+            val maxChochIdx = minOf(sweepCandleIdx + 8, closed.lastIndex)
             val breakIndex = if (targetSwing != null && sweepCandleIdx + 1 <= maxChochIdx) {
                 (sweepCandleIdx + 1..maxChochIdx).firstOrNull { idx ->
                     if (h1Direction == "FALL") closed[idx].close < targetSwing.second
@@ -1195,13 +1226,13 @@ val (highs, lows) = confirmedSwings(closed)
 
             if (targetSwing == null || breakIndex < 0) {
                 val candlesSinceSweep = closed.lastIndex - sweepCandleIdx
-                if (candlesSinceSweep > 4) {
+                if (candlesSinceSweep > 8) {
                     invalidatedSweepEpochs[symbol] = sweepEpoch
                     val dirWord = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
                     reportInvalidation(
                         symbol,
                         "$dirWord H1 SWEEP @ $sweepLevel",
-                        "H1 CHoCH did not confirm within 4 hours of liquidity sweep"
+                        "H1 CHoCH did not confirm within 8 hours of liquidity sweep"
                     )
                     h1SweepLevel.remove(symbol); h1SweepTime.remove(symbol)
                     h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
@@ -1281,40 +1312,17 @@ val (highs, lows) = confirmedSwings(closed)
                 break
             }
 
-            val created = foundOb ?: return
+                        val created = foundOb ?: return
             val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
-var touchCount = 0
-var leftAfterFirstTouch = false
-for (c in closed.drop(breakIndex + 1)) {
-val cTouches = c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)
-if (cTouches) {
-if (touchCount == 0) {
-touchCount = 1
-created.touched = true
-created.touchedEpoch = c.epoch
-created.touchedCandleHigh = c.high
-created.touchedCandleLow = c.low
-} else if (leftAfterFirstTouch) {
-touchCount = 2
-break
-}
-} else if (touchCount == 1) {
-leftAfterFirstTouch = true
-created.m15ObTouched = true
-}
-}
-// Rule 3: Already touched 2x historically without executing -> invalidate immediately
-if (touchCount >= 2) {
-invalidatedSweepEpochs[symbol] = sweepEpoch
-val dirWord = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
-reportInvalidation(
-symbol,
-"$dirWord 1H OB ${created.low}-${created.high}",
-"Order Block was already touched 2x before entry"
-)
-saveOrderBlockState(symbol)
-return
-}
+            for (c in closed.drop(breakIndex + 1)) {
+                if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
+                    created.touched = true
+                    created.touchedEpoch = c.epoch
+                    created.touchedCandleHigh = c.high
+                    created.touchedCandleLow = c.low
+                    break
+                }
+            }
 orderBlocks[symbol] = created
 obStatus[symbol] = if (h1Direction == "FALL") {
 "STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED"
@@ -1361,39 +1369,17 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             }
         }
 
-        if (!ob.touched || ob.touchedEpoch <= 0L) return
+                if (!ob.touched || ob.touchedEpoch <= 0L) return
 
-        // Rule 3: Check if M15 candles show a 2nd touch after leaving the OB zone
-        val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
-        var leftZone = ob.m15ObTouched
-        for (c in closed.filter { it.epoch > ob.touchedEpoch }) {
-            val inZone = c.high >= (ob.low - touchBuffer) && c.low <= (ob.high + touchBuffer)
-            if (!inZone) {
-                leftZone = true
-                ob.m15ObTouched = true
-            } else if (leftZone && ob.chochEpoch == 0L) {
-                ob.invalidated = true
-                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
-                reportInvalidation(
-                    symbol,
-                    "$dirWord 1H OB ${ob.low}-${ob.high}",
-                    "1H Order Block touched 2x without 15M CHoCH confirmation"
-                )
-                orderBlocks.remove(symbol)
-                saveOrderBlockState(symbol)
-                return
-            }
-        }
-
-        // Rule 5: 15m CHoCH must happen within 3 x 15m candles (45 min = 2700s) after touch
+        // 15m CHoCH must happen within 2.5 hours (10 x 15m candles = 9000s) after OB touch
         val nowCheckSec = System.currentTimeMillis() / 1000L
-        if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 2700L) {
+        if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 9000L) {
             ob.invalidated = true
             if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
             reportInvalidation(
                 symbol,
                 "$dirWord 1H OB ${ob.low}-${ob.high}",
-                "No 15M CHoCH within 3 x 15m candles (45 min) after OB touch"
+                "No 15M CHoCH within 2.5 hours (10 x 15m candles) after OB touch"
             )
             orderBlocks.remove(symbol)
             saveOrderBlockState(symbol)
@@ -1438,16 +1424,16 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 }
             }
             if (chochSwing != null && chochIdx >= 0) {
-                val breakCandle = recentM15[chochIdx]
+                                val breakCandle = recentM15[chochIdx]
                 val chochCloseEpoch = breakCandle.epoch + 900L
-                // Rule 5: Break candle must close within 45 minutes (3 x 15m candles) of touch
-                if ((chochCloseEpoch - ob.touchedEpoch) > 2700L) {
+                // Break candle must close within 2.5 hours (9000s) of touch
+                if ((chochCloseEpoch - ob.touchedEpoch) > 9000L) {
                     ob.invalidated = true
                     if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
                     reportInvalidation(
                         symbol,
                         "$dirWord 15M CHoCH @ ${chochSwing.second}",
-                        "15M CHoCH occurred after the 45-minute (3 x 15m candles) post-touch limit"
+                        "15M CHoCH occurred after the 2.5-hour post-touch limit"
                     )
                     orderBlocks.remove(symbol)
                     saveOrderBlockState(symbol)
