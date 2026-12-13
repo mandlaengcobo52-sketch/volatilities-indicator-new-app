@@ -919,8 +919,14 @@ class DerivConnectionService : Service() {
         return highs to lows
     }
 
+    private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
     private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+        if ((System.currentTimeMillis() / 1000L) - serviceBootEpochSec < 20L) {
+            obStatus[symbol] = "INVALIDATED · $reason"
+            return
+        }
         val indexLabel = when (symbol) {
+            
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
             "R_50" -> "VIX 50"
