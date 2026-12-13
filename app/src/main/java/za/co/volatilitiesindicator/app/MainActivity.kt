@@ -1199,7 +1199,7 @@ class MainActivity : Activity() {
         if (lastM15 != null) {
             if (auditSb.isNotEmpty()) auditSb.append("\n")
             auditSb.append("15M (${m15List.size}) · O ${formatPrice(symbol, lastM15.open)} H ${formatPrice(symbol, lastM15.high)} L ${formatPrice(symbol, lastM15.low)} C ${formatPrice(symbol, lastM15.close)}")
-        }
+                }      
         auditViews[symbol]?.text = auditSb.toString()
 
         val h1Structure = h1MarketStructure[symbol].orEmpty()
