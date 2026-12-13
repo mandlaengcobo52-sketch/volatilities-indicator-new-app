@@ -235,14 +235,36 @@ class MainActivity : Activity() {
         handleNotificationIntent(intent)
     }
 
+        private val notifPrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "items") {
+            runOnUiThread {
+                loadNotifications()
+                if (platformAuthenticated) {
+                    render()
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        notifPrefs.registerOnSharedPreferenceChangeListener(notifPrefListener)
+        loadNotifications()
         if (platformAuthenticated && !isBound) {
             bindDerivService()
         }
         syncFromService()
+        if (platformAuthenticated) {
+            render()
+        }
     }
 
+    override fun onPause() {
+        try {
+            notifPrefs.unregisterOnSharedPreferenceChangeListener(notifPrefListener)
+        } catch (_: Exception) { }
+        super.onPause()
+    }
     override fun onDestroy() {
         if (isBound) {
             connectionService?.detachActivity(serviceCallback)
@@ -982,6 +1004,7 @@ class MainActivity : Activity() {
         topBar.addView(refreshBtn)
         topBar.addView(spaceWidth(8))
 
+                loadNotifications()
         val unreadCount = notifications.count { !it.optBoolean("read", false) }
         val bellBtn = TextView(this).apply {
             text = if (unreadCount > 0) "🔔 $unreadCount" else "🔔"
@@ -990,7 +1013,10 @@ class MainActivity : Activity() {
             setTextColor(cyan)
             background = rounded(if (darkInterface) Color.BLACK else Color.WHITE, lineColor, 20)
             setPadding(dp(12), dp(5), dp(12), dp(5))
-            setOnClickListener { showNotificationsDialog() }
+            setOnClickListener {
+                loadNotifications()
+                showNotificationsDialog()
+            }
         }
         topBar.addView(bellBtn)
         root.addView(topBar)
@@ -2196,7 +2222,8 @@ loadAdminInvestments()
         notifPrefs.edit().putString("items", arr.toString()).apply()
     }
 
-    private fun addNotification(page: String, title: String, message: String) {
+        private fun addNotification(page: String, title: String, message: String) {
+        loadNotifications()
         val obj = JSONObject()
             .put("page", page)
             .put("title", title)
@@ -2212,18 +2239,21 @@ loadAdminInvestments()
         if (page.isNotBlank()) {
             selectedTab = page
             activeScrollView = null
+            loadNotifications()
             render()
         }
     }
 
     private fun showNotificationsDialog() {
+        loadNotifications()
         notifications.forEach { it.put("read", true) }
         saveNotifications()
         val lines = if (notifications.isEmpty()) {
             arrayOf("No notifications yet.")
         } else {
-            notifications.take(30).map { n ->
-                "${n.optString("title")} · ${formatDateTime(n.optLong("time"))}\n${n.optString("message")}"
+            notifications.take(50).map { n ->
+                val body = n.optString("message").ifBlank { n.optString("body") }
+                "${n.optString("title")} · ${formatDateTime(n.optLong("time"))}\n$body"
             }.toTypedArray()
         }
         AlertDialog.Builder(this)
@@ -2239,7 +2269,6 @@ loadAdminInvestments()
             }
             .show()
     }
-
     private fun platformRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
         postForm(platformAuthUrl, action, params, onResult)
     }
