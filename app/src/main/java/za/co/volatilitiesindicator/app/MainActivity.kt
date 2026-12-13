@@ -1453,7 +1453,6 @@ class MainActivity : Activity() {
         }
         chartViews[symbol]?.invalidate()
     }
-
     private inner class SmcCandleChartView(context: Context, private val symbol: String) : View(context) {
         private val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         private val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -1473,33 +1472,36 @@ class MainActivity : Activity() {
             style = android.graphics.Paint.Style.FILL
             strokeWidth = dp(1).toFloat()
         }
+        // Light Brown for Order Block
         private val obFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(68, 184, 134, 85)
             style = android.graphics.Paint.Style.FILL
         }
         private val obStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(184, 134, 85)
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = dp(1).toFloat()
         }
+        // Orange for Liquidity Sweep
         private val sweepPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 214, 0)
+            color = Color.rgb(255, 152, 0)
             strokeWidth = dp(1).toFloat()
             pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
         }
+        // Blue for H1 CHoCH
         private val chochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(33, 150, 243)
             strokeWidth = dp(1).toFloat()
         }
+        // Green for 15M CHoCH
         private val m15ChochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(77, 208, 225)
+            color = Color.rgb(0, 200, 83)
             strokeWidth = dp(1).toFloat()
             pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 4f), 0f)
         }
         private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = 9.5f * resources.displayMetrics.density
             typeface = Typeface.DEFAULT_BOLD
-        }
-        private val pricePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 9f * resources.displayMetrics.density
-            textAlign = android.graphics.Paint.Align.RIGHT
         }
 
         override fun onDraw(canvas: android.graphics.Canvas) {
@@ -1510,8 +1512,7 @@ class MainActivity : Activity() {
 
             bgPaint.color = if (darkInterface) Color.rgb(2, 13, 9) else Color.rgb(250, 252, 251)
             borderPaint.color = lineColor
-            gridPaint.color = if (darkInterface) Color.argb(35, 77, 208, 225) else Color.argb(35, 0, 0, 0)
-            pricePaint.color = if (darkInterface) Color.rgb(166, 184, 175) else Color.rgb(69, 90, 100)
+            gridPaint.color = if (darkInterface) Color.argb(30, 77, 208, 225) else Color.argb(30, 0, 0, 0)
 
             val rect = android.graphics.RectF(1f, 1f, w - 1f, h - 1f)
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), bgPaint)
@@ -1519,7 +1520,7 @@ class MainActivity : Activity() {
 
             val tf = chartTimeframes[symbol] ?: "H1"
             val rawList = if (tf == "15M") m15CandlesByIndex[symbol] else candlesByIndex[symbol]
-            val visibleCount = if (tf == "15M") 44 else 38
+            val visibleCount = if (tf == "15M") 46 else 40
             val candles = rawList?.takeLast(visibleCount).orEmpty()
             if (candles.size < 2) {
                 labelPaint.color = cyan
@@ -1559,9 +1560,9 @@ class MainActivity : Activity() {
             val totalSpan = maxP - minP
 
             val padLeft = dp(8).toFloat()
-            val padRight = dp(58).toFloat()
-            val padTop = dp(18).toFloat()
-            val padBottom = dp(10).toFloat()
+            val padRight = dp(10).toFloat()
+            val padTop = dp(14).toFloat()
+            val padBottom = dp(20).toFloat()
             val plotW = (w - padLeft - padRight).coerceAtLeast(10f)
             val plotH = (h - padTop - padBottom).coerceAtLeast(10f)
 
@@ -1577,61 +1578,55 @@ class MainActivity : Activity() {
                 return if (idx < 0) padLeft else padLeft + (idx + 0.5f) * stepX
             }
 
-            // Horizontal price grid & right-axis labels
+            // Subtle horizontal grid lines (no price text)
             for (g in 0..3) {
                 val frac = g / 3f
                 val gp = minP + totalSpan * frac
                 val gy = priceToY(gp)
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
-                canvas.drawText(formatPrice(symbol, gp), w - dp(4).toFloat(), gy + dp(3).toFloat(), pricePaint)
             }
 
-            // 1. Order Block shaded zone (disappears automatically when ob is null / invalidated)
+            // 1. Order Block shaded zone — Light Brown (disappears automatically when ob is null / invalidated)
             if (ob != null) {
-                val isBullOb = ob.direction == "RISE"
-                obFillPaint.color = if (isBullOb) Color.argb(52, 0, 200, 83) else Color.argb(52, 244, 67, 54)
-                obStrokePaint.color = if (isBullOb) Color.rgb(0, 200, 83) else Color.rgb(244, 67, 54)
                 val obStartX = epochToX(ob.originEpoch)
                 val obTopY = priceToY(ob.high)
                 val obBotY = priceToY(ob.low)
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obFillPaint)
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obStrokePaint)
-                labelPaint.color = obStrokePaint.color
+                labelPaint.color = Color.rgb(184, 134, 85)
                 canvas.drawText(
-                    "1H OB (${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)})",
+                    "1H OB",
                     obStartX + dp(3).toFloat(),
                     (obTopY - dp(3).toFloat()).coerceAtLeast(padTop),
                     labelPaint
                 )
             }
 
-            // 2. H1 Liquidity Sweep line (disappears when sweep clears)
+            // 2. H1 Liquidity Sweep line — Orange (disappears when sweep clears)
             if (sweepLvl > 0.0 && sweepEp > 0L) {
                 val sx = epochToX(sweepEp)
                 val sy = priceToY(sweepLvl)
                 canvas.drawLine(sx, sy, padLeft + plotW, sy, sweepPaint)
-                labelPaint.color = Color.rgb(255, 214, 0)
-                canvas.drawText("SWEEP ${formatPrice(symbol, sweepLvl)}", sx + dp(3).toFloat(), sy - dp(3).toFloat(), labelPaint)
+                labelPaint.color = Color.rgb(255, 152, 0)
+                canvas.drawText("SWEEP", sx + dp(3).toFloat(), sy - dp(3).toFloat(), labelPaint)
             }
 
-            // 3. H1 CHoCH line (disappears when H1 CHoCH clears)
+            // 3. H1 CHoCH line — Blue (disappears when H1 CHoCH clears)
             if (chochLvl > 0.0 && chochEp > 0L) {
                 val cx = epochToX(chochEp)
                 val cy = priceToY(chochLvl)
-                val isBull = h1MarketStructure[symbol]?.startsWith("BULLISH") == true || ob?.direction == "RISE"
-                chochPaint.color = if (isBull) Color.rgb(0, 200, 83) else Color.rgb(244, 67, 54)
                 canvas.drawLine(cx, cy, padLeft + plotW, cy, chochPaint)
-                labelPaint.color = chochPaint.color
-                canvas.drawText("H1 CHoCH ${formatPrice(symbol, chochLvl)}", cx + dp(3).toFloat(), cy + dp(10).toFloat(), labelPaint)
+                labelPaint.color = Color.rgb(33, 150, 243)
+                canvas.drawText("H1 CHoCH", cx + dp(3).toFloat(), cy + dp(10).toFloat(), labelPaint)
             }
 
-            // 4. 15M CHoCH line & Entry marker (disappears when OB/trade completes or invalidates)
+            // 4. 15M CHoCH line & Entry marker — Green (disappears when OB/trade completes or invalidates)
             if (ob != null && ob.chochEpoch > 0L && ob.chochPrice > 0.0) {
                 val m15X = epochToX(ob.chochEpoch)
                 val m15Y = priceToY(ob.chochPrice)
                 canvas.drawLine(m15X, m15Y, padLeft + plotW, m15Y, m15ChochPaint)
-                labelPaint.color = Color.rgb(77, 208, 225)
-                canvas.drawText("15M CHoCH ${formatPrice(symbol, ob.chochPrice)}", m15X + dp(3).toFloat(), m15Y - dp(3).toFloat(), labelPaint)
+                labelPaint.color = Color.rgb(0, 200, 83)
+                canvas.drawText("15M CHoCH", m15X + dp(3).toFloat(), m15Y - dp(3).toFloat(), labelPaint)
 
                 if (ob.consumed && ob.entryPrice > 0.0) {
                     val ey = priceToY(ob.entryPrice)
@@ -1644,21 +1639,22 @@ class MainActivity : Activity() {
             candles.forEachIndexed { idx, c ->
                 val cx = padLeft + (idx + 0.5f) * stepX
                 val isBull = c.close >= c.open
-val paint = if (isBull) bullPaint else bearPaint
-val highY = priceToY(c.high)
-val lowY = priceToY(c.low)
-val openY = priceToY(c.open)
-val closeY = priceToY(c.close)
-canvas.drawLine(cx, highY, cx, lowY, paint)
-val top = minOf(openY, closeY)
-val bot = maxOf(openY, closeY).coerceAtLeast(top + 1.5f)
-canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
-}
-// Top-left header tag
-labelPaint.color = cyan
-canvas.drawText("${displayIndexName(symbol)} · $tf LIVE CHART", padLeft + dp(2).toFloat(), dp(12).toFloat(), labelPaint)
-}
-}
+                val paint = if (isBull) bullPaint else bearPaint
+                val highY = priceToY(c.high)
+                val lowY = priceToY(c.low)
+                val openY = priceToY(c.open)
+                val closeY = priceToY(c.close)
+                canvas.drawLine(cx, highY, cx, lowY, paint)
+                val top = minOf(openY, closeY)
+                val bot = maxOf(openY, closeY).coerceAtLeast(top + 1.5f)
+                canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
+            }
+
+            // Bottom-left index & timeframe footer tag
+            labelPaint.color = cyan
+            canvas.drawText("${displayIndexName(symbol)} · $tf LIVE CHART", padLeft + dp(2).toFloat(), h - dp(5).toFloat(), labelPaint)
+        }
+    }
 // END CHUNK 10 OF 14
 // CHUNK 11 OF 14
         private fun showTrade(body: LinearLayout) {
