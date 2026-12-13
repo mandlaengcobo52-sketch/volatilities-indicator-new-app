@@ -1075,8 +1075,9 @@ class DerivConnectionService : Service() {
                     saveOrderBlockState(symbol)
                 }
             }
-val (highs, lows) = structuralSwings(closed, radius = 3)
+val (highs, lows) = confirmedSwings(closed)
 // END DerivConnectionService.kt — PART 6 OF 10
+
 
 // START DerivConnectionService.kt — PART 7 OF 10
             if (highs.size < 2 || lows.size < 2) return
@@ -1168,20 +1169,12 @@ val (highs, lows) = structuralSwings(closed, radius = 3)
             }
             if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
 
-            // Rule 1: Opposite or newer sweep invalidates existing OB
+            // Lock active 1H Order Block once determined: ignore newer sweeps until executed or invalidated by price/time rules
             val existingOb = orderBlocks[symbol]
-            if (existingOb != null && sweepEpoch > existingOb.h1SweepEpoch) {
-                val oldDir = if (existingOb.direction == "RISE") "BULLISH" else "BEARISH"
-                val newDir = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
-                reportInvalidation(
-                    symbol,
-                    "$oldDir 1H OB ${existingOb.low}-${existingOb.high}",
-                    "Opposite/newer $newDir H1 liquidity sweep occurred @ $sweepLevel"
-                )
-                orderBlocks.remove(symbol)
-                saveOrderBlockState(symbol)
+            if (existingOb != null && !existingOb.consumed && !existingOb.invalidated) {
+                return
             }
-
+            
             h1SweepLevel[symbol] = sweepLevel
             h1SweepTime[symbol] = sweepEpoch
 
