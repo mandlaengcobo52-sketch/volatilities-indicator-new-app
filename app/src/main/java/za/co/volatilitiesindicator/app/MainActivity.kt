@@ -1421,22 +1421,27 @@ class MainActivity : Activity() {
         body.addView(ledgerCard)
 
         body.addView(space(8))
-        body.addView(text("RUNNING TRADES", 16f, cyan, true))
+                body.addView(text("RUNNING TRADES", 16f, green, true))
         tradePlViews.clear()
         tradeTrailViews.clear()
+        tradeTimeViews.clear()
 
-        val running = positions.values.filter { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
-            .sortedByDescending { it.executionEpoch }
+        val running = positions.values.filter { it.status != "CLOSED" }
+            .sortedByDescending { it.executionEpoch.takeIf { ep -> ep > 0L } ?: it.openedAtEpoch }
         if (running.isEmpty()) {
             val emptyCard = card()
-            emptyCard.addView(text("No running trades on $executionMode.", 13f, muted))
+            emptyCard.addView(text("No running trades.", 13f, subText))
             body.addView(emptyCard)
         } else {
             running.forEach { p ->
                 val pc = card()
-                pc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 15f, if (p.direction == "RISE") green else red, true))
-                pc.addView(text("Engine: ${p.engineType.ifBlank { "6-STAGE H1/M15 OB" }}", 11f, cyan))
-                pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, ink))
+                pc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 15f, green, true))
+                pc.addView(text("Engine: ${p.engineType.ifBlank { "RISE_FALL_6_STAGE_REVERSAL" }}", 11f, cyan))
+                pc.addView(text("Stake: ${formatMoney(p.stake)}", 13f, yellow, true))
+
+                val timeView = text("", 12f, cyan, true)
+                tradeTimeViews[p.localId] = timeView
+                pc.addView(timeView)
 
                 val plView = text("", 14f, if (p.profit >= 0) green else red, true)
                 tradePlViews[p.localId] = plView
@@ -1513,30 +1518,49 @@ class MainActivity : Activity() {
         }
         updateTradeTabLive()
     }
-        private fun updateTradeTabLive() {
-        val ck = tradingDayKey.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+            }
+
+    private val tradeTimeViews = HashMap<String, TextView>()
+
+    private fun updateTradeTabLive() {
+        val ck = tradingDayKey.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(Date()) }
         val openBal = tradePrefs.getFloat("cycle_open_$ck", dailyCapital.toFloat()).toDouble()
-        val cycleClosedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
-        val cycleOpenPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
+        val cycleClosedPl = positions.values.filter { it.status == "CLOSED" && it.closedAt > 0L && utcDayKey(it.closedAt) == ck }.sumOf { it.profit }
+        val cycleOpenPl = positions.values.filter { it.status != "CLOSED" }.sumOf { it.profit }
         tradeLedgerView?.text = buildString {
             appendLine("TRADING DATE: $ck")
-            appendLine("DAILY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
+            appendLine("DAILY STARTING CAPITAL: ${formatMoney(openBal)}")
             appendLine("DAILY CLOSED P/L: ${formatSignedMoney(cycleClosedPl)}")
             appendLine("DAILY OPEN P/L: ${formatSignedMoney(cycleOpenPl)}")
-            append("CURRENT BALANCE: ${formatMoney(availableBalance, accountCurrency)}")
+            append("CURRENT BALANCE: ${formatMoney(availableBalance)}")
         }
-        
+
+        val nowSec = System.currentTimeMillis() / 1000L
         positions.values.forEach { p ->
+            val execEp = p.executionEpoch.takeIf { it > 0L } ?: p.openedAtEpoch
+            val expEp = p.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + 21600L else 0L
+            val remSec = (expEp - nowSec).coerceAtLeast(0L)
+            val countdownStr = if (expEp > 0L) {
+                String.format(Locale.US, "%02d:%02d:%02d", remSec / 3600L, (remSec % 3600L) / 60L, remSec % 60L)
+            } else {
+                "Syncing..."
+            }
+            tradeTimeViews[p.localId]?.text = buildString {
+                appendLine("Execution Time: ${if (execEp > 0L) formatDateTime(execEp) else "Syncing..."}")
+                appendLine("Expiry Time: ${if (expEp > 0L) formatDateTime(expEp) else "Syncing..."}")
+                append("Countdown: $countdownStr")
+            }
+
             val pct = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
             tradePlViews[p.localId]?.apply {
-                text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%.1f", pct)}%)"
+                text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
                 setTextColor(if (p.profit >= 0) green else red)
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
                 if (p.trailingActivated) {
                     setTextColor(green)
-                    text = "Trailing Stop: ON (TRIGGERED) · Peak ${String.format(Locale.US, "%.1f", p.trailingPeakPercent)}% · Floor +${String.format(Locale.US, "%.0f", p.trailingStopPercent)}%"
+                    text = "Trailing Stop: ON (Triggered @ +20.0% · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
                 } else {
                     setTextColor(yellow)
                     text = "Trailing Stop: ON · Waiting trigger at +20.0% profit"
