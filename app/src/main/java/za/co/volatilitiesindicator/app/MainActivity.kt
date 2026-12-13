@@ -1383,44 +1383,6 @@ class MainActivity : Activity() {
 // END CHUNK 10 OF 14
 // CHUNK 11 OF 14
         private fun showTrade(body: LinearLayout) {
-        body.addView(text("RUNNING TRADES", 21f, cyan, true))
-        body.addView(text("Six-stage H1/M15 Reversal executions.", 12f, if (darkInterface) Color.WHITE else muted))
-        body.addView(space(10))
-        body.addView(autoTradeButton())
-        body.addView(space(10))
-
-        if (!accountConnected) {
-            val noDerivCard = card()
-            noDerivCard.addView(text("NO DERIV ACCOUNT CONNECTED", 15f, red, true))
-            noDerivCard.addView(text("Connect your Deriv DEMO or REAL account to view balance and automated trades.", 12f, muted))
-            noDerivCard.addView(space(8))
-            noDerivCard.addView(actionButton("CONNECT DERIV ACCOUNT", true) { showAccountModeDialog() })
-            body.addView(noDerivCard)
-            body.addView(space(10))
-        }
-
-        val capCard = card()
-        capCard.addView(text("DAILY STARTING CAPITAL (RESETS 00:00)", 12f, cyan, true))
-        capCard.addView(text(formatMoney(dailyCapital, accountCurrency), 18f, blue, true))
-        val isReal = executionMode.equals("REAL", true)
-        capCard.addView(text("ACCOUNT MODE: $executionMode", 12f, if (isReal) green else yellow, true))
-        capCard.addView(text("ORIGINAL TRADE STAKE: 5% OF DAILY STARTING CAPITAL · 6H EXPIRY", 11f, cyan))
-        capCard.addView(text("TRAILING STOP: ON · WAITING TRIGGER AT +20.0% PROFIT (+10% STEP)", 11f, green, true))
-        body.addView(capCard)
-
-        val ledgerCard = card()
-        ledgerCard.addView(text("DAILY PROFIT LEDGER (RESETS 00:00)", 12f, cyan, true))
-        
-        val ledgerText = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ink)
-        }
-        tradeLedgerView = ledgerText
-        ledgerCard.addView(ledgerText)
-        body.addView(ledgerCard)
-
-        body.addView(space(8))
                 body.addView(text("RUNNING TRADES", 16f, green, true))
         tradePlViews.clear()
         tradeTrailViews.clear()
@@ -1430,14 +1392,14 @@ class MainActivity : Activity() {
             .sortedByDescending { it.executionEpoch.takeIf { ep -> ep > 0L } ?: it.openedAtEpoch }
         if (running.isEmpty()) {
             val emptyCard = card()
-            emptyCard.addView(text("No running trades.", 13f, subText))
+            emptyCard.addView(text("No running trades.", 13f, muted))
             body.addView(emptyCard)
         } else {
             running.forEach { p ->
                 val pc = card()
                 pc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 15f, green, true))
                 pc.addView(text("Engine: ${p.engineType.ifBlank { "RISE_FALL_6_STAGE_REVERSAL" }}", 11f, cyan))
-                pc.addView(text("Stake: ${formatMoney(p.stake)}", 13f, yellow, true))
+                pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
 
                 val timeView = text("", 12f, cyan, true)
                 tradeTimeViews[p.localId] = timeView
@@ -1451,7 +1413,7 @@ class MainActivity : Activity() {
                 tradeTrailViews[p.localId] = trailView
                 pc.addView(trailView)
 
-                                    if (p.canSell && p.status == "OPEN") {
+                if (p.canSell && p.status == "OPEN") {
                     pc.addView(space(8))
                     pc.addView(actionButton("CLOSE TRADE NOW", false) {
                         AlertDialog.Builder(this)
@@ -1486,11 +1448,11 @@ class MainActivity : Activity() {
             toast("Completed trade history cleared.")
         })
         body.addView(space(8))
-      val closed = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }
+        val closed = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }
             .sortedByDescending { it.closedAt }
         lastRenderedRunningCount = running.size
         lastRenderedClosedCount = closed.size
-    
+
         if (closed.isEmpty()) {
             val emptyHist = card()
             emptyHist.addView(text("No completed trades yet.", 13f, muted))
@@ -1520,18 +1482,28 @@ class MainActivity : Activity() {
     }
 
     private val tradeTimeViews = HashMap<String, TextView>()
+    private val countdownHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val countdownRunnable = object : Runnable {
+        override fun run() {
+            if (isActivityVisible && selectedTab == "Trade" && tradeTimeViews.isNotEmpty()) {
+                updateTradeTabLive()
+            }
+            countdownHandler.postDelayed(this, 1000L)
+        }
+    }
 
     private fun updateTradeTabLive() {
-        val ck = tradingDayKey.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(Date()) }
+        val utcFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        val ck = tradingDayKey.ifBlank { utcFmt.format(Date()) }
         val openBal = tradePrefs.getFloat("cycle_open_$ck", dailyCapital.toFloat()).toDouble()
-        val cycleClosedPl = positions.values.filter { it.status == "CLOSED" && it.closedAt > 0L && utcDayKey(it.closedAt) == ck }.sumOf { it.profit }
+        val cycleClosedPl = positions.values.filter { it.status == "CLOSED" && it.closedAt > 0L && utcFmt.format(Date(it.closedAt * 1000L)) == ck }.sumOf { it.profit }
         val cycleOpenPl = positions.values.filter { it.status != "CLOSED" }.sumOf { it.profit }
         tradeLedgerView?.text = buildString {
             appendLine("TRADING DATE: $ck")
-            appendLine("DAILY STARTING CAPITAL: ${formatMoney(openBal)}")
+            appendLine("DAILY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
             appendLine("DAILY CLOSED P/L: ${formatSignedMoney(cycleClosedPl)}")
             appendLine("DAILY OPEN P/L: ${formatSignedMoney(cycleOpenPl)}")
-            append("CURRENT BALANCE: ${formatMoney(availableBalance)}")
+            append("CURRENT BALANCE: ${formatMoney(availableBalance, accountCurrency)}")
         }
 
         val nowSec = System.currentTimeMillis() / 1000L
@@ -1568,6 +1540,7 @@ class MainActivity : Activity() {
         }
     }
 // END CHUNK 11 OF 14
+
 // CHUNK 12 OF 14
     private fun showSettings(body: LinearLayout) {
         body.addView(text("SETTINGS", 21f, cyan, true))
