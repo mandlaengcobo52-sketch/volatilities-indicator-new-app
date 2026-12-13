@@ -1931,18 +1931,19 @@ tradePrefs.edit()
         activityCallback = null
         super.onDestroy()
     }
-
-    private fun createNotificationChannel() {
+        private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
-            val channel = NotificationChannel(CHANNEL_ID, "Deriv connection", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Maintains the Deriv market and account connection."
+            try { nm.deleteNotificationChannel("deriv_connection_service") } catch (_: Exception) {}
+            val channel = NotificationChannel(CHANNEL_ID, "Deriv background engine", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Maintains the 24/7 Deriv market and trading engine."
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
 
-            val tradeChannel = NotificationChannel(TRADE_CHANNEL_ID, "Trade executions", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Alerts and vibrations when a new trade is executed."
+            val tradeChannel = NotificationChannel(TRADE_CHANNEL_ID, "Trade & setup alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Alerts when a trade executes or a setup is invalidated."
+                setShowBadge(true)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 500L, 250L, 500L)
             }
@@ -1950,6 +1951,19 @@ tradePrefs.edit()
         }
     }
 
+    fun clearAlertNotifications() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                nm.activeNotifications.forEach { sbn ->
+                    if (sbn.id != NOTIFICATION_ID) {
+                        nm.cancel(sbn.id)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+    
     private fun vibrateTwiceLong() {
         try {
             val pattern = longArrayOf(0L, 500L, 250L, 500L)
@@ -2059,7 +2073,7 @@ return builder
 }
 companion object {
 const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
-const val CHANNEL_ID = "deriv_connection_service"
+const val CHANNEL_ID = "deriv_connection_service_silent_v2"
 const val TRADE_CHANNEL_ID = "trade_execution_alerts"
 const val NOTIFICATION_ID = 7401
 const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
