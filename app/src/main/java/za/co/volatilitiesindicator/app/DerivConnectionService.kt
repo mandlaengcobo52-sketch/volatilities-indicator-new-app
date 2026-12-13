@@ -1075,8 +1075,7 @@ class DerivConnectionService : Service() {
                     saveOrderBlockState(symbol)
                 }
             }
-
-            val (highs, lows) = confirmedSwings(closed)
+val (highs, lows) = structuralSwings(closed, radius = 3)
 // END DerivConnectionService.kt — PART 6 OF 10
 
 // START DerivConnectionService.kt — PART 7 OF 10
