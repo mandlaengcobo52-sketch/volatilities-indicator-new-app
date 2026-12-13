@@ -98,6 +98,7 @@ class MainActivity : Activity() {
     private var tradingDayKey = ""
     private var autoTradingEnabled = true
     private var darkInterface = true
+    private var isActivityVisible = false
     private var selectedTab = "Home"
     private var renderedTab = ""
     private var activeScrollView: ScrollView? = null
@@ -245,9 +246,9 @@ class MainActivity : Activity() {
             }
         }
     }
-
-    override fun onResume() {
+        override fun onResume() {
         super.onResume()
+        isActivityVisible = true
         notifPrefs.registerOnSharedPreferenceChangeListener(notifPrefListener)
         loadNotifications()
         if (platformAuthenticated && !isBound) {
@@ -258,13 +259,14 @@ class MainActivity : Activity() {
             render()
         }
     }
-
-    override fun onPause() {
+        override fun onPause() {
+        isActivityVisible = false
         try {
             notifPrefs.unregisterOnSharedPreferenceChangeListener(notifPrefListener)
         } catch (_: Exception) { }
         super.onPause()
-    }
+        }
+        
     override fun onDestroy() {
         if (isBound) {
             connectionService?.detachActivity(serviceCallback)
@@ -426,15 +428,25 @@ class MainActivity : Activity() {
             }
         }
 
-        override fun onMarketDataError(symbol: String, message: String) {
+                override fun onMarketDataError(symbol: String, message: String) {
             runOnUiThread {
-                toast("${displayIndexName(symbol)}: $message")
+                val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
+                    message.contains("520") ||
+                    message.contains("timeout", ignoreCase = true)
+                if (isActivityVisible && !isTransientRetry) {
+                    toast("${displayIndexName(symbol)}: $message")
+                }
             }
         }
 
         override fun onError(message: String) {
             runOnUiThread {
-                toast(message)
+                val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
+                    message.contains("reconnect", ignoreCase = true) ||
+                    message.contains("520")
+                if (isActivityVisible && !isTransientRetry) {
+                    toast(message)
+                }
             }
         }
 
