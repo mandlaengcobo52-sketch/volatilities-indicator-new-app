@@ -1494,33 +1494,34 @@ class MainActivity : Activity() {
             style = android.graphics.Paint.Style.FILL
             strokeWidth = dp(1).toFloat()
         }
-        // Light Brown for Order Block
+                // Light Brown for Order Block
         private val obFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(68, 184, 134, 85)
+            color = Color.argb(85, 198, 146, 92)
             style = android.graphics.Paint.Style.FILL
         }
         private val obStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(184, 134, 85)
+            color = Color.rgb(210, 158, 102)
             style = android.graphics.Paint.Style.STROKE
-            strokeWidth = dp(1).toFloat()
+            strokeWidth = dp(2).toFloat()
         }
         // Orange for Liquidity Sweep
         private val sweepPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 152, 0)
-            strokeWidth = dp(1).toFloat()
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
+            strokeWidth = dp(2).toFloat()
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 6f), 0f)
         }
         // Blue for H1 CHoCH
         private val chochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(33, 150, 243)
-            strokeWidth = dp(1).toFloat()
+            strokeWidth = dp(2).toFloat()
         }
         // Green for 15M CHoCH
         private val m15ChochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(0, 200, 83)
-            strokeWidth = dp(1).toFloat()
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 4f), 0f)
+            strokeWidth = dp(2).toFloat()
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 5f), 0f)
         }
+        
         private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = 9.5f * resources.displayMetrics.density
             typeface = Typeface.DEFAULT_BOLD
@@ -1617,33 +1618,42 @@ class MainActivity : Activity() {
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obStrokePaint)
             }
 
-            // 2. H1 Liquidity Sweep line — Orange (markings only, disappears when sweep clears)
+                        val minLineStartX = padLeft + plotW - (stepX * 10f)
+
+            // 2. H1 Liquidity Sweep line — Orange (bold dashed line + dot on sweep candle)
             if (sweepLvl > 0.0 && sweepEp > 0L) {
-                val sx = epochToX(sweepEp)
+                val candleX = epochToX(sweepEp)
+                val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
                 val sy = priceToY(sweepLvl)
-                canvas.drawLine(sx, sy, padLeft + plotW, sy, sweepPaint)
+                canvas.drawLine(startX, sy, padLeft + plotW, sy, sweepPaint)
+                labelPaint.color = Color.rgb(255, 152, 0)
+                canvas.drawCircle(candleX, sy, dp(3).toFloat(), labelPaint)
             }
 
-            // 3. H1 CHoCH line — Blue (markings only, disappears when H1 CHoCH clears)
+            // 3. H1 CHoCH line — Blue (bold solid line + dot on CHoCH break candle)
             if (chochLvl > 0.0 && chochEp > 0L) {
-                val cx = epochToX(chochEp)
+                val candleX = epochToX(chochEp)
+                val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
                 val cy = priceToY(chochLvl)
-                canvas.drawLine(cx, cy, padLeft + plotW, cy, chochPaint)
+                canvas.drawLine(startX, cy, padLeft + plotW, cy, chochPaint)
+                labelPaint.color = Color.rgb(33, 150, 243)
+                canvas.drawCircle(candleX, cy, dp(3).toFloat(), labelPaint)
             }
 
-            // 4. 15M CHoCH line & Entry dot — Green (markings only, disappears when OB/trade ends)
+            // 4. 15M CHoCH line & Entry dot — Green (bold dashed line + dot on 15M break candle)
             if (ob != null && ob.chochEpoch > 0L && ob.chochPrice > 0.0) {
-                val m15X = epochToX(ob.chochEpoch)
+                val candleX = epochToX(ob.chochEpoch)
+                val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
                 val m15Y = priceToY(ob.chochPrice)
-                canvas.drawLine(m15X, m15Y, padLeft + plotW, m15Y, m15ChochPaint)
+                canvas.drawLine(startX, m15Y, padLeft + plotW, m15Y, m15ChochPaint)
+                labelPaint.color = Color.rgb(0, 200, 83)
+                canvas.drawCircle(candleX, m15Y, dp(3).toFloat(), labelPaint)
 
                 if (ob.consumed && ob.entryPrice > 0.0) {
                     val ey = priceToY(ob.entryPrice)
-                    labelPaint.color = Color.rgb(0, 200, 83)
-                    canvas.drawCircle(m15X, ey, dp(3).toFloat(), labelPaint)
+                    canvas.drawCircle(candleX, ey, dp(4).toFloat(), labelPaint)
                 }
             }
-
             // 5. Candlesticks
             val bodyHalfW = (stepX * 0.34f).coerceAtLeast(1.5f)
             candles.forEachIndexed { idx, c ->
