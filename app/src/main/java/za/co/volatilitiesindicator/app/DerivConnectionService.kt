@@ -800,6 +800,53 @@ class DerivConnectionService : Service() {
     }
 // END DerivConnectionService.kt — PART 5 OF 10
 // START DerivConnectionService.kt — PART 6 OF 10
+    private val engineLock = Any()
+
+    private fun utcDayKey(epochSec: Long): String {
+        val safeSec = if (epochSec > 0L) epochSec else (System.currentTimeMillis() / 1000L)
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        return fmt.format(Date(safeSec * 1000L))
+    }
+
+    private fun roundStake(value: Double): Double {
+        if (!value.isFinite() || value <= 0.0) return 0.0
+        return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
+
+    private fun calculatePreviousDailyLevels(symbol: String, sorted: List<DerivApiClient.Candle>) {
+        if (sorted.isEmpty()) return
+        val latestDay = utcDayKey(sorted.last().epoch)
+        val prevDayCandles = sorted.filter { utcDayKey(it.epoch) < latestDay }
+        if (prevDayCandles.isEmpty()) return
+        val prevDayKey = utcDayKey(prevDayCandles.last().epoch)
+        val targetCandles = prevDayCandles.filter { utcDayKey(it.epoch) == prevDayKey }
+        if (targetCandles.isNotEmpty()) {
+            val prevHigh = targetCandles.maxOf { it.high }
+            val prevLow = targetCandles.minOf { it.low }
+            dailyLevels[symbol] = prevHigh to prevLow
+        }
+    }
+
+    private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+        if (!quote.isFinite() || quote <= 0.0) return
+        val ob = orderBlocks[symbol] ?: return
+        if (ob.consumed || ob.invalidated || ob.touched) return
+        val nowSec = if (epoch > 0L) epoch else (System.currentTimeMillis() / 1000L)
+        if (nowSec < (ob.identifiedEpoch + 3600L)) return
+        val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
+        if (quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)) {
+            ob.touched = true
+            ob.touchedEpoch = nowSec
+            ob.touchedCandleHigh = quote
+            ob.touchedCandleLow = quote
+            touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
+            saveOrderBlockState(symbol)
+            m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        }
+    }
+
     private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
         val highs = ArrayList<Pair<Int, Double>>()
         val lows = ArrayList<Pair<Int, Double>>()
@@ -835,12 +882,60 @@ class DerivConnectionService : Service() {
     }
 
     private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
-        val msg = "$symbol [$stageLabel] INVALIDATED: $reason"
+        val indexLabel = when (symbol) {
+            "R_10" -> "VIX 10"
+            "R_25" -> "VIX 25"
+            "R_50" -> "VIX 50"
+            "R_75" -> "VIX 75"
+            "R_100" -> "VIX 100"
+            else -> symbol
+        }
+        val title = "⚠️ $indexLabel · SETUP INVALIDATED"
+        val body = "[$stageLabel] $reason"
         obStatus[symbol] = "INVALIDATED · $reason"
-        postTradeNotification(
-            title = "⚠️ Setup Invalidated · $symbol",
-            body = msg
-        )
+
+        try {
+            val prefs = getSharedPreferences("vi_notifications", MODE_PRIVATE)
+            val arr = try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
+            val item = JSONObject()
+                .put("page", "Home")
+                .put("title", title)
+                .put("message", body)
+                .put("time", System.currentTimeMillis() / 1000L)
+                .put("read", false)
+            val next = JSONArray().put(item)
+            for (i in 0 until minOf(arr.length(), 149)) next.put(arr.get(i))
+            prefs.edit().putString("items", next.toString()).apply()
+        } catch (_: Exception) {}
+
+        try {
+            val openHomeIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_tab", "Home")
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                (System.currentTimeMillis() % 100000L).toInt(),
+                openHomeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, TRADE_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(this)
+            }
+            @Suppress("DEPRECATION")
+            val alert = builder
+                .setSmallIcon(R.drawable.volatilities_indicator_logo)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 9000, alert)
+        } catch (_: Exception) {}
     }
 
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
@@ -892,6 +987,7 @@ class DerivConnectionService : Service() {
 
             val (highs, lows) = confirmedSwings(closed)
 // END DerivConnectionService.kt — PART 6 OF 10
+
 // START DerivConnectionService.kt — PART 7 OF 10
             if (highs.size < 2 || lows.size < 2) return
 
