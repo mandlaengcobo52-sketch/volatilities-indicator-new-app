@@ -832,18 +832,78 @@ class DerivConnectionService : Service() {
     private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         if (!quote.isFinite() || quote <= 0.0) return
         val ob = orderBlocks[symbol] ?: return
-        if (ob.consumed || ob.invalidated || ob.touched) return
+        if (ob.consumed || ob.invalidated) return
         val nowSec = if (epoch > 0L) epoch else (System.currentTimeMillis() / 1000L)
-        if (nowSec < (ob.identifiedEpoch + 3600L)) return
         val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
-        if (quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)) {
-            ob.touched = true
-            ob.touchedEpoch = nowSec
-            ob.touchedCandleHigh = quote
-            ob.touchedCandleLow = quote
-            touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
-            saveOrderBlockState(symbol)
-            m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        val insideZone = quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)
+
+        if (!ob.touched) {
+            if (nowSec < (ob.identifiedEpoch + 3600L)) return
+
+            if ((nowSec - ob.identifiedEpoch) > (15L * 3600L)) {
+                ob.invalidated = true
+                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                reportInvalidation(
+                    symbol,
+                    "$dirWord 1H OB ${ob.low}-${ob.high}",
+                    "No OB touch within 15 H1 candles after H1 CHoCH"
+                )
+                orderBlocks.remove(symbol)
+                saveOrderBlockState(symbol)
+                return
+            }
+
+            val impulseRange = kotlin.math.abs(ob.h1ChochPrice - ob.h1SweepPrice)
+            if (impulseRange > 0.0) {
+                val runawayLimit = if (ob.direction == "RISE") {
+                    ob.high + (2.0 * impulseRange)
+                } else {
+                    ob.low - (2.0 * impulseRange)
+                }
+                val ran2xAway = if (ob.direction == "RISE") quote >= runawayLimit else quote <= runawayLimit
+                if (ran2xAway) {
+                    ob.invalidated = true
+                    if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                    val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${ob.low}-${ob.high}",
+                        "Price ran 2x away ($quote) before touching the 1H Order Block"
+                    )
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                    return
+                }
+            }
+
+            if (insideZone) {
+                ob.touched = true
+                ob.touchedEpoch = nowSec
+                ob.touchedCandleHigh = quote
+                ob.touchedCandleLow = quote
+                ob.m15ObTouched = false
+                touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
+                saveOrderBlockState(symbol)
+                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+            }
+        } else {
+            // Track if price left the OB zone after 1st touch and returned for a 2nd touch
+            if (!insideZone && !ob.m15ObTouched && (nowSec - ob.touchedEpoch) >= 300L) {
+                ob.m15ObTouched = true
+                saveOrderBlockState(symbol)
+            } else if (insideZone && ob.m15ObTouched && ob.chochEpoch == 0L) {
+                ob.invalidated = true
+                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                reportInvalidation(
+                    symbol,
+                    "$dirWord 1H OB ${ob.low}-${ob.high}",
+                    "1H Order Block touched 2x without 15M CHoCH confirmation"
+                )
+                orderBlocks.remove(symbol)
+                saveOrderBlockState(symbol)
+            }
         }
     }
 
@@ -947,47 +1007,24 @@ class DerivConnectionService : Service() {
             val existing = orderBlocks[symbol]
             if (existing != null && !existing.consumed && !existing.invalidated) {
                 val nowCheckSec = System.currentTimeMillis() / 1000L
-                val refAgeEpoch = if (existing.h1SweepEpoch > 0L) existing.h1SweepEpoch else existing.identifiedEpoch
-                if ((nowCheckSec - refAgeEpoch) > (48L * 3600L)) {
-                    existing.invalidated = true
-                    if (existing.h1SweepEpoch > 0L) {
-                        invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
-                    }
-                    val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
-                    reportInvalidation(
-                        symbol,
-                        "$dirWord 1H OB ${existing.low}-${existing.high}",
-                        "Setup expired (>48 hours since H1 liquidity sweep)"
-                    )
-                    orderBlocks.remove(symbol)
-                    saveOrderBlockState(symbol)
-                    return
-                }
-                val invalidatingCandle = closed.firstOrNull { c ->
-                    c.epoch > existing.identifiedEpoch &&
-                        if (existing.direction == "RISE") c.close < existing.low
-                        else c.close > existing.high
-                }
-                if (invalidatingCandle != null) {
-                    existing.invalidated = true
-                    if (existing.h1SweepEpoch > 0L) {
-                        invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
-                    }
-                    val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
-                    val boundaryDesc = if (existing.direction == "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
-                    reportInvalidation(
-                        symbol,
-                        "$dirWord 1H OB ${existing.low}-${existing.high}",
-                        "H1 candle closed at ${invalidatingCandle.close} ($boundaryDesc)"
-                    )
-                    orderBlocks.remove(symbol)
-                    saveOrderBlockState(symbol)
-                }
-            }
+                val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
-            val (highs, lows) = confirmedSwings(closed)
+                // Rule 3: Order Block max 1 session (8 hours)
+                if ((nowCheckSec - existing.identifiedEpoch) > (8L * 3600L)) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
+                    "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
+reportInvalidation(
+symbol,
+"$dirWord 1H OB ${existing.low}-${existing.high}",
+"H1 candle closed at ${invalidatingCandle.close} ($boundaryDesc)"
+)
+orderBlocks.remove(symbol)
+saveOrderBlockState(symbol)
+}
+}
+val (highs, lows) = confirmedSwings(closed)
 // END DerivConnectionService.kt — PART 6 OF 10
-
 // START DerivConnectionService.kt — PART 7 OF 10
             if (highs.size < 2 || lows.size < 2) return
 
@@ -1014,6 +1051,7 @@ class DerivConnectionService : Service() {
                         .firstOrNull { idx -> closed[idx].close < sweptHigh.second }
                     if (reclaimIdx != null) {
                         val extremeHigh = (i..reclaimIdx).maxOf { closed[it].high }
+                        // Rule 1 & 2: Invalid if price closes back outside/beyond sweep extreme
                         if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
                             h1Direction = "FALL"
                             setupMode = "REVERSAL"
@@ -1039,6 +1077,7 @@ class DerivConnectionService : Service() {
                         .firstOrNull { idx -> closed[idx].close > sweptLow.second }
                     if (reclaimIdx != null) {
                         val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
+                        // Rule 1 & 2: Invalid if price closes back outside/beyond sweep extreme
                         if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
                             h1Direction = "RISE"
                             setupMode = "REVERSAL"
@@ -1059,7 +1098,7 @@ class DerivConnectionService : Service() {
                     reportInvalidation(
                         symbol,
                         prevStruct.ifBlank { "STAGE 1 H1 SWEEP @ $prevSweepLvl" },
-                        "H1 candle closed beyond sweep extreme before H1 CHoCH could confirm"
+                        "Price closed back beyond sweep extreme before H1 CHoCH confirmed"
                     )
                     h1SweepLevel.remove(symbol)
                     h1SweepTime.remove(symbol)
@@ -1067,14 +1106,16 @@ class DerivConnectionService : Service() {
                 }
                 return
             }
+
             val sweepEpoch = closed[sweepCandleIdx].epoch
-            if ((closed.last().epoch - sweepEpoch) > (48L * 3600L)) return
+            if ((closed.last().epoch - sweepEpoch) > (12L * 3600L)) return
             if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) return
             val activePos = positions.values.firstOrNull {
                 it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
             }
             if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
 
+            // Rule 1: Opposite or newer sweep invalidates existing OB
             val existingOb = orderBlocks[symbol]
             if (existingOb != null && sweepEpoch > existingOb.h1SweepEpoch) {
                 val oldDir = if (existingOb.direction == "RISE") "BULLISH" else "BEARISH"
@@ -1082,7 +1123,7 @@ class DerivConnectionService : Service() {
                 reportInvalidation(
                     symbol,
                     "$oldDir 1H OB ${existingOb.low}-${existingOb.high}",
-                    "Replaced by newer $newDir H1 liquidity sweep @ $sweepLevel"
+                    "Opposite/newer $newDir H1 liquidity sweep occurred @ $sweepLevel"
                 )
                 orderBlocks.remove(symbol)
                 saveOrderBlockState(symbol)
@@ -1097,14 +1138,33 @@ class DerivConnectionService : Service() {
                 highs.lastOrNull { it.first in 1 until sweepCandleIdx }
             }
 
-            val breakIndex = if (targetSwing != null) {
-                (sweepCandleIdx + 1..closed.lastIndex).firstOrNull { idx ->
+            // Rule 2: CHoCH must happen within max ~3-4 hours (4 H1 candles) after sweep
+            val maxChochIdx = minOf(sweepCandleIdx + 4, closed.lastIndex)
+            val breakIndex = if (targetSwing != null && sweepCandleIdx + 1 <= maxChochIdx) {
+                (sweepCandleIdx + 1..maxChochIdx).firstOrNull { idx ->
                     if (h1Direction == "FALL") closed[idx].close < targetSwing.second
                     else closed[idx].close > targetSwing.second
                 } ?: -1
             } else -1
 
             if (targetSwing == null || breakIndex < 0) {
+                val candlesSinceSweep = closed.lastIndex - sweepCandleIdx
+                if (candlesSinceSweep > 4) {
+                    invalidatedSweepEpochs[symbol] = sweepEpoch
+                    val dirWord = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord H1 SWEEP @ $sweepLevel",
+                        "H1 CHoCH did not confirm within 4 hours of liquidity sweep"
+                    )
+                    h1SweepLevel.remove(symbol); h1SweepTime.remove(symbol)
+                    h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                    h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                    h1MarketStructure.remove(symbol)
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                    return
+                }
                 h1MarketStructure[symbol] = if (h1Direction == "FALL") "BEARISH SWEEP" else "BULLISH SWEEP"
                 h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
                 h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
@@ -1177,32 +1237,53 @@ class DerivConnectionService : Service() {
 
             val created = foundOb ?: return
             val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
-            for (c in closed.drop(breakIndex + 1)) {
-                if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
-                    created.touched = true
-                    created.touchedEpoch = c.epoch
-                    created.touchedCandleHigh = c.high
-                    created.touchedCandleLow = c.low
-                    break
-                }
-            }
-
-            orderBlocks[symbol] = created
-            obStatus[symbol] = if (h1Direction == "FALL") {
-                "STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED"
-            } else {
-                "STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED"
-            }
-            freshChochDirection.remove(symbol)
-            freshChochEpoch.remove(symbol)
-            freshChochPrice.remove(symbol)
-            saveOrderBlockState(symbol)
-
-            if (created.touched) {
-                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-            }
-        }
-    }
+var touchCount = 0
+var leftAfterFirstTouch = false
+for (c in closed.drop(breakIndex + 1)) {
+val cTouches = c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)
+if (cTouches) {
+if (touchCount == 0) {
+touchCount = 1
+created.touched = true
+created.touchedEpoch = c.epoch
+created.touchedCandleHigh = c.high
+created.touchedCandleLow = c.low
+} else if (leftAfterFirstTouch) {
+touchCount = 2
+break
+}
+} else if (touchCount == 1) {
+leftAfterFirstTouch = true
+created.m15ObTouched = true
+}
+}
+// Rule 3: Already touched 2x historically without executing -> invalidate immediately
+if (touchCount >= 2) {
+invalidatedSweepEpochs[symbol] = sweepEpoch
+val dirWord = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
+reportInvalidation(
+symbol,
+"$dirWord 1H OB ${created.low}-${created.high}",
+"Order Block was already touched 2x before entry"
+)
+saveOrderBlockState(symbol)
+return
+}
+orderBlocks[symbol] = created
+obStatus[symbol] = if (h1Direction == "FALL") {
+"STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED"
+} else {
+"STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED"
+}
+freshChochDirection.remove(symbol)
+freshChochEpoch.remove(symbol)
+freshChochPrice.remove(symbol)
+saveOrderBlockState(symbol)
+if (created.touched) {
+m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+}
+}
+}
 // END DerivConnectionService.kt — PART 7 OF 10
 // START DerivConnectionService.kt — PART 8 OF 10
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
@@ -1210,6 +1291,7 @@ class DerivConnectionService : Service() {
         if (ob.consumed || ob.invalidated || candles.size < 4) return
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 3) return
+        val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
 
         val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
         if (!ob.touched && lockedTouchEpoch > 0L) {
@@ -1234,17 +1316,38 @@ class DerivConnectionService : Service() {
         }
 
         if (!ob.touched || ob.touchedEpoch <= 0L) return
-        val nowCheckSec = System.currentTimeMillis() / 1000L
-        if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 7200L) {
-            ob.invalidated = true
-            if (ob.h1SweepEpoch > 0L) {
-                invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+
+        // Rule 3: Check if M15 candles show a 2nd touch after leaving the OB zone
+        val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
+        var leftZone = ob.m15ObTouched
+        for (c in closed.filter { it.epoch > ob.touchedEpoch }) {
+            val inZone = c.high >= (ob.low - touchBuffer) && c.low <= (ob.high + touchBuffer)
+            if (!inZone) {
+                leftZone = true
+                ob.m15ObTouched = true
+            } else if (leftZone && ob.chochEpoch == 0L) {
+                ob.invalidated = true
+                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                reportInvalidation(
+                    symbol,
+                    "$dirWord 1H OB ${ob.low}-${ob.high}",
+                    "1H Order Block touched 2x without 15M CHoCH confirmation"
+                )
+                orderBlocks.remove(symbol)
+                saveOrderBlockState(symbol)
+                return
             }
-            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+        }
+
+        // Rule 5: 15m CHoCH must happen within 3 x 15m candles (45 min = 2700s) after touch
+        val nowCheckSec = System.currentTimeMillis() / 1000L
+        if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 2700L) {
+            ob.invalidated = true
+            if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
             reportInvalidation(
                 symbol,
                 "$dirWord 1H OB ${ob.low}-${ob.high}",
-                "No 15M CHoCH confirmed within 2 hours after OB touch"
+                "No 15M CHoCH within 3 x 15m candles (45 min) after OB touch"
             )
             orderBlocks.remove(symbol)
             saveOrderBlockState(symbol)
@@ -1290,10 +1393,22 @@ class DerivConnectionService : Service() {
             }
             if (chochSwing != null && chochIdx >= 0) {
                 val breakCandle = recentM15[chochIdx]
-                val nowSec = System.currentTimeMillis() / 1000L
                 val chochCloseEpoch = breakCandle.epoch + 900L
+                // Rule 5: Break candle must close within 45 minutes (3 x 15m candles) of touch
+                if ((chochCloseEpoch - ob.touchedEpoch) > 2700L) {
+                    ob.invalidated = true
+                    if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 15M CHoCH @ ${chochSwing.second}",
+                        "15M CHoCH occurred after the 45-minute (3 x 15m candles) post-touch limit"
+                    )
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                    return
+                }
+                val nowSec = System.currentTimeMillis() / 1000L
                 if ((nowSec - chochCloseEpoch) > 1800L) {
-                    val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                     reportInvalidation(
                         symbol,
                         "$dirWord 15M CHoCH @ ${chochSwing.second}",
@@ -1319,7 +1434,6 @@ class DerivConnectionService : Service() {
             val nowSec = System.currentTimeMillis() / 1000L
             val chochCloseEpoch = ob.chochEpoch + 900L
             if ((nowSec - chochCloseEpoch) > 1800L) {
-                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                 reportInvalidation(
                     symbol,
                     "$dirWord 15M CHoCH @ ${ob.chochPrice}",
@@ -1384,31 +1498,29 @@ class DerivConnectionService : Service() {
             entryMssPrice = ob.low,
             entryChochPrice = ob.chochPrice,
             entryLastCandleClosePrice = quote,
-            entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
-            engineType = "RISE_FALL_6_STAGE_${ob.setupMode}"
-        )
-        if (!submitted) return
-        val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-        val st2Name = "$dirWord H1 CHoCH"
-
-        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
-        fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
-        positions.values.firstOrNull { it.originalId == originalId }?.apply {
-            initialStake = stake
-            auditStage1Text = "1. $dirWord LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
-            auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
-            auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
-            auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
-            auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
-        }
-        ob.consumed = true
-        consumedEngineSignals.add(setupKey)
-        obStatus[symbol] = "STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
-        saveOrderBlockState(symbol)
-        savePositions()
-    }
+entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
+engineType = "RISE_FALL_6_STAGE_${ob.setupMode}"
+)
+if (!submitted) return
+val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+val st2Name = "$dirWord H1 CHoCH"
+val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
+positions.values.firstOrNull { it.originalId == originalId }?.apply {
+initialStake = stake
+auditStage1Text = "1. $dirWord LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
+auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
+auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
+auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
+}
+ob.consumed = true
+consumedEngineSignals.add(setupKey)
+obStatus[symbol] = "STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
+saveOrderBlockState(symbol)
+savePositions()
+}
 // END DerivConnectionService.kt — PART 8 OF 10
-
 // START DerivConnectionService.kt — PART 9 OF 10
     private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
