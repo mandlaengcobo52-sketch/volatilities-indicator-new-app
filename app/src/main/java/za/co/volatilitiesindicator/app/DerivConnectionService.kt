@@ -877,65 +877,16 @@ class DerivConnectionService : Service() {
                 }
             }
 
-            if (insideZone) {
-                ob.touched = true
-                ob.touchedEpoch = nowSec
-                ob.touchedCandleHigh = quote
-                ob.touchedCandleLow = quote
-                ob.m15ObTouched = false
-                touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
-                saveOrderBlockState(symbol)
-                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-            }
-        } else {
-            // Track if price left the OB zone after 1st touch and returned for a 2nd touch
-            if (!insideZone && !ob.m15ObTouched && (nowSec - ob.touchedEpoch) >= 300L) {
-                ob.m15ObTouched = true
-                saveOrderBlockState(symbol)
-            } else if (insideZone && ob.m15ObTouched && ob.chochEpoch == 0L) {
-                ob.invalidated = true
-                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
-                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-                reportInvalidation(
-                    symbol,
-                    "$dirWord 1H OB ${ob.low}-${ob.high}",
-                    "1H Order Block touched 2x without 15M CHoCH confirmation"
-                )
-                orderBlocks.remove(symbol)
-                saveOrderBlockState(symbol)
-            }
+                    if (quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)) {
+            ob.touched = true
+            ob.touchedEpoch = nowSec
+            ob.touchedCandleHigh = quote
+            ob.touchedCandleLow = quote
+            touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
+            saveOrderBlockState(symbol)
+            m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         }
         }
-            if (insideZone) {
-                ob.touched = true
-                ob.touchedEpoch = nowSec
-                ob.touchedCandleHigh = quote
-                ob.touchedCandleLow = quote
-                ob.m15ObTouched = false
-                touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
-                saveOrderBlockState(symbol)
-                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-            }
-        } else {
-            // Track if price left the OB zone after 1st touch and returned for a 2nd touch
-            if (!insideZone && !ob.m15ObTouched && (nowSec - ob.touchedEpoch) >= 300L) {
-                ob.m15ObTouched = true
-                saveOrderBlockState(symbol)
-            } else if (insideZone && ob.m15ObTouched && ob.chochEpoch == 0L) {
-                ob.invalidated = true
-                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
-                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-                reportInvalidation(
-                    symbol,
-                    "$dirWord 1H OB ${ob.low}-${ob.high}",
-                    "1H Order Block touched 2x without 15M CHoCH confirmation"
-                )
-                orderBlocks.remove(symbol)
-                saveOrderBlockState(symbol)
-            }
-        }
-    }
-
     private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
         val highs = ArrayList<Pair<Int, Double>>()
         val lows = ArrayList<Pair<Int, Double>>()
