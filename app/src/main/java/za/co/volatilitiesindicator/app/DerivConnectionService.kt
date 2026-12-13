@@ -829,55 +829,52 @@ class DerivConnectionService : Service() {
         }
     }
 
-        private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+            private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         if (!quote.isFinite() || quote <= 0.0) return
         val ob = orderBlocks[symbol] ?: return
-        if (ob.consumed || ob.invalidated) return
+        if (ob.consumed || ob.invalidated || ob.touched) return
         val nowSec = if (epoch > 0L) epoch else (System.currentTimeMillis() / 1000L)
-        val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
-        val insideZone = quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)
+        if (nowSec < (ob.identifiedEpoch + 3600L)) return
 
-        if (!ob.touched) {
-            if (nowSec < (ob.identifiedEpoch + 3600L)) return
+        if ((nowSec - ob.identifiedEpoch) > (15L * 3600L)) {
+            ob.invalidated = true
+            if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            reportInvalidation(
+                symbol,
+                "$dirWord 1H OB ${ob.low}-${ob.high}",
+                "No OB touch within 15 H1 candles after H1 CHoCH"
+            )
+            orderBlocks.remove(symbol)
+            saveOrderBlockState(symbol)
+            return
+        }
 
-            if ((nowSec - ob.identifiedEpoch) > (15L * 3600L)) {
+        val impulseRange = kotlin.math.abs(ob.h1ChochPrice - ob.h1SweepPrice)
+        if (impulseRange > 0.0) {
+            val runawayLimit = if (ob.direction == "RISE") {
+                ob.high + (2.0 * impulseRange)
+            } else {
+                ob.low - (2.0 * impulseRange)
+            }
+            val ran2xAway = if (ob.direction == "RISE") quote >= runawayLimit else quote <= runawayLimit
+            if (ran2xAway) {
                 ob.invalidated = true
                 if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
                 val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                 reportInvalidation(
                     symbol,
                     "$dirWord 1H OB ${ob.low}-${ob.high}",
-                    "No OB touch within 15 H1 candles after H1 CHoCH"
+                    "Price ran 2x away ($quote) before touching the 1H Order Block"
                 )
                 orderBlocks.remove(symbol)
                 saveOrderBlockState(symbol)
                 return
             }
+        }
 
-            val impulseRange = kotlin.math.abs(ob.h1ChochPrice - ob.h1SweepPrice)
-            if (impulseRange > 0.0) {
-                val runawayLimit = if (ob.direction == "RISE") {
-                    ob.high + (2.0 * impulseRange)
-                } else {
-                    ob.low - (2.0 * impulseRange)
-                }
-                val ran2xAway = if (ob.direction == "RISE") quote >= runawayLimit else quote <= runawayLimit
-                if (ran2xAway) {
-                    ob.invalidated = true
-                    if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
-                    val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-                    reportInvalidation(
-                        symbol,
-                        "$dirWord 1H OB ${ob.low}-${ob.high}",
-                        "Price ran 2x away ($quote) before touching the 1H Order Block"
-                    )
-                    orderBlocks.remove(symbol)
-                    saveOrderBlockState(symbol)
-                    return
-                }
-            }
-
-                    if (quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)) {
+        val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
+        if (quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)) {
             ob.touched = true
             ob.touchedEpoch = nowSec
             ob.touchedCandleHigh = quote
@@ -886,7 +883,8 @@ class DerivConnectionService : Service() {
             saveOrderBlockState(symbol)
             m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         }
-        }
+            }
+            
     private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
         val highs = ArrayList<Pair<Int, Double>>()
         val lows = ArrayList<Pair<Int, Double>>()
