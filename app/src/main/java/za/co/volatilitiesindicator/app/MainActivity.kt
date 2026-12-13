@@ -1262,13 +1262,35 @@ class MainActivity : Activity() {
             tfRow.addView(btnM15)
             tfRow.addView(spaceWidth(6))
             tfRow.addView(btnHide)
-            idxCard.addView(tfRow)
+                        idxCard.addView(tfRow)
             idxCard.addView(chartView, LinearLayout.LayoutParams(-1, dp(215)).apply {
                 topMargin = dp(4)
             })
 
-        body.addView(idxCard)
-        updateIndexCardLive(symbol)
+            val legendRow = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(6), 0, 0)
+            }
+            legendRow.addView(text("${displayIndexName(symbol)} · LIVE STRUCTURE MARKINGS", 11f, cyan, true))
+            val keysRow1 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(2), 0, 0)
+            }
+            keysRow1.addView(text("■ Orange: Liquidity Sweep", 10.5f, Color.rgb(255, 152, 0), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow1.addView(text("■ Blue: H1 CHoCH", 10.5f, Color.rgb(33, 150, 243), true), LinearLayout.LayoutParams(0, -2, 1f))
+            val keysRow2 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(2), 0, 0)
+            }
+            keysRow2.addView(text("■ Light Brown: 1H OB", 10.5f, Color.rgb(184, 134, 85), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow2.addView(text("■ Green: 15M CHoCH", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
+            legendRow.addView(keysRow1)
+            legendRow.addView(keysRow2)
+            idxCard.addView(legendRow)
+
+            body.addView(idxCard)
+            updateIndexCardLive(symbol)
+            
         }
         body.addView(space(10))
         val dlCard = card()
@@ -1586,50 +1608,38 @@ class MainActivity : Activity() {
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
             }
 
-            // 1. Order Block shaded zone — Light Brown (disappears automatically when ob is null / invalidated)
+                        // 1. Order Block shaded zone — Light Brown (markings only, disappears when invalidated/expired)
             if (ob != null) {
                 val obStartX = epochToX(ob.originEpoch)
                 val obTopY = priceToY(ob.high)
                 val obBotY = priceToY(ob.low)
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obFillPaint)
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obStrokePaint)
-                labelPaint.color = Color.rgb(184, 134, 85)
-                canvas.drawText(
-                    "1H OB",
-                    obStartX + dp(3).toFloat(),
-                    (obTopY - dp(3).toFloat()).coerceAtLeast(padTop),
-                    labelPaint
-                )
             }
 
-            // 2. H1 Liquidity Sweep line — Orange (disappears when sweep clears)
+            // 2. H1 Liquidity Sweep line — Orange (markings only, disappears when sweep clears)
             if (sweepLvl > 0.0 && sweepEp > 0L) {
                 val sx = epochToX(sweepEp)
                 val sy = priceToY(sweepLvl)
                 canvas.drawLine(sx, sy, padLeft + plotW, sy, sweepPaint)
-                labelPaint.color = Color.rgb(255, 152, 0)
-                canvas.drawText("SWEEP", sx + dp(3).toFloat(), sy - dp(3).toFloat(), labelPaint)
             }
 
-            // 3. H1 CHoCH line — Blue (disappears when H1 CHoCH clears)
+            // 3. H1 CHoCH line — Blue (markings only, disappears when H1 CHoCH clears)
             if (chochLvl > 0.0 && chochEp > 0L) {
                 val cx = epochToX(chochEp)
                 val cy = priceToY(chochLvl)
                 canvas.drawLine(cx, cy, padLeft + plotW, cy, chochPaint)
-                labelPaint.color = Color.rgb(33, 150, 243)
-                canvas.drawText("H1 CHoCH", cx + dp(3).toFloat(), cy + dp(10).toFloat(), labelPaint)
             }
 
-            // 4. 15M CHoCH line & Entry marker — Green (disappears when OB/trade completes or invalidates)
+            // 4. 15M CHoCH line & Entry dot — Green (markings only, disappears when OB/trade ends)
             if (ob != null && ob.chochEpoch > 0L && ob.chochPrice > 0.0) {
                 val m15X = epochToX(ob.chochEpoch)
                 val m15Y = priceToY(ob.chochPrice)
                 canvas.drawLine(m15X, m15Y, padLeft + plotW, m15Y, m15ChochPaint)
-                labelPaint.color = Color.rgb(0, 200, 83)
-                canvas.drawText("15M CHoCH", m15X + dp(3).toFloat(), m15Y - dp(3).toFloat(), labelPaint)
 
                 if (ob.consumed && ob.entryPrice > 0.0) {
                     val ey = priceToY(ob.entryPrice)
+                    labelPaint.color = Color.rgb(0, 200, 83)
                     canvas.drawCircle(m15X, ey, dp(3).toFloat(), labelPaint)
                 }
             }
@@ -1649,10 +1659,6 @@ class MainActivity : Activity() {
                 val bot = maxOf(openY, closeY).coerceAtLeast(top + 1.5f)
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
             }
-
-            // Bottom-left index & timeframe footer tag
-            labelPaint.color = cyan
-            canvas.drawText("${displayIndexName(symbol)} · $tf LIVE CHART", padLeft + dp(2).toFloat(), h - dp(5).toFloat(), labelPaint)
         }
     }
 // END CHUNK 10 OF 14
