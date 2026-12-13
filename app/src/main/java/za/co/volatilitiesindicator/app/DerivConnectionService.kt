@@ -799,134 +799,98 @@ class DerivConnectionService : Service() {
         return sent
     }
 // END DerivConnectionService.kt — PART 5 OF 10
-
 // START DerivConnectionService.kt — PART 6 OF 10
-// =========================================================================   
-// 6-STAGE REVERSAL ENGINE (5% STAKE · DAILY 00:00 RESET · 6H EXPIRY)
-// =========================================================================
-    private fun utcDayKey(epochSeconds: Long): String {
-        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        return fmt.format(java.util.Date(epochSeconds * 1000L))
-    }
-    
-    private fun roundStake(value: Double): Double =
-        BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
-
-    private fun calculatePreviousDailyLevels(symbol: String, candles: List<DerivApiClient.Candle>) {
-        val grouped = candles.groupBy { it.epoch / 86400L }.toSortedMap()
-        if (grouped.size < 2) return
-        val currentDay = System.currentTimeMillis() / 1000L / 86400L
-        val completed = grouped.filterKeys { it < currentDay }.entries.lastOrNull() ?: return
-        val high = completed.value.maxOf { it.high }
-        val low = completed.value.minOf { it.low }
-        if (high > low && high.isFinite() && low.isFinite()) {
-            dailyLevels[symbol] = high to low
-        }
-    }
-
-    private fun confirmedSwings(candles: List<DerivApiClient.Candle>): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
-        val highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        val lows = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        if (candles.size < 5) return highs to lows
-        for (i in 1 until candles.lastIndex) {
-            if (candles[i].high >= candles[i - 1].high && candles[i].high > candles[i + 1].high) highs.add(i to candles[i].high)
-            if (candles[i].low <= candles[i - 1].low && candles[i].low < candles[i + 1].low) lows.add(i to candles[i].low)
+    private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
+        val highs = ArrayList<Pair<Int, Double>>()
+        val lows = ArrayList<Pair<Int, Double>>()
+        if (candles.size < (radius * 2 + 1)) return highs to lows
+        for (i in radius until candles.size - radius) {
+            val h = candles[i].high
+            val l = candles[i].low
+            var isHigh = true
+            var isLow = true
+            for (k in 1..radius) {
+                if (h <= candles[i - k].high || h < candles[i + k].high) isHigh = false
+                if (l >= candles[i - k].low || l > candles[i + k].low) isLow = false
+            }
+            if (isHigh) highs.add(i to h)
+            if (isLow) lows.add(i to l)
         }
         return highs to lows
     }
 
-    private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
-        val highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        val lows = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        if (candles.size < radius * 2 + 3) return confirmedSwings(candles)
-        for (i in radius until candles.size - radius) {
-            var isHigh = true
-            var isLow = true
-            for (offset in 1..radius) {
-                if (candles[i].high < candles[i - offset].high || candles[i].high <= candles[i + offset].high) isHigh = false
-                if (candles[i].low > candles[i - offset].low || candles[i].low >= candles[i + offset].low) isLow = false
+    private fun confirmedSwings(candles: List<DerivApiClient.Candle>): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
+        val highs = ArrayList<Pair<Int, Double>>()
+        val lows = ArrayList<Pair<Int, Double>>()
+        if (candles.size < 3) return highs to lows
+        for (i in 1 until candles.lastIndex) {
+            if (candles[i].high >= candles[i - 1].high && candles[i].high > candles[i + 1].high) {
+                highs.add(i to candles[i].high)
             }
-            if (isHigh) highs.add(i to candles[i].high)
-            if (isLow) lows.add(i to candles[i].low)
+            if (candles[i].low <= candles[i - 1].low && candles[i].low < candles[i + 1].low) {
+                lows.add(i to candles[i].low)
+            }
         }
-        return if (highs.size >= 2 && lows.size >= 2) highs to lows else confirmedSwings(candles)
+        return highs to lows
     }
 
-        private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
-        synchronized(orderBlocks) {
-            val ob = orderBlocks[symbol] ?: return
-            if (ob.invalidated || ob.consumed || ob.touched) return
-            val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
-            if (!quote.isFinite() || quote < (ob.low - touchBuffer) || quote > (ob.high + touchBuffer)) return
-            
-            val liveM15 = m15CandlesByIndex[symbol]?.lastOrNull()
-            val liveH1 = candlesByIndex[symbol]?.lastOrNull()
-            val touchEpoch = (liveM15?.epoch ?: liveH1?.epoch ?: epoch).takeIf { it > 0L }
-                ?: (System.currentTimeMillis() / 1000L)
-            ob.touched = true
-            touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = touchEpoch
-            ob.touchedEpoch = touchEpoch
-            ob.touchedCandleHigh = maxOf(liveH1?.high ?: quote, quote)
-            ob.touchedCandleLow = minOf(liveH1?.low ?: quote, quote)
-            saveOrderBlockState(symbol)
-        }
-        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+    private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+        val msg = "$symbol [$stageLabel] INVALIDATED: $reason"
+        obStatus[symbol] = "INVALIDATED · $reason"
+        postTradeNotification(
+            title = "⚠️ Setup Invalidated · $symbol",
+            body = msg
+        )
     }
 
-        private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
-        synchronized(orderBlocks) {
-            if (candles.size < 14) return
+    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+        synchronized(engineLock) {
+            if (candles.size < 10) return
             val closed = candles.sortedBy { it.epoch }.dropLast(1)
-            if (closed.size < 13) return
-            val (highs, lows) = confirmedSwings(closed)
-            
-                        val active = orderBlocks[symbol]
-            if (active != null) {
-                val isStaleSetup = active.h1SweepEpoch > 0L && (closed.last().epoch - active.h1SweepEpoch) > (48L * 3600L)
-                if (active.invalidated || active.high <= active.low || isStaleSetup) {
-                    val deadSweepEpoch = active.h1SweepEpoch
-                    if (deadSweepEpoch > 0L) invalidatedSweepEpochs[symbol] = deadSweepEpoch
+            if (closed.size < 8) return
+
+            val existing = orderBlocks[symbol]
+            if (existing != null && !existing.consumed && !existing.invalidated) {
+                val nowCheckSec = System.currentTimeMillis() / 1000L
+                val refAgeEpoch = if (existing.h1SweepEpoch > 0L) existing.h1SweepEpoch else existing.identifiedEpoch
+                if ((nowCheckSec - refAgeEpoch) > (48L * 3600L)) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) {
+                        invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
+                    }
+                    val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "Setup expired (>48 hours since H1 liquidity sweep)"
+                    )
                     orderBlocks.remove(symbol)
-                    if ((h1SweepTime[symbol] ?: 0L) == deadSweepEpoch) {
-                        h1MarketStructure.remove(symbol)
-                        h1SweepLevel.remove(symbol)
-                        h1SweepTime.remove(symbol)
-                        h1ChochLevel.remove(symbol)
-                        h1ChochTime.remove(symbol)
-                    }
                     saveOrderBlockState(symbol)
-                } else if (!active.consumed) {
-                    
-                    val subsequentCandles = closed.filter { it.epoch > active.identifiedEpoch }
-                    var invalidatedNow = false
-                    for (candle in subsequentCandles) {
-                        val broken = if (active.direction == "RISE") candle.close < active.low else candle.close > active.high
-                        if (broken) {
-                            invalidatedNow = true
-                            break
-                        }
-                        val touchBuffer = ((active.high - active.low) * 0.05).coerceAtLeast(0.0)
-                        if (!active.touched && candle.high >= (active.low - touchBuffer) && candle.low <= (active.high + touchBuffer)) {
-                            active.touched = true
-                            active.touchedEpoch = candle.epoch
-                            active.touchedCandleHigh = candle.high
-                            active.touchedCandleLow = candle.low
-                            saveOrderBlockState(symbol)
-                        }
-                        
+                    return
+                }
+                val invalidatingCandle = closed.firstOrNull { c ->
+                    c.epoch > existing.identifiedEpoch &&
+                        if (existing.direction == "RISE") c.close < existing.low
+                        else c.close > existing.high
+                }
+                if (invalidatingCandle != null) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) {
+                        invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
                     }
-                    if (invalidatedNow) {
-                        orderBlocks.remove(symbol)
-                        obStatus[symbol] = "H1 ORDER BLOCK INVALIDATED · SCANNING FOR NEW SETUP"
-                        freshChochDirection.remove(symbol)
-                        freshChochEpoch.remove(symbol)
-                        freshChochPrice.remove(symbol)
-                        saveOrderBlockState(symbol)
-                    } else if (active.touched) {
-                        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-                    }
+                    val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
+                    val boundaryDesc = if (existing.direction == "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "H1 candle closed at ${invalidatingCandle.close} ($boundaryDesc)"
+                    )
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
                 }
             }
+
+            val (highs, lows) = confirmedSwings(closed)
 // END DerivConnectionService.kt — PART 6 OF 10
 // START DerivConnectionService.kt — PART 7 OF 10
             if (highs.size < 2 || lows.size < 2) return
@@ -991,7 +955,22 @@ class DerivConnectionService : Service() {
                 }
             }
 
-            if (h1Direction.isBlank() || sweepCandleIdx < 0) return
+            if (h1Direction.isBlank() || sweepCandleIdx < 0) {
+                val prevSweepEp = h1SweepTime[symbol] ?: 0L
+                val prevSweepLvl = h1SweepLevel[symbol] ?: 0.0
+                if (prevSweepEp > 0L && prevSweepLvl > 0.0 && orderBlocks[symbol] == null) {
+                    val prevStruct = h1MarketStructure[symbol].orEmpty()
+                    reportInvalidation(
+                        symbol,
+                        prevStruct.ifBlank { "STAGE 1 H1 SWEEP @ $prevSweepLvl" },
+                        "H1 candle closed beyond sweep extreme before H1 CHoCH could confirm"
+                    )
+                    h1SweepLevel.remove(symbol)
+                    h1SweepTime.remove(symbol)
+                    h1MarketStructure.remove(symbol)
+                }
+                return
+            }
             val sweepEpoch = closed[sweepCandleIdx].epoch
             if ((closed.last().epoch - sweepEpoch) > (48L * 3600L)) return
             if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) return
@@ -1002,6 +981,13 @@ class DerivConnectionService : Service() {
 
             val existingOb = orderBlocks[symbol]
             if (existingOb != null && sweepEpoch > existingOb.h1SweepEpoch) {
+                val oldDir = if (existingOb.direction == "RISE") "BULLISH" else "BEARISH"
+                val newDir = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
+                reportInvalidation(
+                    symbol,
+                    "$oldDir 1H OB ${existingOb.low}-${existingOb.high}",
+                    "Replaced by newer $newDir H1 liquidity sweep @ $sweepLevel"
+                )
                 orderBlocks.remove(symbol)
                 saveOrderBlockState(symbol)
             }
@@ -1155,14 +1141,24 @@ class DerivConnectionService : Service() {
         val nowCheckSec = System.currentTimeMillis() / 1000L
         if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 7200L) {
             ob.invalidated = true
+            if (ob.h1SweepEpoch > 0L) {
+                invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+            }
+            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            reportInvalidation(
+                symbol,
+                "$dirWord 1H OB ${ob.low}-${ob.high}",
+                "No 15M CHoCH confirmed within 2 hours after OB touch"
+            )
+            orderBlocks.remove(symbol)
             saveOrderBlockState(symbol)
             return
         }
 
         val recentM15 = closed.takeLast(32)
         if (recentM15.size < 4) return
-        val m15Highs = ArrayList(listOf(0 to 0.0)).apply { clear() }
-        val m15Lows = ArrayList(listOf(0 to 0.0)).apply { clear() }
+        val m15Highs = ArrayList<Pair<Int, Double>>()
+        val m15Lows = ArrayList<Pair<Int, Double>>()
         for (i in 1 until recentM15.lastIndex) {
             if (recentM15[i].high >= recentM15[i - 1].high && recentM15[i].high > recentM15[i + 1].high) {
                 m15Highs.add(i to recentM15[i].high)
@@ -1201,8 +1197,12 @@ class DerivConnectionService : Service() {
                 val nowSec = System.currentTimeMillis() / 1000L
                 val chochCloseEpoch = breakCandle.epoch + 900L
                 if ((nowSec - chochCloseEpoch) > 1800L) {
-                    ob.invalidated = true
-                    saveOrderBlockState(symbol)
+                    val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 15M CHoCH @ ${chochSwing.second}",
+                        "15M CHoCH candle was older than 30 minutes when detected"
+                    )
                     return
                 }
                 ob.m15SwingPrice = chochSwing.second
@@ -1223,6 +1223,12 @@ class DerivConnectionService : Service() {
             val nowSec = System.currentTimeMillis() / 1000L
             val chochCloseEpoch = ob.chochEpoch + 900L
             if ((nowSec - chochCloseEpoch) > 1800L) {
+                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                reportInvalidation(
+                    symbol,
+                    "$dirWord 15M CHoCH @ ${ob.chochPrice}",
+                    "15M CHoCH execution window expired (>30 min without entry); waiting for fresh 15M CHoCH"
+                )
                 ob.chochEpoch = 0L
                 ob.chochPrice = 0.0
                 ob.chochClosePrice = 0.0
@@ -1243,6 +1249,12 @@ class DerivConnectionService : Service() {
         val nowSec = System.currentTimeMillis() / 1000L
         val chochCloseEpoch = ob.chochEpoch + 900L
         if ((nowSec - chochCloseEpoch) > 1800L) {
+            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            reportInvalidation(
+                symbol,
+                "$dirWord 15M CHoCH @ ${ob.chochPrice}",
+                "15M CHoCH execution window expired (>30 min without entry); reset Stage 5"
+            )
             ob.chochEpoch = 0L
             ob.chochPrice = 0.0
             ob.chochClosePrice = 0.0
@@ -1300,7 +1312,7 @@ class DerivConnectionService : Service() {
         savePositions()
     }
 // END DerivConnectionService.kt — PART 8 OF 10
-                    
+
 // START DerivConnectionService.kt — PART 9 OF 10
     private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
