@@ -997,8 +997,7 @@ class DerivConnectionService : Service() {
             getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 9000, alert)
         } catch (_: Exception) {}
     }
-
-    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+        private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) {
             if (candles.size < 10) return
             val closed = candles.sortedBy { it.epoch }.dropLast(1)
@@ -1009,22 +1008,77 @@ class DerivConnectionService : Service() {
                 val nowCheckSec = System.currentTimeMillis() / 1000L
                 val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
-                // Rule 3: Order Block max 1 session (8 hours)
                 if ((nowCheckSec - existing.identifiedEpoch) > (8L * 3600L)) {
                     existing.invalidated = true
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
-                    "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
-reportInvalidation(
-symbol,
-"$dirWord 1H OB ${existing.low}-${existing.high}",
-"H1 candle closed at ${invalidatingCandle.close} ($boundaryDesc)"
-)
-orderBlocks.remove(symbol)
-saveOrderBlockState(symbol)
-}
-}
-val (highs, lows) = confirmedSwings(closed)
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "Order Block exceeded max 1 session (8 hours) without execution"
+                    )
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                    return
+                }
+
+                if (!existing.touched && (nowCheckSec - existing.identifiedEpoch) > (15L * 3600L)) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "Price did not touch 1H OB within 15 H1 candles after CHoCH"
+                    )
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                    return
+                }
+
+                if (!existing.touched) {
+                    val impulseRange = kotlin.math.abs(existing.h1ChochPrice - existing.h1SweepPrice)
+                    if (impulseRange > 0.0) {
+                        val ran2xAway = closed.any { c ->
+                            c.epoch > existing.identifiedEpoch &&
+                                if (existing.direction == "RISE") c.high >= (existing.high + 2.0 * impulseRange)
+                                else c.low <= (existing.low - 2.0 * impulseRange)
+                        }
+                        if (ran2xAway) {
+                            existing.invalidated = true
+                            if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
+                            reportInvalidation(
+                                symbol,
+                                "$dirWord 1H OB ${existing.low}-${existing.high}",
+                                "Price ran 2x away from the 1H OB before pulling back to touch"
+                            )
+                            orderBlocks.remove(symbol)
+                            saveOrderBlockState(symbol)
+                            return
+                        }
+                    }
+                }
+
+                val invalidatingCandle = closed.firstOrNull { c ->
+                    c.epoch > existing.identifiedEpoch &&
+                        if (existing.direction == "RISE") c.close < existing.low
+                        else c.close > existing.high
+                }
+                if (invalidatingCandle != null) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
+                    val boundaryDesc = if (existing.direction == "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "H1 candle closed at ${invalidatingCandle.close} ($boundaryDesc)"
+                    )
+                    orderBlocks.remove(symbol)
+                    saveOrderBlockState(symbol)
+                }
+            }
+
+            val (highs, lows) = confirmedSwings(closed)
 // END DerivConnectionService.kt — PART 6 OF 10
+
 // START DerivConnectionService.kt — PART 7 OF 10
             if (highs.size < 2 || lows.size < 2) return
 
