@@ -64,7 +64,7 @@ class MainActivity : Activity() {
     private val dailyLevels = HashMap(mapOf("R_10" to (0.0 to 0.0))).apply { clear() }
     private val positions = HashMap(mapOf("init" to Position("init", "R_10", "RISE", "ORIGINAL", 0.0))).apply { clear() }
     private val orderBlocks = HashMap(mapOf("init" to OrderBlockState("RISE", 0.0, 0.0, 0L))).apply { clear() }
-
+    private val orderBlockPool = HashMap(mapOf("R_10" to listOf(OrderBlockState("RISE", 0.0, 0.0, 0L)))).apply { clear() }
     private val h1MarketStructure = HashMap(mapOf("R_10" to "")).apply { clear() }
     private val h1SweepLevel = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
     private val h1SweepTime = HashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -334,6 +334,8 @@ class MainActivity : Activity() {
         dailyLevels.clear(); dailyLevels.putAll(svc.dailyLevels)
         positions.clear(); positions.putAll(svc.positions)
         orderBlocks.clear(); orderBlocks.putAll(svc.orderBlocks)
+        orderBlockPool.clear(); orderBlockPool.putAll(svc.orderBlockPool)
+        
 
         h1MarketStructure.clear(); h1MarketStructure.putAll(svc.h1MarketStructure)
         h1SweepLevel.clear(); h1SweepLevel.putAll(svc.h1SweepLevel)
@@ -1494,7 +1496,7 @@ class MainActivity : Activity() {
             style = android.graphics.Paint.Style.FILL
             strokeWidth = dp(1).toFloat()
         }
-                // Light Brown for Order Block
+        // Light Brown for Order Block
         private val obFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(85, 198, 146, 92)
             style = android.graphics.Paint.Style.FILL
@@ -1552,6 +1554,10 @@ class MainActivity : Activity() {
             }
 
             val ob = orderBlocks[symbol]?.takeIf { !it.invalidated }
+            val activeObs = orderBlockPool[symbol]
+                ?.filter { !it.invalidated && !it.consumed }
+                ?.takeIf { it.isNotEmpty() }
+                ?: listOfNotNull(ob?.takeIf { !it.consumed })
             val sweepLvl = h1SweepLevel[symbol] ?: 0.0
             val sweepEp = h1SweepTime[symbol] ?: 0L
             val chochLvl = h1ChochLevel[symbol] ?: 0.0
@@ -1564,9 +1570,9 @@ class MainActivity : Activity() {
                 minP = minOf(minP, liveQuote)
                 maxP = maxOf(maxP, liveQuote)
             }
-            if (ob != null) {
-                minP = minOf(minP, ob.low)
-                maxP = maxOf(maxP, ob.high)
+            activeObs.forEach { zone ->
+                minP = minOf(minP, zone.low)
+                maxP = maxOf(maxP, zone.high)
             }
             if (sweepLvl > 0.0) {
                 minP = minOf(minP, sweepLvl)
@@ -1609,16 +1615,16 @@ class MainActivity : Activity() {
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
             }
 
-                        // 1. Order Block shaded zone — Light Brown (markings only, disappears when invalidated/expired)
-            if (ob != null) {
-                val obStartX = epochToX(ob.originEpoch)
-                val obTopY = priceToY(ob.high)
-                val obBotY = priceToY(ob.low)
+            // 1. Order Block shaded zones — Light Brown (renders all active OBs simultaneously; each disappears when invalidated/executed)
+            activeObs.forEach { zone ->
+                val obStartX = epochToX(zone.originEpoch)
+                val obTopY = priceToY(zone.high)
+                val obBotY = priceToY(zone.low)
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obFillPaint)
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obStrokePaint)
             }
-
-                        val minLineStartX = padLeft + plotW - (stepX * 10f)
+            
+                val minLineStartX = padLeft + plotW - (stepX * 10f)
 
             // 2. H1 Liquidity Sweep line — Orange (bold dashed line + dot on sweep candle)
             if (sweepLvl > 0.0 && sweepEp > 0L) {
