@@ -2489,8 +2489,7 @@ class MainActivity : Activity() {
             }
         }
     }
-
-    private fun viewPaymentProof(userId: String, proofType: String) {
+        private fun viewPaymentProof(userId: String, proofType: String) {
         platformRequest("admin_get_payment_proof", mapOf("user_id" to userId, "proof_type" to proofType)) { res ->
             if (!res.optBoolean("ok")) {
                 toast(res.optString("message", "No proof uploaded."))
@@ -2541,41 +2540,290 @@ class MainActivity : Activity() {
             addProfileField(item, "Potential projected return", "R${moneyText(inv.optDouble("potential_return"))}")
             addProfileField(item, "Status", friendlyInvestmentStatus(inv.optString("status")))
             val wStatus = inv.optString("withdrawal_status").trim()
-if (wStatus.isNotEmpty() && wStatus != "null") {
-addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
-val wAmt = inv.optDouble("withdrawal_amount", 0.0)
-if (wAmt > 0.0) addProfileField(item, "Requested withdrawal", "R${moneyText(wAmt)}")
-}
-if (inv.optString("status") in listOf("PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT")) {
-item.addView(space(6))
-item.addView(actionButton("APPROVE DEPOSIT", true) {
-investmentRequest("admin_demo_approve_deposit", mapOf("investment_id" to inv.optString("investment_id"))) {
-toast(it.optString("message", "Deposit approved."))
-loadAdminInvestments()
-}
-})
-}
-if (wStatus in listOf("PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW")) {
-item.addView(space(6))
-item.addView(actionButton("APPROVE WITHDRAWAL", true) { decideInvestmentWithdrawal(inv, "approve") })
-item.addView(space(6))
-item.addView(actionButton("REJECT WITHDRAWAL", false) { decideInvestmentWithdrawal(inv, "reject") })
-}
-body.addView(item)
-body.addView(space(10))
-}
-}
-private fun decideInvestmentWithdrawal(inv: JSONObject, decision: String) {
-investmentRequest("admin_demo_withdrawal_decision", mapOf(
-"investment_id" to inv.optString("investment_id"),
-"decision" to decision
-)) {
-toast(it.optString("message", "Withdrawal decision saved."))
-loadAdminInvestments()
-}
-}
+            if (wStatus.isNotEmpty() && wStatus != "null") {
+                addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
+                val wAmt = inv.optDouble("withdrawal_amount", 0.0)
+                if (wAmt > 0.0) addProfileField(item, "Requested withdrawal", "R${moneyText(wAmt)}")
+            }
+            if (inv.optString("status") in listOf("PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT")) {
+                item.addView(space(6))
+                item.addView(actionButton("APPROVE DEPOSIT", true) {
+                    investmentRequest("admin_demo_approve_deposit", mapOf("investment_id" to inv.optString("investment_id"))) {
+                        toast(it.optString("message", "Deposit approved."))
+                        loadAdminInvestments()
+                    }
+                })
+            }
+            if (wStatus in listOf("PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW")) {
+                item.addView(space(6))
+                item.addView(actionButton("APPROVE WITHDRAWAL", true) { decideInvestmentWithdrawal(inv, "approve") })
+                item.addView(space(6))
+                item.addView(actionButton("REJECT WITHDRAWAL", false) { decideInvestmentWithdrawal(inv, "reject") })
+            }
+            body.addView(item)
+            body.addView(space(10))
+        }
+    }
+
+    private fun decideInvestmentWithdrawal(inv: JSONObject, decision: String) {
+        investmentRequest("admin_demo_withdrawal_decision", mapOf(
+            "investment_id" to inv.optString("investment_id"),
+            "decision" to decision
+        )) {
+            toast(it.optString("message", "Withdrawal decision saved."))
+            loadAdminInvestments()
+        }
+    }
 // END CHUNK 14A
+// CHUNK 14B
     // =========================================================================
+    // NOTIFICATIONS & HTTP RETRY HELPERS
+    // =========================================================================
+    private fun loadNotifications() {
+        notifications.clear()
+        val raw = notifPrefs.getString("items", "").orEmpty()
+        if (raw.isBlank()) return
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                notifications.add(arr.getJSONObject(i))
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun saveNotifications() {
+        val arr = JSONArray()
+        notifications.take(150).forEach { arr.put(it) }
+        notifPrefs.edit().putString("items", arr.toString()).apply()
+    }
+
+    private fun addNotification(page: String, title: String, message: String) {
+        loadNotifications()
+        val obj = JSONObject()
+            .put("page", page)
+            .put("title", title)
+            .put("message", message)
+            .put("time", System.currentTimeMillis() / 1000L)
+            .put("read", false)
+        notifications.add(0, obj)
+        saveNotifications()
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val page = intent?.getStringExtra("open_tab").orEmpty()
+        if (page.isNotBlank()) {
+            selectedTab = page
+            activeScrollView = null
+            loadNotifications()
+            render()
+        }
+    }
+
+    private fun notificationCategoryColor(title: String, message: String): Int {
+        val combined = "$title $message".uppercase(Locale.US)
+        return when {
+            combined.contains("EXECUTED") || combined.contains("EXECUTION") -> green
+            combined.contains("CLOSED") || combined.contains("CLOSING") -> red
+            combined.contains("INVALIDATED") || combined.contains("INVALIDATION") -> red
+            combined.contains("DISCONNECT") -> Color.rgb(255, 152, 0)
+            combined.contains("CONNECT") -> blue
+            else -> yellow
+        }
+    }
+
+    private fun showNotificationsDialog() {
+        loadNotifications()
+        val unreadList = notifications.filter { !it.optBoolean("read", false) }
+        val displayList = if (unreadList.isNotEmpty()) unreadList else notifications.take(50)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            setPadding(dp(16), dp(16), dp(16), dp(14))
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        headerRow.addView(TextView(this).apply {
+            text = if (unreadList.isNotEmpty()) "NOTIFICATIONS (${unreadList.size} UNREAD)" else "NOTIFICATIONS"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(yellow)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(headerRow)
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        val listCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+        }
+
+        if (displayList.isEmpty()) {
+            listCol.addView(TextView(this).apply {
+                text = "No notifications yet."
+                textSize = 14f
+                setTextColor(yellow)
+                setPadding(0, dp(16), 0, dp(16))
+            })
+        } else {
+            displayList.forEach { n ->
+                val title = n.optString("title")
+                val body = n.optString("message").ifBlank { n.optString("body") }
+                val timeStr = formatDateTime(n.optLong("time"))
+                val itemColor = notificationCategoryColor(title, body)
+                val isUnread = !n.optBoolean("read", false)
+
+                val itemBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(Color.BLACK)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = rounded(Color.BLACK, itemColor, 8)
+                }
+                itemBox.addView(TextView(this).apply {
+                    text = "${if (isUnread) "● " else ""}$title · $timeStr"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(itemColor)
+                })
+                if (body.isNotBlank()) {
+                    itemBox.addView(TextView(this).apply {
+                        text = body
+                        textSize = 12f
+                        setTextColor(itemColor)
+                        setPadding(0, dp(3), 0, 0)
+                    })
+                }
+                listCol.addView(itemBox)
+                listCol.addView(space(8))
+            }
+        }
+        scroll.addView(listCol)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, dp(360)))
+        root.addView(space(10))
+                val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        lateinit var dialog: AlertDialog
+
+        val btnRead = Button(this).apply {
+            text = "READ"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.BLACK)
+            background = rounded(green, green, 8)
+            setOnClickListener {
+                notifications.forEach { it.put("read", true) }
+                saveNotifications()
+                connectionService?.clearAlertNotifications()
+                dialog.dismiss()
+                render()
+            }
+        }
+
+        val btnClear = Button(this).apply {
+            text = "CLEAR"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = rounded(red, red, 8)
+            setOnClickListener {
+                notifications.clear()
+                saveNotifications()
+                connectionService?.clearAlertNotifications()
+                dialog.dismiss()
+                render()
+            }
+        }
+
+        val btnClose = Button(this).apply {
+            text = "CLOSE"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(yellow)
+            background = rounded(Color.BLACK, yellow, 8)
+            setOnClickListener {
+                dialog.dismiss()
+                render()
+            }
+        }
+
+        btnRow.addView(btnRead, LinearLayout.LayoutParams(0, -2, 1f))
+        btnRow.addView(spaceWidth(8))
+        btnRow.addView(btnClear, LinearLayout.LayoutParams(0, -2, 1f))
+        btnRow.addView(spaceWidth(8))
+        btnRow.addView(btnClose, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(btnRow)
+
+        dialog = AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
+        dialog.show()
+    }
+
+    private fun platformRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
+        postForm(platformAuthUrl, action, params, onResult)
+    }
+
+    private fun investmentRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
+        postForm(investmentApiUrl, action, params) { json ->
+            if (!json.optBoolean("ok")) {
+                toast(json.optString("message", "Investment request could not be completed."))
+            } else {
+                onResult(json)
+            }
+        }
+    }
+
+    private fun postForm(url: String, action: String, params: Map<String, String>, onResult: (JSONObject) -> Unit) {
+        postFormWithRetry(url, action, params, 1, onResult)
+    }
+
+    private fun postFormWithRetry(url: String, action: String, params: Map<String, String>, attempt: Int, onResult: (JSONObject) -> Unit) {
+        val form = FormBody.Builder().add("action", action)
+        params.forEach { (k, v) -> form.add(k, v) }
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Connection", "close")
+            .post(form.build())
+        if (platformToken.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $platformToken")
+        }
+        httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (attempt < 3) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        postFormWithRetry(url, action, params, attempt + 1, onResult)
+                    }, 1200L * attempt)
+                    return
+                }
+                runOnUiThread {
+                    val msg = "Unable to contact the account server (${e.javaClass.simpleName}). Check your connection and try again."
+                    toast(msg)
+                    onResult(JSONObject().put("ok", false).put("message", msg))
+                }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val raw = response.body?.string().orEmpty()
+                runOnUiThread {
+                    val parsed = try {
+                        JSONObject(raw)
+                    } catch (_: Exception) {
+                        JSONObject().put("ok", false).put("message", "Server error (HTTP ${response.code}). Please try again.")
+                    }
+                    onResult(parsed)
+                }
+            }
+        })
+    }
+        // =========================================================================
     // UI & FORMATTING HELPERS
     // =========================================================================
     private fun accountSubPage(title: String, subtitle: String): LinearLayout {
