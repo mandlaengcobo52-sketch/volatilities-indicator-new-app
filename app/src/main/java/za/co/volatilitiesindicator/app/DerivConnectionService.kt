@@ -1122,10 +1122,10 @@ savePositions()
                     if ((closed.last().epoch - sweepEpoch) > threeDaysSec) continue
                     if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) continue
 
-                    val activePos = positions.values.firstOrNull {
-                        it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
-                    }
-                    if (activePos != null && sweepEpoch <= activePos.executionEpoch) continue
+                    val latestSymbolTradeEpoch = positions.values
+                        .filter { it.symbol == symbol && !it.status.startsWith("ERROR") }
+                        .maxOfOrNull { maxOf(it.executionEpoch, it.closedAt) } ?: 0L
+                    if (latestSymbolTradeEpoch > 0L && sweepEpoch <= latestSymbolTradeEpoch) continue
 
                     val targetSwing = if (h1Direction == "FALL") {
                         lows.lastOrNull { it.first in 1 until sweepCandleIdx }
@@ -1297,7 +1297,13 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             }
         }
 
+        // Never reuse a touch or 15M CHoCH from before the last trade on this symbol closed
+        val lastTradeExitEpoch = positions.values
+            .filter { it.symbol == symbol && it.status == "CLOSED" }
+            .maxOfOrNull { maxOf(it.closedAt, it.executionEpoch) } ?: 0L
+
         val nowCheckSec = System.currentTimeMillis() / 1000L
+        val latestClosedM15Epoch = recentM15.last().epoch
         var anyStateChanged = false
         val iter = activeList.iterator()
 
@@ -1318,16 +1324,33 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 continue
             }
 
+            // If a trade closed after this OB was touched or broke 15M CHoCH, require a fresh touch + fresh 15M CHoCH
+            if (lastTradeExitEpoch > 0L) {
+                if (ob.chochEpoch in 1..lastTradeExitEpoch) {
+                    ob.chochEpoch = 0L
+                    ob.chochPrice = 0.0
+                    ob.chochClosePrice = 0.0
+                    anyStateChanged = true
+                }
+                if (ob.touched && ob.touchedEpoch <= lastTradeExitEpoch) {
+                    ob.touched = false
+                    ob.touchedEpoch = 0L
+                    touchedOrderBlockEpochs.remove("$symbol|${ob.identifiedEpoch}")
+                    anyStateChanged = true
+                }
+            }
+
             val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
-            if (!ob.touched && lockedTouchEpoch > 0L) {
+            if (!ob.touched && lockedTouchEpoch > lastTradeExitEpoch) {
                 ob.touched = true
                 ob.touchedEpoch = lockedTouchEpoch
                 anyStateChanged = true
             }
             if (!ob.touched) {
                 val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
+                val minTouchEpoch = maxOf(ob.identifiedEpoch + 3600L, lastTradeExitEpoch)
                 val m15Touch = closed.firstOrNull {
-                    it.epoch >= (ob.identifiedEpoch + 3600L) &&
+                    it.epoch >= minTouchEpoch &&
                         it.high >= (ob.low - touchBuffer) &&
                         it.low <= (ob.high + touchBuffer)
                 }
@@ -1343,7 +1366,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
             if (!ob.touched || ob.touchedEpoch <= 0L) continue
 
-            // No timeout after touching OB; detect 15M CHoCH and execute immediately upon candle close
+            // Detect fresh 15M CHoCH strictly after OB touch and after any prior trade exit
             if (ob.chochEpoch == 0L) {
                 val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
                 val maxSwingDistance = maxOf(zoneHeight * 4.0, ob.high * 0.0025)
@@ -1360,6 +1383,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     val brkIdx = (sw.first + 1..recentM15.lastIndex).firstOrNull { idx ->
                         val candidate = recentM15[idx]
                         candidate.epoch >= ob.touchedEpoch &&
+                            candidate.epoch > lastTradeExitEpoch &&
                             candidate.epoch > swCandle.epoch &&
                             if (ob.direction == "FALL") candidate.close < sw.second
                             else candidate.close > sw.second
@@ -1373,17 +1397,20 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
                 if (chochSwing != null && chochIdx >= 0) {
                     val breakCandle = recentM15[chochIdx]
-                    ob.m15SwingPrice = chochSwing.second
-                    ob.m15SwingEpoch = breakCandle.epoch
-                    ob.chochPrice = chochSwing.second
-                    ob.chochClosePrice = breakCandle.close
-                    ob.chochEpoch = breakCandle.epoch
-                    ob.entryPrice = breakCandle.close
-                    ob.entryEpoch = breakCandle.epoch
-                    freshChochDirection[symbol] = ob.direction
-                    freshChochEpoch[symbol] = breakCandle.epoch
-                    freshChochPrice[symbol] = chochSwing.second
-                    anyStateChanged = true
+                    // Only trigger on the newly closed 15M candle (never back-trigger on an old historical 15M CHoCH)
+                    if (breakCandle.epoch == latestClosedM15Epoch) {
+                        ob.m15SwingPrice = chochSwing.second
+                        ob.m15SwingEpoch = breakCandle.epoch
+                        ob.chochPrice = chochSwing.second
+                        ob.chochClosePrice = breakCandle.close
+                        ob.chochEpoch = breakCandle.epoch
+                        ob.entryPrice = breakCandle.close
+                        ob.entryEpoch = breakCandle.epoch
+                        freshChochDirection[symbol] = ob.direction
+                        freshChochEpoch[symbol] = breakCandle.epoch
+                        freshChochPrice[symbol] = chochSwing.second
+                        anyStateChanged = true
+                    }
                 }
             }
 
@@ -1405,6 +1432,17 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         if (!autoTradingEnabled || !accountConnected || quote <= 0.0) return
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
         val ob = activeList.firstOrNull { !it.consumed && !it.invalidated && it.chochEpoch > 0L } ?: return
+
+        val lastTradeExitEpoch = positions.values
+            .filter { it.symbol == symbol && it.status == "CLOSED" }
+            .maxOfOrNull { maxOf(it.closedAt, it.executionEpoch) } ?: 0L
+        if (lastTradeExitEpoch > 0L && (ob.chochEpoch <= lastTradeExitEpoch || ob.touchedEpoch <= lastTradeExitEpoch)) {
+            ob.chochEpoch = 0L
+            ob.touched = false
+            syncPrimaryOrderBlock(symbol)
+            saveOrderBlockState(symbol)
+            return
+        }
 
         val setupKey = "$symbol|${ob.direction}|${ob.identifiedEpoch}|${ob.chochEpoch}"
         if (setupKey in consumedEngineSignals) {
@@ -1455,25 +1493,23 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             auditStage1Text = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
             auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
             auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
-            auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
-            auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
-        }
-
-        ob.consumed = true
-        consumedEngineSignals.add(setupKey)
-        activeList.remove(ob)
-        freshChochDirection.remove(symbol)
-        freshChochEpoch.remove(symbol)
-        freshChochPrice.remove(symbol)
-        syncPrimaryOrderBlock(symbol)
-
-        obStatus[symbol] = if (activeList.isNotEmpty()) {
-            "STAGE 6 EXECUTED · ${activeList.size} UNMITIGATED 1H OB STILL ACTIVE"
-        } else {
-            "STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
-        }
-        saveOrderBlockState(symbol)
-        savePositions()
+auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
+}
+ob.consumed = true
+consumedEngineSignals.add(setupKey)
+activeList.remove(ob)
+freshChochDirection.remove(symbol)
+freshChochEpoch.remove(symbol)
+freshChochPrice.remove(symbol)
+syncPrimaryOrderBlock(symbol)
+obStatus[symbol] = if (activeList.isNotEmpty()) {
+"STAGE 6 EXECUTED · ${activeList.size} UNMITIGATED 1H OB STILL ACTIVE"
+} else {
+"STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
+}
+saveOrderBlockState(symbol)
+savePositions()
     }
 // END DerivConnectionService.kt — PART 11 OF 14
 // START DerivConnectionService.kt — PART 12 OF 14
