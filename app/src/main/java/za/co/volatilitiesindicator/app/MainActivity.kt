@@ -1601,8 +1601,12 @@ class MainActivity : Activity() {
             maxP += span * 0.12
             val totalSpan = maxP - minP
 
+            val samplePrice = listOf(liveQuote, maxP, sweepLvl, chochLvl).firstOrNull { it > 0.0 } ?: 10000.0
+            val badgePadX = dp(5).toFloat()
+            val badgeW = livePriceTextPaint.measureText(formatPrice(symbol, samplePrice)) + badgePadX * 2f
+
             val padLeft = dp(8).toFloat()
-            val padRight = dp(10).toFloat()
+            val padRight = badgeW + dp(10).toFloat()
             val padTop = dp(14).toFloat()
             val padBottom = dp(20).toFloat()
             val plotW = (w - padLeft - padRight).coerceAtLeast(10f)
@@ -1620,6 +1624,7 @@ class MainActivity : Activity() {
                 return if (idx < 0) padLeft else padLeft + (idx + 0.5f) * stepX
             }
 
+            // Subtle horizontal grid lines
             for (g in 0..3) {
                 val frac = g / 3f
                 val gp = minP + totalSpan * frac
@@ -1627,6 +1632,7 @@ class MainActivity : Activity() {
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
             }
 
+            // 1. Order Block shaded zones — Light Brown
             activeObs.forEach { zone ->
                 val obStartX = epochToX(zone.originEpoch)
                 val obTopY = priceToY(zone.high)
@@ -1637,6 +1643,7 @@ class MainActivity : Activity() {
 
             val minLineStartX = padLeft + plotW - (stepX * 10f)
 
+            // 2. H1 Liquidity Sweep line — Orange
             if (sweepLvl > 0.0 && sweepEp > 0L) {
                 val candleX = epochToX(sweepEp)
                 val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
@@ -1646,6 +1653,7 @@ class MainActivity : Activity() {
                 canvas.drawCircle(candleX, sy, dp(3).toFloat(), labelPaint)
             }
 
+            // 3. H1 CHoCH line — Blue
             if (chochLvl > 0.0 && chochEp > 0L) {
                 val candleX = epochToX(chochEp)
                 val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
@@ -1655,6 +1663,7 @@ class MainActivity : Activity() {
                 canvas.drawCircle(candleX, cy, dp(3).toFloat(), labelPaint)
             }
 
+            // 4. 15M CHoCH line & Entry dot — Green
             if (ob != null && ob.chochEpoch > 0L && ob.chochPrice > 0.0) {
                 val candleX = epochToX(ob.chochEpoch)
                 val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
@@ -1669,6 +1678,7 @@ class MainActivity : Activity() {
                 }
             }
 
+            // 5. Candlesticks (drawn strictly left of the reserved price column)
             val bodyHalfW = (stepX * 0.34f).coerceAtLeast(1.5f)
             candles.forEachIndexed { idx, c ->
                 val cx = padLeft + (idx + 0.5f) * stepX
@@ -1684,29 +1694,60 @@ class MainActivity : Activity() {
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
             }
 
+            // 6. Live Current Price Line + Right-Side Price Column Badges (with collision avoidance)
+            val badgeLeft = padLeft + plotW + dp(4).toFloat()
+            val badgeRight = w - dp(6).toFloat()
+            val fm = livePriceTextPaint.fontMetrics
+            val badgeH = (fm.descent - fm.ascent) + dp(3).toFloat()
+
+            // Tuple: (price, bgColor, textColor, isLive)
+            val rightTags = ArrayList<Triple<Double, Int, Int>>()
+            if (sweepLvl > 0.0 && sweepEp > 0L) {
+                rightTags.add(Triple(sweepLvl, Color.rgb(255, 152, 0), Color.BLACK))
+            }
+            if (chochLvl > 0.0 && chochEp > 0L) {
+                rightTags.add(Triple(chochLvl, Color.rgb(33, 150, 243), Color.WHITE))
+            }
+            activeObs.lastOrNull()?.let { zone ->
+                rightTags.add(Triple(zone.high, Color.rgb(210, 158, 102), Color.BLACK))
+                rightTags.add(Triple(zone.low, Color.rgb(210, 158, 102), Color.BLACK))
+            }
+            if (ob != null && ob.chochEpoch > 0L && ob.chochPrice > 0.0) {
+                rightTags.add(Triple(ob.chochPrice, Color.rgb(0, 200, 83), Color.BLACK))
+            }
             if (liveQuote > 0.0) {
                 val liveY = priceToY(liveQuote)
-                canvas.drawLine(padLeft, liveY, padLeft + plotW, liveY, livePricePaint)
-
-                val priceLabel = formatPrice(symbol, liveQuote)
-                val textW = livePriceTextPaint.measureText(priceLabel)
-                val fm = livePriceTextPaint.fontMetrics
-                val badgePadX = dp(5).toFloat()
-                val badgeH = (fm.descent - fm.ascent) + dp(4).toFloat()
-                val badgeW = textW + badgePadX * 2f
-                val badgeRight = padLeft + plotW
-                val badgeLeft = (badgeRight - badgeW).coerceAtLeast(padLeft)
-                val badgeTop = (liveY - badgeH / 2f).coerceIn(padTop, padTop + plotH - badgeH)
-                val badgeRect = android.graphics.RectF(badgeLeft, badgeTop, badgeRight, badgeTop + badgeH)
-
-                canvas.drawRoundRect(badgeRect, dp(4).toFloat(), dp(4).toFloat(), livePriceBadgePaint)
-                val textBaseline = badgeTop + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
-                canvas.drawText(priceLabel, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
+                canvas.drawLine(padLeft, liveY, badgeLeft, liveY, livePricePaint)
+                rightTags.add(Triple(liveQuote, Color.rgb(255, 214, 0), Color.BLACK))
             }
+
+            // Sort top-to-bottom on screen and nudge overlapping badges apart
+            val placedRects = ArrayList<android.graphics.RectF>()
+            val sortedTags = rightTags.sortedBy { priceToY(it.first) }
+            for ((priceVal, bgCol, txtCol) in sortedTags) {
+                var topY = (priceToY(priceVal) - badgeH / 2f).coerceIn(padTop, padTop + plotH - badgeH)
+                for (prev in placedRects) {
+                    if (topY < prev.bottom + 2f && (topY + badgeH) > prev.top - 2f) {
+                        topY = (prev.bottom + 2f).coerceAtMost(padTop + plotH - badgeH)
+                    }
+                }
+                val bRect = android.graphics.RectF(badgeLeft, topY, badgeRight, topY + badgeH)
+                placedRects.add(bRect)
+
+                livePriceBadgePaint.color = bgCol
+                livePriceTextPaint.color = txtCol
+                canvas.drawRoundRect(bRect, dp(4).toFloat(), dp(4).toFloat(), livePriceBadgePaint)
+                val label = formatPrice(symbol, priceVal)
+                val textBaseline = topY + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
+                canvas.drawText(label, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
+            }
+            // Restore default yellow paint state
+            livePriceBadgePaint.color = Color.rgb(255, 214, 0)
+            livePriceTextPaint.color = Color.BLACK
         }
     }
 // END CHUNK 10 OF 14
-                
+               
 // CHUNK 11 OF 14
         private fun showTrade(body: LinearLayout) {
                 body.addView(text("RUNNING TRADES", 16f, green, true))
