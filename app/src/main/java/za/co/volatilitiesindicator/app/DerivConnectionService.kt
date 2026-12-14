@@ -1410,6 +1410,9 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         if (setupKey in consumedEngineSignals) {
             ob.consumed = true
             activeList.remove(ob)
+            freshChochDirection.remove(symbol)
+            freshChochEpoch.remove(symbol)
+            freshChochPrice.remove(symbol)
             syncPrimaryOrderBlock(symbol)
             saveOrderBlockState(symbol)
             return
@@ -1459,6 +1462,9 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         ob.consumed = true
         consumedEngineSignals.add(setupKey)
         activeList.remove(ob)
+        freshChochDirection.remove(symbol)
+        freshChochEpoch.remove(symbol)
+        freshChochPrice.remove(symbol)
         syncPrimaryOrderBlock(symbol)
 
         obStatus[symbol] = if (activeList.isNotEmpty()) {
