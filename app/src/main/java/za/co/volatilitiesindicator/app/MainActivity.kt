@@ -2579,7 +2579,47 @@ loadAdminInvestments()
     // =========================================================================
     // NOTIFICATIONS & HTTP RETRY HELPERS
     // =========================================================================
-        private fun notificationCategoryColor(title: String, message: String): Int {
+    private fun loadNotifications() {
+        notifications.clear()
+        val raw = notifPrefs.getString("items", "").orEmpty()
+        if (raw.isBlank()) return
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                notifications.add(arr.getJSONObject(i))
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun saveNotifications() {
+        val arr = JSONArray()
+        notifications.take(150).forEach { arr.put(it) }
+        notifPrefs.edit().putString("items", arr.toString()).apply()
+    }
+
+    private fun addNotification(page: String, title: String, message: String) {
+        loadNotifications()
+        val obj = JSONObject()
+            .put("page", page)
+            .put("title", title)
+            .put("message", message)
+            .put("time", System.currentTimeMillis() / 1000L)
+            .put("read", false)
+        notifications.add(0, obj)
+        saveNotifications()
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val page = intent?.getStringExtra("open_tab").orEmpty()
+        if (page.isNotBlank()) {
+            selectedTab = page
+            activeScrollView = null
+            loadNotifications()
+            render()
+        }
+    }
+
+    private fun notificationCategoryColor(title: String, message: String): Int {
         val combined = "$title $message".uppercase(Locale.US)
         return when {
             combined.contains("EXECUTED") || combined.contains("EXECUTION") -> green
@@ -2590,6 +2630,7 @@ loadAdminInvestments()
             else -> yellow
         }
     }
+
     private fun showNotificationsDialog() {
         loadNotifications()
         val unreadList = notifications.filter { !it.optBoolean("read", false) }
@@ -2727,6 +2768,7 @@ loadAdminInvestments()
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
         dialog.show()
     }
+
     private fun platformRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
         postForm(platformAuthUrl, action, params, onResult)
     }
@@ -2745,7 +2787,7 @@ loadAdminInvestments()
         postFormWithRetry(url, action, params, 1, onResult)
     }
 
-        private fun postFormWithRetry(url: String, action: String, params: Map<String, String>, attempt: Int, onResult: (JSONObject) -> Unit) {
+    private fun postFormWithRetry(url: String, action: String, params: Map<String, String>, attempt: Int, onResult: (JSONObject) -> Unit) {
         val form = FormBody.Builder().add("action", action)
         params.forEach { (k, v) -> form.add(k, v) }
         val reqBuilder = Request.Builder()
@@ -2781,150 +2823,12 @@ loadAdminInvestments()
                 }
             }
         })
-        }
-        
+    }
+
     // =========================================================================
     // UI & FORMATTING HELPERS
     // =========================================================================
-    private fun accountSubPage(title: String, subtitle: String): LinearLayout {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pageColor)
-        }
-        val scroll = ScrollView(this).apply { isFillViewport = true }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(24))
-        }
-        body.addView(text(title, 20f, cyan, true))
-        body.addView(text(subtitle, 12f, if (darkInterface) Color.WHITE else muted))
-        body.addView(space(10))
-        scroll.addView(body)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val backBar = LinearLayout(this).apply {
-            setPadding(dp(16), dp(8), dp(16), dp(12))
-            setBackgroundColor(pageColor)
-        }
-        backBar.addView(actionButton("BACK TO ACCOUNTS", false) {
-            selectedTab = "Accounts"
-            activeScrollView = null
-            render()
-        })
-        root.addView(backBar)
-        setContentView(root)
-        return body
-    }
-
-    private fun autoTradeButton(): Button {
-        return Button(this).apply {
-            text = if (autoTradingEnabled) "AUTO TRADING: ON" else "AUTO TRADING: OFF"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.BLACK)
-            background = rounded(if (autoTradingEnabled) green else red, if (autoTradingEnabled) green else red, 12)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            setOnClickListener {
-                autoTradingEnabled = !autoTradingEnabled
-                connectionService?.setAutoTrading(autoTradingEnabled)
-                render()
-            }
-        }
-    }
-
-    private fun settingRow(label: String, value: String, onClick: () -> Unit): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, dp(10))
-            addView(text(label, 14f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(text(value, 13f, ink))
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun addProfileField(parent: LinearLayout, label: String, value: String) {
-        parent.addView(text(label.uppercase(Locale.US), 10.5f, green, true))
-        parent.addView(text(value.ifBlank { "Not provided" }, 14f, ink))
-        parent.addView(space(6))
-    }
-
-    private fun authInput(hintText: String, type: Int): EditText {
-        return EditText(this).apply {
-            hint = hintText
-            inputType = type
-            textSize = 15f
-            setTextColor(if (darkInterface) Color.WHITE else Color.BLACK)
-            setHintTextColor(muted)
-            background = rounded(if (darkInterface) Color.rgb(2, 13, 8) else Color.WHITE, lineColor, 10)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-    }
-
-    private fun actionButton(label: String, primary: Boolean = true, action: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            isAllCaps = false
-            setTextColor(if (primary) Color.WHITE else green)
-            background = rounded(
-                if (primary) green else if (darkInterface) Color.rgb(8, 42, 28) else Color.rgb(235, 247, 241),
-                if (primary) green else if (darkInterface) lineColor else Color.rgb(210, 235, 222),
-                10
-            )
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnClickListener { action() }
-        }
-    }
-
-    private fun card(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(cardColor, lineColor, 14)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-        }
-    }
-
-    private fun pill(label: String, live: Boolean): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 10f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (live) Color.BLACK else cyan)
-            background = rounded(if (live) green else Color.WHITE, if (live) green else cyan, 18)
-            setPadding(dp(12), dp(5), dp(12), dp(5))
-        }
-    }
-
-    private fun text(value: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView {
-        return TextView(this).apply {
-            text = value
-            textSize = sizeSp
-            setTextColor(color)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
-        }
-    }
-
-    private fun divider(): View = View(this).apply {
-        setBackgroundColor(lineColor)
-        layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
-            topMargin = dp(8); bottomMargin = dp(8)
-        }
-    }
-
-    private fun space(dpHeight: Int): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(-1, dp(dpHeight))
-    }
-
-    private fun spaceWidth(dpWidth: Int): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(dp(dpWidth), 1)
-    }
-
-    private fun rounded(fill: Int, stroke: Int, radiusDp: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(fill)
-            setStroke(dp(1), stroke)
-cornerRadius = dp(radiusDp).toFloat()
+    cornerRadius = dp(radiusDp).toFloat()
 }
 }
 private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
