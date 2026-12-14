@@ -2579,70 +2579,153 @@ loadAdminInvestments()
     // =========================================================================
     // NOTIFICATIONS & HTTP RETRY HELPERS
     // =========================================================================
-    private fun loadNotifications() {
-        notifications.clear()
-        val raw = notifPrefs.getString("items", "").orEmpty()
-        if (raw.isBlank()) return
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                notifications.add(arr.getJSONObject(i))
-            }
-        } catch (_: Exception) {}
-    }
-
-    private fun saveNotifications() {
-        val arr = JSONArray()
-        notifications.take(150).forEach { arr.put(it) }
-        notifPrefs.edit().putString("items", arr.toString()).apply()
-    }
-
-        private fun addNotification(page: String, title: String, message: String) {
-        loadNotifications()
-        val obj = JSONObject()
-            .put("page", page)
-            .put("title", title)
-            .put("message", message)
-            .put("time", System.currentTimeMillis() / 1000L)
-            .put("read", false)
-        notifications.add(0, obj)
-        saveNotifications()
-    }
-
-    private fun handleNotificationIntent(intent: Intent?) {
-        val page = intent?.getStringExtra("open_tab").orEmpty()
-        if (page.isNotBlank()) {
-            selectedTab = page
-            activeScrollView = null
-            loadNotifications()
-            render()
+        private fun notificationCategoryColor(title: String, message: String): Int {
+        val combined = "$title $message".uppercase(Locale.US)
+        return when {
+            combined.contains("EXECUTED") || combined.contains("EXECUTION") -> green
+            combined.contains("CLOSED") || combined.contains("CLOSING") -> red
+            combined.contains("INVALIDATED") || combined.contains("INVALIDATION") -> red
+            combined.contains("DISCONNECT") -> Color.rgb(255, 152, 0)
+            combined.contains("CONNECT") -> blue
+            else -> yellow
         }
     }
-
     private fun showNotificationsDialog() {
         loadNotifications()
-        notifications.forEach { it.put("read", true) }
-        saveNotifications()
-        val lines = if (notifications.isEmpty()) {
-            arrayOf("No notifications yet.")
-        } else {
-            notifications.take(50).map { n ->
-                val body = n.optString("message").ifBlank { n.optString("body") }
-                "${n.optString("title")} · ${formatDateTime(n.optLong("time"))}\n$body"
-            }.toTypedArray()
+        val unreadList = notifications.filter { !it.optBoolean("read", false) }
+        val displayList = if (unreadList.isNotEmpty()) unreadList else notifications.take(50)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            setPadding(dp(16), dp(16), dp(16), dp(14))
         }
-        AlertDialog.Builder(this)
-            .setTitle("Notifications")
-            .setItems(lines, null)
-            .setNeutralButton("Clear All") { _, _ ->
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        headerRow.addView(TextView(this).apply {
+            text = if (unreadList.isNotEmpty()) "NOTIFICATIONS (${unreadList.size} UNREAD)" else "NOTIFICATIONS"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(yellow)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(headerRow)
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        val listCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+        }
+
+        if (displayList.isEmpty()) {
+            listCol.addView(TextView(this).apply {
+                text = "No notifications yet."
+                textSize = 14f
+                setTextColor(yellow)
+                setPadding(0, dp(16), 0, dp(16))
+            })
+        } else {
+            displayList.forEach { n ->
+                val title = n.optString("title")
+                val body = n.optString("message").ifBlank { n.optString("body") }
+                val timeStr = formatDateTime(n.optLong("time"))
+                val itemColor = notificationCategoryColor(title, body)
+                val isUnread = !n.optBoolean("read", false)
+
+                val itemBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(Color.BLACK)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = rounded(Color.BLACK, itemColor, 8)
+                }
+                itemBox.addView(TextView(this).apply {
+                    text = "${if (isUnread) "● " else ""}$title · $timeStr"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(itemColor)
+                })
+                if (body.isNotBlank()) {
+                    itemBox.addView(TextView(this).apply {
+                        text = body
+                        textSize = 12f
+                        setTextColor(itemColor)
+                        setPadding(0, dp(3), 0, 0)
+                    })
+                }
+                listCol.addView(itemBox)
+                listCol.addView(space(8))
+            }
+        }
+        scroll.addView(listCol)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, dp(360)))
+        root.addView(space(10))
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        lateinit var dialog: AlertDialog
+
+        val btnRead = Button(this).apply {
+            text = "READ"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.BLACK)
+            background = rounded(green, green, 8)
+            setOnClickListener {
+                notifications.forEach { it.put("read", true) }
+                saveNotifications()
+                connectionService?.clearAlertNotifications()
+                dialog.dismiss()
+                render()
+            }
+        }
+
+        val btnClear = Button(this).apply {
+            text = "CLEAR"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = rounded(red, red, 8)
+            setOnClickListener {
                 notifications.clear()
                 saveNotifications()
+                connectionService?.clearAlertNotifications()
+                dialog.dismiss()
                 render()
             }
-            .setPositiveButton("Close") { _, _ ->
+        }
+
+        val btnClose = Button(this).apply {
+            text = "CLOSE"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(yellow)
+            background = rounded(Color.BLACK, yellow, 8)
+            setOnClickListener {
+                dialog.dismiss()
                 render()
             }
-            .show()
+        }
+
+        btnRow.addView(btnRead, LinearLayout.LayoutParams(0, -2, 1f))
+        btnRow.addView(spaceWidth(8))
+        btnRow.addView(btnClear, LinearLayout.LayoutParams(0, -2, 1f))
+        btnRow.addView(spaceWidth(8))
+        btnRow.addView(btnClose, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(btnRow)
+
+        dialog = AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
+        dialog.show()
     }
     private fun platformRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
         postForm(platformAuthUrl, action, params, onResult)
