@@ -1058,242 +1058,219 @@ savePositions()
             val (highs, lows) = confirmedSwings(closed)
             if (highs.size < 2 || lows.size < 2) return
 
-            var h1Direction = ""
-            val setupMode = "REVERSAL"
-            var sweepLevel = 0.0
-            var sweepCandleIdx = -1
-            var sweepExtreme = 0.0
             val threeDaysSec = 72L * 3600L
+            val processedSweepEpochs = HashSet<Long>()
+            var latestUnconfirmedSweepDir = ""
+            var latestUnconfirmedSweepLvl = 0.0
+            var latestUnconfirmedSweepEp = 0L
+            var newObAdded = false
 
+            // Scan all candles within the last 3 days so older unmitigated OBs are never skipped
             for (i in closed.lastIndex downTo 6) {
                 val c = closed[i]
-                val windowStartEpoch = c.epoch - threeDaysSec
+                if ((closed.last().epoch - c.epoch) > threeDaysSec) break
 
+                val windowStartEpoch = c.epoch - threeDaysSec
                 val prior3DayCandles = closed.subList(0, i).filter { it.epoch >= windowStartEpoch }
                 if (prior3DayCandles.size < 6) continue
 
                 val threeDayHighCandle = prior3DayCandles.maxByOrNull { it.high }
                 val threeDayLowCandle = prior3DayCandles.minByOrNull { it.low }
 
-                // Sweep of Last 3 Days High -> Bearish Reversal (FALL)
+                val candidateSweeps = mutableListOf<Triple<String, Double, Pair<Int, Double>>>()
+
+                // 1. Sweep of Last 3 Days High -> Bearish Reversal (FALL) — Pure Price Action, No Candle Count Limit
                 if (threeDayHighCandle != null) {
                     val threeDayHigh = threeDayHighCandle.high
                     val highIdx = closed.indexOf(threeDayHighCandle)
-                    if (highIdx < i - 1 &&
-                        c.high > threeDayHigh &&
-                        closed[i - 1].high <= threeDayHigh &&
-                        (highIdx + 1 until i).none { idx -> closed[idx].high > threeDayHigh }
-                    ) {
-                        val reclaimIdx = (i..minOf(i + 3, closed.lastIndex))
+                    val firstBreakIdx = (highIdx + 1..i).firstOrNull { idx -> closed[idx].high > threeDayHigh } ?: -1
+                    if (highIdx < i - 1 && firstBreakIdx != -1 && c.high > threeDayHigh) {
+                        val reclaimIdx = (firstBreakIdx..closed.lastIndex)
                             .firstOrNull { idx -> closed[idx].close < threeDayHigh }
                         if (reclaimIdx != null) {
-                            val extremeHigh = (i..reclaimIdx).maxOf { closed[it].high }
+                            val extremeHigh = (firstBreakIdx..reclaimIdx).maxOf { closed[it].high }
                             if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
-                                h1Direction = "FALL"
-                                sweepLevel = threeDayHigh
-                                sweepCandleIdx = i
-                                sweepExtreme = extremeHigh
-                                break
+                                candidateSweeps.add(Triple("FALL", threeDayHigh, firstBreakIdx to extremeHigh))
                             }
                         }
                     }
                 }
 
-                // Sweep of Last 3 Days Low -> Bullish Reversal (RISE)
+                // 2. Sweep of Last 3 Days Low -> Bullish Reversal (RISE) — Pure Price Action, No Candle Count Limit
                 if (threeDayLowCandle != null) {
                     val threeDayLow = threeDayLowCandle.low
                     val lowIdx = closed.indexOf(threeDayLowCandle)
-                    if (lowIdx < i - 1 &&
-                        c.low < threeDayLow &&
-                        closed[i - 1].low >= threeDayLow &&
-                        (lowIdx + 1 until i).none { idx -> closed[idx].low < threeDayLow }
-                    ) {
-                        val reclaimIdx = (i..minOf(i + 3, closed.lastIndex))
+                    val firstBreakIdx = (lowIdx + 1..i).firstOrNull { idx -> closed[idx].low < threeDayLow } ?: -1
+                    if (lowIdx < i - 1 && firstBreakIdx != -1 && c.low < threeDayLow) {
+                        val reclaimIdx = (firstBreakIdx..closed.lastIndex)
                             .firstOrNull { idx -> closed[idx].close > threeDayLow }
                         if (reclaimIdx != null) {
-                            val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
+                            val extremeLow = (firstBreakIdx..reclaimIdx).minOf { closed[it].low }
                             if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
-                                h1Direction = "RISE"
-                                sweepLevel = threeDayLow
-                                sweepCandleIdx = i
-                                sweepExtreme = extremeLow
-                                break
+                                candidateSweeps.add(Triple("RISE", threeDayLow, firstBreakIdx to extremeLow))
                             }
                         }
                     }
                 }
-            }
 
-            if (h1Direction.isBlank() || sweepCandleIdx < 0) {
-                val prevSweepEp = h1SweepTime[symbol] ?: 0L
-                val prevSweepLvl = h1SweepLevel[symbol] ?: 0.0
-                if (prevSweepEp > 0L && prevSweepLvl > 0.0 && activeList.isEmpty()) {
-                    val prevStruct = h1MarketStructure[symbol].orEmpty()
-                    reportInvalidation(
-                        symbol,
-                        prevStruct.ifBlank { "STAGE 1 H1 SWEEP @ $prevSweepLvl" },
-                        "Price closed back beyond 3-day sweep extreme before H1 CHoCH confirmed"
-                    )
-                    h1SweepLevel.remove(symbol)
-                    h1SweepTime.remove(symbol)
-                    h1MarketStructure.remove(symbol)
-                }
-                return
-            }
+                for ((h1Direction, sweepLevel, breakAndExtreme) in candidateSweeps) {
+                    val sweepCandleIdx = breakAndExtreme.first
+                    val sweepExtreme = breakAndExtreme.second
+                    val sweepEpoch = closed[sweepCandleIdx].epoch
 
-            val sweepEpoch = closed[sweepCandleIdx].epoch
-            if ((closed.last().epoch - sweepEpoch) > threeDaysSec) return
-            if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) return
+                    if (!processedSweepEpochs.add(sweepEpoch)) continue
+                    if ((closed.last().epoch - sweepEpoch) > threeDaysSec) continue
+                    if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) continue
 
-            // Keep older unmitigated OBs active while skipping duplicate sweeps already tracked
-            if (activeList.any { it.h1SweepEpoch == sweepEpoch }) return
-            val activePos = positions.values.firstOrNull {
-                it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
-            }
-            if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
+                    val activePos = positions.values.firstOrNull {
+                        it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
+                    }
+                    if (activePos != null && sweepEpoch <= activePos.executionEpoch) continue
 
-            h1SweepLevel[symbol] = sweepLevel
-            h1SweepTime[symbol] = sweepEpoch
+                    val targetSwing = if (h1Direction == "FALL") {
+                        lows.lastOrNull { it.first in 1 until sweepCandleIdx }
+                    } else {
+                        highs.lastOrNull { it.first in 1 until sweepCandleIdx }
+                    }
 
-            val targetSwing = if (h1Direction == "FALL") {
-                lows.lastOrNull { it.first in 1 until sweepCandleIdx }
-            } else {
-                highs.lastOrNull { it.first in 1 until sweepCandleIdx }
-            }
+                    val breakIndex = if (targetSwing != null && sweepCandleIdx + 1 <= closed.lastIndex) {
+                        (sweepCandleIdx + 1..closed.lastIndex).firstOrNull { idx ->
+                            if (h1Direction == "FALL") closed[idx].close < targetSwing.second
+                            else closed[idx].close > targetSwing.second
+                        } ?: -1
+                    } else -1
 
-            val maxChochIdx = minOf(sweepCandleIdx + 8, closed.lastIndex)
-            val breakIndex = if (targetSwing != null && sweepCandleIdx + 1 <= maxChochIdx) {
-                (sweepCandleIdx + 1..maxChochIdx).firstOrNull { idx ->
-                    if (h1Direction == "FALL") closed[idx].close < targetSwing.second
-                    else closed[idx].close > targetSwing.second
-                } ?: -1
-            } else -1
+                    if (targetSwing == null || breakIndex < 0) {
+                        if (latestUnconfirmedSweepEp == 0L) {
+                            latestUnconfirmedSweepDir = h1Direction
+                            latestUnconfirmedSweepLvl = sweepLevel
+                            latestUnconfirmedSweepEp = sweepEpoch
+                        }
+                        continue
+                    }
 
-            if (targetSwing == null || breakIndex < 0) {
-                val candlesSinceSweep = closed.lastIndex - sweepCandleIdx
-                if (candlesSinceSweep > 8) {
-                    invalidatedSweepEpochs[symbol] = sweepEpoch
-                    val dirWord = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
-                    reportInvalidation(
-                        symbol,
-                        "$dirWord 3D H1 SWEEP @ $sweepLevel",
-                        "H1 CHoCH did not confirm within 8 hours of 3-day liquidity sweep"
-                    )
-                    h1SweepLevel.remove(symbol); h1SweepTime.remove(symbol)
-                    h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
-                    h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-                    h1MarketStructure.remove(symbol)
-                    syncPrimaryOrderBlock(symbol)
-                    saveOrderBlockState(symbol)
-                    return
-                }
-                if (activeList.isEmpty()) {
-                    h1MarketStructure[symbol] = if (h1Direction == "FALL") "BEARISH 3D SWEEP" else "BULLISH 3D SWEEP"
-                    h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
-                    h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-                }
-                return
-            }
+                    val breakLevel = targetSwing.second
+                    val breakEpoch = closed[breakIndex].epoch
+                    val structureLabel = if (h1Direction == "FALL") {
+                        "BEARISH REVERSAL (3D HIGH SWEEP → BEARISH H1 CHoCH)"
+                    } else {
+                        "BULLISH REVERSAL (3D LOW SWEEP → BULLISH H1 CHoCH)"
+                    }
 
-            val structureLabel = if (h1Direction == "FALL") {
-                "BEARISH REVERSAL (3D HIGH SWEEP → BEARISH H1 CHoCH)"
-            } else {
-                "BULLISH REVERSAL (3D LOW SWEEP → BULLISH H1 CHoCH)"
-            }
-            h1MarketStructure[symbol] = structureLabel
+                    // Update latest confirmed structure telemetry
+                    if (breakEpoch >= (h1StructureEpoch[symbol] ?: 0L)) {
+                        h1SweepLevel[symbol] = sweepLevel
+                        h1SweepTime[symbol] = sweepEpoch
+                        h1MarketStructure[symbol] = structureLabel
+                        h1ChochLevel[symbol] = breakLevel
+                        h1ChochTime[symbol] = breakEpoch
+                        h1BosLevel[symbol] = breakLevel
+                        h1BosTime[symbol] = breakEpoch
+                        h1StructureEpoch[symbol] = breakEpoch
+                        if (h1Direction == "FALL") {
+                            h1SwingHighPrice[symbol] = sweepExtreme
+                            h1SwingHighEpoch[symbol] = sweepEpoch
+                        } else {
+                            h1SwingLowPrice[symbol] = sweepExtreme
+                            h1SwingLowEpoch[symbol] = sweepEpoch
+                        }
+                    }
 
-            val breakLevel = targetSwing.second
-            val breakEpoch = closed[breakIndex].epoch
-            h1ChochLevel[symbol] = breakLevel
-            h1ChochTime[symbol] = breakEpoch
-            h1BosLevel[symbol] = breakLevel
-            h1BosTime[symbol] = breakEpoch
-            h1StructureEpoch[symbol] = breakEpoch
+                    // Skip if this sweep already has an active or consumed OB
+                    if (activeList.any { it.h1SweepEpoch == sweepEpoch || it.identifiedEpoch == breakEpoch }) continue
 
-            if (h1Direction == "FALL") {
-                h1SwingHighPrice[symbol] = sweepExtreme
-                h1SwingHighEpoch[symbol] = sweepEpoch
-            } else {
-                h1SwingLowPrice[symbol] = sweepExtreme
-                h1SwingLowEpoch[symbol] = sweepEpoch
-            }
+                    val obSearchStart = (sweepCandleIdx - 4).coerceAtLeast(0)
+                    val obSearchFrom = (breakIndex - 1).coerceAtLeast(sweepCandleIdx)
+                    var foundOb: OrderBlockState? = null
+                    for (obIdx in obSearchFrom downTo obSearchStart) {
+                        val obCandle = closed[obIdx]
+                        val isOpposing = if (h1Direction == "FALL") obCandle.close > obCandle.open else obCandle.close < obCandle.open
+                        if (!isOpposing) continue
+                        val candidateLow = obCandle.low
+                        val candidateHigh = obCandle.high
+                        val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                            if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
+                        }
+                        if (closedThrough) continue
+                        foundOb = OrderBlockState(
+                            direction = h1Direction,
+                            low = candidateLow,
+                            high = candidateHigh,
+                            identifiedEpoch = breakEpoch,
+                            originEpoch = obCandle.epoch,
+                            setupMode = "REVERSAL",
+                            marketStructure = structureLabel,
+                            h1SweepPrice = sweepLevel,
+                            h1SweepEpoch = sweepEpoch,
+                            h1ChochPrice = breakLevel,
+                            h1ChochEpoch = breakEpoch,
+                            h1BosPrice = breakLevel,
+                            h1BosEpoch = breakEpoch
+                        )
+                        break
+                    }
 
-            val obSearchStart = (sweepCandleIdx - 4).coerceAtLeast(0)
-            val obSearchFrom = (breakIndex - 1).coerceAtLeast(sweepCandleIdx)
-            var foundOb: OrderBlockState? = null
-            for (i in obSearchFrom downTo obSearchStart) {
-                val c = closed[i]
-                val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
-                if (!isOpposing) continue
-                val candidateLow = c.low
-                val candidateHigh = c.high
-                val closedThrough = closed.drop(breakIndex + 1).any { later ->
-                    if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
-                }
-                if (closedThrough) continue
-                foundOb = OrderBlockState(
-                    direction = h1Direction,
-                    low = candidateLow,
-                    high = candidateHigh,
-                    identifiedEpoch = breakEpoch,
-                    originEpoch = c.epoch,
-                    setupMode = setupMode,
-                    marketStructure = structureLabel,
-                    h1SweepPrice = sweepLevel,
-                    h1SweepEpoch = sweepEpoch,
-                    h1ChochPrice = breakLevel,
-                    h1ChochEpoch = breakEpoch,
-                    h1BosPrice = breakLevel,
-                    h1BosEpoch = breakEpoch
-                )
-                break
-            }
-
-            if (foundOb == null && sweepCandleIdx in closed.indices) {
-                val sweepCandle = closed[sweepCandleIdx]
-                val closedThrough = closed.drop(breakIndex + 1).any { later ->
-                    if (h1Direction == "FALL") later.close > sweepCandle.high else later.close < sweepCandle.low
-                }
-                if (!closedThrough) {
-                    foundOb = OrderBlockState(
-                        direction = h1Direction,
-                        low = sweepCandle.low,
-                        high = sweepCandle.high,
-                        identifiedEpoch = breakEpoch,
-originEpoch = sweepCandle.epoch,
-setupMode = setupMode,
-marketStructure = structureLabel,
-h1SweepPrice = sweepLevel,
-h1SweepEpoch = sweepEpoch,
-h1ChochPrice = breakLevel,
-h1ChochEpoch = breakEpoch,
-h1BosPrice = breakLevel,
-h1BosEpoch = breakEpoch
-)
+                    if (foundOb == null && sweepCandleIdx in closed.indices) {
+                        val sweepCandle = closed[sweepCandleIdx]
+                        val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                            if (h1Direction == "FALL") later.close > sweepCandle.high else later.close < sweepCandle.low
+                        }
+                        if (!closedThrough) {
+                            foundOb = OrderBlockState(
+                                direction = h1Direction,
+                                low = sweepCandle.low,
+                                high = sweepCandle.high,
+                                identifiedEpoch = breakEpoch,
+                                originEpoch = sweepCandle.epoch,
+                                setupMode = "REVERSAL",
+                                marketStructure = structureLabel,
+                                h1SweepPrice = sweepLevel,
+                                h1SweepEpoch = sweepEpoch,
+                                h1ChochPrice = breakLevel,
+                                h1ChochEpoch = breakEpoch,
+                                h1BosPrice = breakLevel,
+                                h1BosEpoch = breakEpoch
+                            )
+                            }
 }
-}
-val created = foundOb ?: return
+val created = foundOb ?: continue
 val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
-for (c in closed.drop(breakIndex + 1)) {
-if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
+for (laterCandle in closed.drop(breakIndex + 1)) {
+if (laterCandle.high >= (created.low - createdBuffer) && laterCandle.low <= (created.high + createdBuffer)) {
 created.touched = true
-created.touchedEpoch = c.epoch
-created.touchedCandleHigh = c.high
-created.touchedCandleLow = c.low
+created.touchedEpoch = laterCandle.epoch
+created.touchedCandleHigh = laterCandle.high
+created.touchedCandleLow = laterCandle.low
 break
 }
 }
 activeList.add(created)
+newObAdded = true
+}
+}
+if (newObAdded) {
+activeList.sortBy { it.identifiedEpoch }
 syncPrimaryOrderBlock(symbol)
-obStatus[symbol] = if (h1Direction == "FALL") {
-"STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
+val primary = orderBlocks[symbol]
+if (primary != null) {
+obStatus[symbol] = if (primary.direction == "FALL") {
+"STAGE 1–3 CONFIRMED · BEARISH REVERSAL 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
 } else {
-"STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
+"STAGE 1–3 CONFIRMED · BULLISH REVERSAL 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
+}
 }
 freshChochDirection.remove(symbol)
 freshChochEpoch.remove(symbol)
 freshChochPrice.remove(symbol)
 saveOrderBlockState(symbol)
+} else if (activeList.isEmpty() && latestUnconfirmedSweepEp > 0L) {
+h1SweepLevel[symbol] = latestUnconfirmedSweepLvl
+h1SweepTime[symbol] = latestUnconfirmedSweepEp
+h1MarketStructure[symbol] = if (latestUnconfirmedSweepDir == "FALL") "BEARISH 3D SWEEP" else "BULLISH 3D SWEEP"
+h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+saveOrderBlockState(symbol)
+}
 if (activeList.any { it.touched }) {
 m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 }
@@ -1307,7 +1284,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         val closed = candles.sortedBy { it.epoch }.dropLast(1)
         if (closed.size < 3) return
 
-        val recentM15 = closed.takeLast(32)
+        val recentM15 = closed.takeLast(64)
         if (recentM15.size < 4) return
         val m15Highs = ArrayList<Pair<Int, Double>>()
         val m15Lows = ArrayList<Pair<Int, Double>>()
@@ -1332,6 +1309,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 continue
             }
 
+            // Order Block remains active for 3 days (72 hours) unless mitigated
             if ((nowCheckSec - ob.identifiedEpoch) > (72L * 3600L)) {
                 ob.invalidated = true
                 if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
@@ -1365,7 +1343,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
             if (!ob.touched || ob.touchedEpoch <= 0L) continue
 
-            // Execute immediately once 15M CHoCH occurs (no 3-bar wait or 30-min timeout)
+            // No timeout after touching OB; detect 15M CHoCH and execute immediately upon candle close
             if (ob.chochEpoch == 0L) {
                 val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
                 val maxSwingDistance = maxOf(zoneHeight * 4.0, ob.high * 0.0025)
@@ -1492,196 +1470,11 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         savePositions()
     }
 // END DerivConnectionService.kt — PART 11 OF 14
-// START DerivConnectionService.kt — PART 12 OF 14
-    private fun openPosition(
-        symbol: String, direction: String, role: String, stake: Double,
-        originalId: String = "",
-        entryMssDirection: String = "", entryMssCloseEpoch: Long = 0L,
-        entryChochDirection: String = "", entryChochCloseEpoch: Long = 0L,
-        entryMssPrice: Double = 0.0, entryChochPrice: Double = 0.0,
-        entryLastCandleClosePrice: Double = 0.0,
-        entryLastCandleCloseEpoch: Long = 0L,
-        engineType: String = ""
-    ): Boolean {
-        val roundedStake = roundStake(stake)
-        if (!accountConnected || !roundedStake.isFinite() || roundedStake <= 0.0) return false
-        val localId = UUID.randomUUID().toString()
-        val p = Position(localId, symbol, direction, role, roundedStake, originalId, engineType).apply {
-            this.initialStake = roundedStake
-            this.entryMssDirection = entryMssDirection
-            this.entryMssCloseEpoch = entryMssCloseEpoch
-            this.entryChochDirection = entryChochDirection
-            this.entryChochCloseEpoch = entryChochCloseEpoch
-            this.entryMssPrice = entryMssPrice
-            this.entryChochPrice = entryChochPrice
-            this.entryLastCandleClosePrice = entryLastCandleClosePrice
-            this.entryLastCandleCloseEpoch = entryLastCandleCloseEpoch
-        }
-        synchronized(positions) {
-            val alreadyOccupied = positions.values.any {
-                it.symbol == symbol &&
-                    it.status != "CLOSED" &&
-                    !it.status.startsWith("ERROR") &&
-                    it.status !in setOf("BUY FAILED", "PROPOSAL FAILED")
-            }
-            if (alreadyOccupied) return false
-            p.status = "REQUESTING PROPOSAL"
-            positions[localId] = p
-        }
-        val req = ++requestCounter
-        pendingRequests[req] = localId
-        val contractType = if (direction == "RISE") "CALL" else "PUT"
-        val proposal = JSONObject()
-            .put("proposal", 1)
-            .put("amount", roundStake(roundedStake))
-            .put("basis", "stake")
-            .put("contract_type", contractType)
-            .put("currency", accountCurrency)
-            .put("duration", 6)
-            .put("duration_unit", "h")
-            .put("underlying_symbol", symbol)
-            .put("req_id", req)
-
-        if (!client.send(proposal)) {
-            pendingRequests.remove(req)
-            positions.remove(localId)
-            return false
-        }
-        savePositions()
-        return true
-    }
-
-    private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
-        synchronized(orderBlocks) {
-            val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
-            targetSymbols.forEach { sym ->
-                val hasActive = positions.values.any { pos ->
-                    pos.symbol == sym && (pos.status == "OPEN" || pos.status == "CLOSING")
-                }
-                if (hasActive) {
-                    orderBlocks[sym]?.let { ob ->
-                        val setupKey = "$sym|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
-                        var changed = false
-                        if (!ob.consumed) {
-                            ob.consumed = true
-                            changed = true
-                        }
-                        if (consumedEngineSignals.add(setupKey)) changed = true
-                        if (changed) {
-                            activeOrderBlocksByIndex[sym]?.remove(ob)
-                            syncPrimaryOrderBlock(sym)
-                            saveOrderBlockState(sym)
-                            savePositions()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // =========================================================================
-    // PERSISTENCE (SINGLE WRITER IN SERVICE)
-    // =========================================================================
-    private fun serializeOrderBlock(ob: OrderBlockState): JSONObject = JSONObject()
-        .put("direction", ob.direction)
-        .put("low", ob.low)
-        .put("high", ob.high)
-        .put("identifiedEpoch", ob.identifiedEpoch)
-        .put("originEpoch", ob.originEpoch)
-        .put("setupMode", ob.setupMode)
-        .put("marketStructure", ob.marketStructure)
-        .put("h1SweepPrice", ob.h1SweepPrice)
-        .put("h1SweepEpoch", ob.h1SweepEpoch)
-        .put("h1ChochPrice", ob.h1ChochPrice)
-        .put("h1ChochEpoch", ob.h1ChochEpoch)
-        .put("h1BosPrice", ob.h1BosPrice)
-        .put("h1BosEpoch", ob.h1BosEpoch)
-        .put("touched", ob.touched)
-        .put("touchedEpoch", ob.touchedEpoch)
-        .put("touchedCandleHigh", ob.touchedCandleHigh)
-        .put("touchedCandleLow", ob.touchedCandleLow)
-        .put("m15SwingPrice", ob.m15SwingPrice)
-        .put("m15SwingEpoch", ob.m15SwingEpoch)
-        .put("entryObLow", ob.entryObLow)
-        .put("entryObHigh", ob.entryObHigh)
-        .put("entryObEpoch", ob.entryObEpoch)
-        .put("m15ObTouched", ob.m15ObTouched)
-        .put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
-        .put("chochEpoch", ob.chochEpoch)
-        .put("chochPrice", ob.chochPrice)
-        .put("chochClosePrice", ob.chochClosePrice)
-        .put("entryPrice", ob.entryPrice)
-        .put("entryEpoch", ob.entryEpoch)
-        .put("consumed", ob.consumed)
-        .put("invalidated", ob.invalidated)
-
-    private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
-        val savedStructure = j.optString("marketStructure")
-        val savedMode = j.optString("setupMode", "REVERSAL")
-        if (savedStructure.isBlank() || savedMode != "REVERSAL" || savedStructure.contains("CONTINUATION")) return null
-        return OrderBlockState(
-            direction = j.getString("direction"),
-            low = j.getDouble("low"),
-            high = j.getDouble("high"),
-            identifiedEpoch = j.getLong("identifiedEpoch"),
-            originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
-            setupMode = savedMode,
-            marketStructure = savedStructure,
-            h1SweepPrice = j.optDouble("h1SweepPrice", 0.0),
-            h1SweepEpoch = j.optLong("h1SweepEpoch", 0L),
-            h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
-            h1ChochEpoch = j.optLong("h1ChochEpoch", 0L),
-            h1BosPrice = j.optDouble("h1BosPrice", 0.0),
-            h1BosEpoch = j.optLong("h1BosEpoch", 0L),
-            touched = j.optBoolean("touched", false),
-            touchedEpoch = j.optLong("touchedEpoch", 0L),
-            touchedCandleHigh = j.optDouble("touchedCandleHigh", 0.0),
-            touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
-            m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
-            m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
-            entryObLow = j.optDouble("entryObLow", 0.0),
-            entryObHigh = j.optDouble("entryObHigh", 0.0),
-            entryObEpoch = j.optLong("entryObEpoch", 0L),
-            m15ObTouched = j.optBoolean("m15ObTouched", false),
-            m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
-            chochEpoch = j.optLong("chochEpoch", 0L),
-            chochPrice = j.optDouble("chochPrice", 0.0),
-            chochClosePrice = j.optDouble("chochClosePrice", 0.0),
-            entryPrice = j.optDouble("entryPrice", 0.0),
-            entryEpoch = j.optLong("entryEpoch", 0L),
-            consumed = j.optBoolean("consumed", false),
-            invalidated = j.optBoolean("invalidated", false)
-        )
-    }
-
-    fun saveOrderBlockState(symbol: String) {
-        syncPrimaryOrderBlock(symbol)
-        val ob = orderBlocks[symbol]
-        val list = activeOrderBlocksByIndex[symbol].orEmpty().filter { !it.consumed && !it.invalidated }
-        val e = obPrefs.edit()
-        if (ob == null) {
-            e.remove("ob_state_$symbol")
-        } else {
-            e.putString("ob_state_$symbol", serializeOrderBlock(ob).toString())
-        }
-        if (list.isEmpty()) {
-            e.remove("ob_list_$symbol")
-        } else {
-            val arr = JSONArray()
-            list.forEach { arr.put(serializeOrderBlock(it)) }
-            e.putString("ob_list_$symbol", arr.toString())
-        }
-        e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
-            .putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
-            .putLong("choch_epoch_$symbol", freshChochEpoch[symbol] ?: 0L)
-            .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
-            .commit()
-    }
-// END DerivConnectionService.kt — PART 12 OF 14
 // START DerivConnectionService.kt — PART 13 OF 14
     private fun loadOrderBlockStates() {
         orderBlocks.clear()
         activeOrderBlocksByIndex.clear()
+        invalidatedSweepEpochs.clear()
         indexes.forEach { symbol ->
             val restoredList = mutableListOf<OrderBlockState>()
             val rawList = obPrefs.getString("ob_list_$symbol", null)
