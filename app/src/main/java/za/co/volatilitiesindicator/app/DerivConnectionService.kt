@@ -1186,53 +1186,45 @@ class DerivConnectionService : Service() {
                     h1SweepEpoch = sweepEpoch,
                     h1ChochPrice = breakLevel,
                     h1ChochEpoch = breakEpoch,
-                    h1BosPrice = breakLevel,
-                    h1BosEpoch = breakEpoch
-                )
-                break
+                                            h1BosPrice = breakLevel,
+                        h1BosEpoch = breakEpoch
+                    )
+                }
             }
 
-            if (foundOb == null && sweepCandleIdx in closed.indices) {
-                val sweepCandle = closed[sweepCandleIdx]
-                val obTolerance = ((sweepCandle.high - sweepCandle.low) * 0.15).coerceAtLeast(0.0)
-                val closedThrough = closed.drop(breakIndex + 1).any { later ->
-                    if (h1Direction == "FALL") later.close > (sweepCandle.high + obTolerance)
-                    else later.close < (sweepCandle.low - obTolerance)
+            val created = foundOb ?: return
+            val createdBuffer = ((created.high - created.low) * 0.08).coerceAtLeast(0.0)
+            for (c in closed.drop(breakIndex + 1)) {
+                if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
+                    created.touched = true
+                    created.touchedEpoch = c.epoch
+                    created.touchedCandleHigh = c.high
+                    created.touchedCandleLow = c.low
+                    break
                 }
-                if (!closedThrough) {
-                    foundOb = OrderBlockState(
-                        direction = h1Direction,
-                        low = sweepCandle.low,
-                        high = sweepCandle.high,
-                        identifiedEpoch = breakEpoch,
-                        originEpoch = sweepCandle.epoch,
-                        setupMode = setupMode,
-                        marketStructure = structureLabel,
-                        h1SweepPrice = sweepLevel,
-                        h1SweepEpoch = sweepEpoch,
-                        h1ChochPrice =
-                            }
-}
-existingPool.add(created)
-while (existingPool.size > 3) {
-existingPool.removeAt(0)
-}
-orderBlockPool[symbol] = existingPool
-syncPrimaryOrderBlock(symbol)
-obStatus[symbol] = if (h1Direction == "FALL") {
-"STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED (${existingPool.size} ACTIVE)"
-} else {
-"STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED (${existingPool.size} ACTIVE)"
-}
-freshChochDirection.remove(symbol)
-freshChochEpoch.remove(symbol)
-freshChochPrice.remove(symbol)
-saveOrderBlockState(symbol)
-if (existingPool.any { it.touched }) {
-m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-}
-}
-}
+            }
+
+            existingPool.add(created)
+            while (existingPool.size > 3) {
+                existingPool.removeAt(0)
+            }
+            orderBlockPool[symbol] = existingPool
+            syncPrimaryOrderBlock(symbol)
+            obStatus[symbol] = if (h1Direction == "FALL") {
+                "STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED (${existingPool.size} ACTIVE)"
+            } else {
+                "STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED (${existingPool.size} ACTIVE)"
+            }
+            freshChochDirection.remove(symbol)
+            freshChochEpoch.remove(symbol)
+            freshChochPrice.remove(symbol)
+            saveOrderBlockState(symbol)
+
+            if (existingPool.any { it.touched }) {
+                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+            }
+        }
+    }
 // END DerivConnectionService.kt — PART 7 OF 10
 // START DerivConnectionService.kt — PART 8 OF 10
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
@@ -1558,32 +1550,32 @@ e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
 .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
 .commit()
 }
-private fun loadOrderBlockStates() {
-orderBlocks.clear()
-orderBlockPool.clear()
-indexes.forEach { symbol ->
-val loadedPool = ArrayList()
-val poolRaw = obPrefs.getString("ob_pool_$symbol", null)
-if (!poolRaw.isNullOrBlank()) {
-try {
-val arr = JSONArray(poolRaw)
-for (i in 0 until arr.length()) {
-deserializeOb(arr.getJSONObject(i))?.let { loadedPool.add(it) }
-}
-} catch (: Exception) {
-obPrefs.edit().remove("ob_pool$symbol").apply()
-}
-}
-if (loadedPool.isEmpty()) {
-val raw = obPrefs.getString("ob_state_$symbol", null)
-if (!raw.isNullOrBlank()) {
-try {
-deserializeOb(JSONObject(raw))?.let { loadedPool.add(it) }
-} catch (: Exception) {
-obPrefs.edit().remove("ob_state$symbol").apply()
-}
-}
-}
+    private fun loadOrderBlockStates() {
+        orderBlocks.clear()
+        orderBlockPool.clear()
+        indexes.forEach { symbol ->
+            val loadedPool = ArrayList<OrderBlockState>()
+            val poolRaw = obPrefs.getString("ob_pool_$symbol", null)
+            if (!poolRaw.isNullOrBlank()) {
+                try {
+                    val arr = JSONArray(poolRaw)
+                    for (i in 0 until arr.length()) {
+                        deserializeOb(arr.getJSONObject(i))?.let { loadedPool.add(it) }
+                    }
+                } catch (_: Exception) {
+                    obPrefs.edit().remove("ob_pool_$symbol").apply()
+                }
+            }
+            if (loadedPool.isEmpty()) {
+                val raw = obPrefs.getString("ob_state_$symbol", null)
+                if (!raw.isNullOrBlank()) {
+                    try {
+                        deserializeOb(JSONObject(raw))?.let { loadedPool.add(it) }
+                    } catch (_: Exception) {
+                        obPrefs.edit().remove("ob_state_$symbol").apply()
+                    }
+                }
+            }
 if (loadedPool.isNotEmpty()) {
 orderBlockPool[symbol] = loadedPool
 syncPrimaryOrderBlock(symbol)
