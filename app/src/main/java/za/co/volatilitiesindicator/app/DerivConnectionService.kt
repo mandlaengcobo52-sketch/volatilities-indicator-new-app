@@ -1,4 +1,4 @@
-// START DerivConnectionService.kt — PART 1 OF 6
+// START DerivConnectionService.kt — PART 1 OF 9
 package za.co.volatilitiesindicator.app
 
 import android.app.Notification
@@ -200,4 +200,1531 @@ class DerivConnectionService : Service() {
         var auditStage4Text: String = "",
         var auditStage5Text: String = ""
     )
-// END DerivConnectionService.kt — PART 1 OF 6
+// END DerivConnectionService.kt — PART 1 OF 9
+// START DerivConnectionService.kt — PART 2 OF 9
+    fun getPlatformUserId(): String = activePlatformUserId
+
+    fun setPlatformUser(userId: String) {
+        val normalized = userId.trim()
+        if (normalized == activePlatformUserId) return
+        if (activePlatformUserId.isNotBlank() || client.isConnected() || client.isConnecting()) {
+            client.disconnectAccount()
+        }
+        activePlatformUserId = normalized
+    }
+
+    fun setAutoTrading(enabled: Boolean) {
+        autoTradingEnabled = enabled
+        settingsPrefs.edit().putBoolean("auto_trading_enabled", enabled).apply()
+        if (enabled && accountConnected) {
+            indexes.forEach { sym ->
+                m15CandlesByIndex[sym]?.let { evaluateFreshM15Choch(sym, it) }
+                latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
+            }
+        }
+    }
+
+    fun onManualRefreshM15(symbol: String) {
+        m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
+    }
+
+    fun switchExecutionMode(mode: String, forceReload: Boolean = false) {
+        val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
+        if (!forceReload && executionMode == normalized && tradingDayKey.isNotBlank()) return
+        if (tradingDayKey.isNotBlank() && activeAccountId.isNotBlank()) savePositions()
+        executionMode = normalized
+        pendingRequests.clear()
+        subscribedContracts.clear()
+        oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
+        positions.clear()
+        originalTriggered.clear()
+        consumedEngineSignals.clear()
+        consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
+        tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
+        dailyCapital = tradePrefs.getFloat("daily_capital", 0f).toDouble()
+        loadPositions()
+        if (tradingDayKey.isNotBlank()) {
+            originalTriggered.addAll(tradePrefs.getStringSet("triggered_$tradingDayKey", emptySet()) ?: emptySet())
+        }
+        loadOrderBlockStates()
+    }
+
+    val client: DerivApiClient by lazy {
+        DerivApiClient(object : DerivApiClient.Callback {
+
+            override fun onConnecting(message: String) {
+                accountConnected = false
+                updateNotificationText("Reconnecting to Deriv...")
+                activityCallback?.onConnecting(message)
+            }
+
+            override fun onConnected(accountId: String, accountType: String) {
+                val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
+                if (connectedMode != executionMode || activeAccountId != accountId) {
+                    activeAccountId = accountId
+                    switchExecutionMode(connectedMode, forceReload = true)
+                }
+                accountConnected = true
+                updateNotificationText("Connected $accountId ($executionMode) · Engine Active 24/7")
+                client.requestBalance()
+                client.requestOpenTrades()
+                m15CandlesByIndex.forEach { (symbol, candles) -> evaluateFreshM15Choch(symbol, candles) }
+                activityCallback?.onConnected(accountId, accountType)
+            }
+
+            override fun onBalance(balance: Double, currency: String) {
+                availableBalance = balance
+                accountCurrency = currency
+                val today = utcDayKey(System.currentTimeMillis() / 1000L)
+                if (tradingDayKey != today) {
+                    tradingDayKey = today
+                    dailyCapital = balance
+                    originalTriggered.clear()
+                    val editor = tradePrefs.edit()
+                        .putString("day_key", today)
+                        .putFloat("daily_capital", balance.toFloat())
+                    if (!tradePrefs.contains("cycle_open_$today")) {
+                        editor.putFloat("cycle_open_$today", balance.toFloat())
+                    }
+                    editor.apply()
+                } else if (dailyCapital <= 0.0) {
+                    dailyCapital = tradePrefs.getFloat("daily_capital", balance.toFloat()).toDouble()
+                }
+                activityCallback?.onBalance(balance, currency)
+            }
+
+            override fun onTick(symbol: String, quote: Double, epoch: Long) {
+                if (symbol !in indexes || !quote.isFinite()) return
+                synchronized(latestTickEpochs) {
+                    val prev = latestTickEpochs[symbol] ?: Long.MIN_VALUE
+                    if (epoch > 0L && epoch <= prev) return
+                    if (epoch > 0L) latestTickEpochs[symbol] = epoch
+                    latestPrices[symbol] = quote
+                }
+                marketFeedConnected = true
+                checkIntraHourOrderBlockTouch(symbol, quote, epoch)
+                if (accountConnected && autoTradingEnabled) {
+                    evaluateOriginalEntries(symbol, quote)
+                }
+                activityCallback?.onTick(symbol, quote, epoch)
+            }
+
+            override fun onCandles(symbol: String, candles: List<DerivApiClient.Candle>) {
+                if (symbol !in indexes || candles.isEmpty()) return
+                marketFeedConnected = true
+                val sorted = candles.sortedBy { it.epoch }
+                candlesByIndex[symbol] = sorted
+                calculatePreviousDailyLevels(symbol, sorted)
+                evaluateH1OrderBlock(symbol, sorted)
+                reconcileRestoredOriginalPairs(symbol)
+                if (!latestPrices.containsKey(symbol)) latestPrices[symbol] = sorted.last().close
+                activityCallback?.onCandles(symbol, candles)
+            }
+
+            override fun onM15Candles(symbol: String, candles: List<DerivApiClient.Candle>) {
+                if (symbol !in indexes || candles.isEmpty()) return
+                val sorted = candles.sortedBy { it.epoch }
+                m15CandlesByIndex[symbol] = sorted
+                evaluateFreshM15Choch(symbol, sorted)
+                latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
+                activityCallback?.onM15Candles(symbol, candles)
+            }
+
+            override fun onMarketDataError(symbol: String, message: String) {
+                activityCallback?.onMarketDataError(symbol, message)
+            }
+
+            override fun onError(message: String) {
+                activityCallback?.onError(message)
+            }
+
+            override fun onTradeData(json: JSONObject) {
+                handleServiceTradeData(json)
+                activityCallback?.onTradeData(json)
+            }
+
+            override fun onDisconnected() {
+                accountConnected = false
+                subscribedContracts.clear()
+                updateNotificationText("Disconnected · Auto-reconnect active")
+                activityCallback?.onDisconnected()
+            }
+        })
+    }
+// END DerivConnectionService.kt — PART 2 OF 9
+// START DerivConnectionService.kt — PART 3 OF 9
+    fun attachActivity(callback: DerivApiClient.Callback) {
+        activityCallback = callback
+    }
+
+    fun detachActivity(callback: DerivApiClient.Callback) {
+        if (activityCallback === callback) {
+            activityCallback = null
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        acquireWakeLock()
+        registerNetworkCallback()
+        createNotificationChannel()
+        autoTradingEnabled = settingsPrefs.getBoolean("auto_trading_enabled", true)
+        val savedMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
+        switchExecutionMode(savedMode)
+        val notification = buildNotification("Maintaining Deriv connection & 24/7 engine")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        client.requestHistoricalCandles()
+        serviceHandler.removeCallbacks(candleRefreshTask)
+        serviceHandler.postDelayed(candleRefreshTask, 15_000L)
+        scheduleWakeupHeartbeat()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification(if (accountConnected) "Deriv connected ($executionMode)" else "Background service active"))
+        } catch (_: Throwable) { }
+        acquireWakeLock()
+        if (intent?.action == ACTION_HEARTBEAT) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
+            val ticksStale = newestTick <= 0L || (nowSec - newestTick) > 45L
+            if (!accountConnected || !client.isConnected() || ticksStale) {
+                if (!client.isConnecting()) {
+                    if (ticksStale && client.isConnected()) {
+                        client.disconnectAccount()
+                        serviceHandler.postDelayed({ reconnectStoredSessionIfAllowed() }, 800L)
+                    } else {
+                        reconnectStoredSessionIfAllowed()
+                    }
+                }
+            } else {
+                client.refreshHistoricalCandles()
+                positions.values
+                    .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
+                    .forEach { pollPositionSnapshot(it.contractId) }
+                indexes.forEach { sym ->
+                    m15CandlesByIndex[sym]?.let { evaluateFreshM15Choch(sym, it) }
+                    latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
+                }
+            }
+            scheduleWakeupHeartbeat()
+            return START_STICKY
+        }
+
+        if (intent == null || intent.action == ACTION_BOOT_RECONNECT) {
+            reconnectStoredSessionIfAllowed()
+        } else {
+            val requestedOwner = intent.getStringExtra(EXTRA_PLATFORM_USER_ID).orEmpty()
+            if (requestedOwner.isNotBlank()) setPlatformUser(requestedOwner)
+        }
+        scheduleWakeupHeartbeat()
+        return START_STICKY
+    }
+
+    private fun scheduleWakeupHeartbeat() {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+            val i = Intent(this, DerivConnectionService::class.java).apply { action = ACTION_HEARTBEAT }
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    this, 7402, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    this, 7402, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            val triggerAt = android.os.SystemClock.elapsedRealtime() + 60_000L
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        } catch (_: Throwable) { }
+    }
+
+    private fun reconnectStoredSessionIfAllowed() {
+        val platformToken = platformPrefs.getString("token", "").orEmpty()
+        val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
+        val tokenKey = if (mode == "REAL") "real_token" else "demo_token"
+        val derivToken = oauthPrefs.getString(tokenKey, "").orEmpty()
+        if (platformToken.isNotBlank() && derivToken.isNotBlank()) {
+            switchExecutionMode(mode)
+            client.ensureConnectedOnResume(derivToken, mode)
+        }
+    }
+
+    private fun handleServiceTradeData(json: JSONObject) {
+        val reqId = json.optInt("req_id", -1)
+        val localId = pendingRequests[reqId]
+        val error = json.optJSONObject("error")
+        if (error != null) {
+            if (localId != null) {
+                pendingRequests.remove(reqId)
+                val failedPosition = positions[localId]
+                if (failedPosition != null) {
+                    val wasTrailingClose = failedPosition.trailingClosePending
+                    failedPosition.status = if (failedPosition.contractId > 0L) "OPEN" else "ERROR: ${error.optString("message", "Deriv request failed")}"
+                    failedPosition.trailingClosePending = false
+                    if (wasTrailingClose) {
+                        failedPosition.trailingCloseRejected = true
+                    }
+                }
+                savePositions()
+            }
+            return
+        }
+
+        when (json.optString("msg_type")) {
+            "proposal" -> {
+                if (localId == null) return
+                pendingRequests.remove(reqId)
+                val proposalId = json.optJSONObject("proposal")?.optString("id", "").orEmpty()
+                val position = positions[localId] ?: return
+                if (proposalId.isBlank()) {
+                    position.status = "PROPOSAL FAILED"
+                    return
+                }
+                position.status = "BUYING"
+                val buyReq = ++requestCounter
+                pendingRequests[buyReq] = localId
+                val buy = JSONObject()
+                    .put("buy", proposalId)
+                    .put("price", roundStake(position.stake))
+                    .put("req_id", buyReq)
+                client.send(buy)
+            }
+            "buy" -> {
+                if (localId == null) return
+                pendingRequests.remove(reqId)
+                val buy = json.optJSONObject("buy") ?: return
+                val position = positions[localId] ?: return
+                position.contractId = buy.optLong("contract_id", 0L)
+                if (position.contractId <= 0L) {
+                    position.status = "BUY FAILED"
+                    return
+                }
+                val confirmedBuyPrice = buy.optDouble("buy_price", position.stake)
+                if (confirmedBuyPrice.isFinite() && confirmedBuyPrice > 0.0) {
+                    if (position.initialStake <= 0.0) position.initialStake = confirmedBuyPrice
+                    position.stake = confirmedBuyPrice
+                }
+                position.status = "OPEN"
+                position.openedAtEpoch = buy.optLong("purchase_time", System.currentTimeMillis() / 1000L)
+                position.executionEpoch = position.openedAtEpoch
+                savePositions()
+                subscribePosition(position.contractId)
+                notifyTradeExecuted(position)
+            }
+            "sell" -> {
+                if (localId == null) return
+                pendingRequests.remove(reqId)
+                val closingPosition = positions[localId] ?: return
+                val receipt = json.optJSONObject("sell") ?: return
+                val soldContractId = receipt.optLong("contract_id", 0L)
+                if (soldContractId != closingPosition.contractId || soldContractId <= 0L) {
+                    closingPosition.status = "OPEN"
+                } else if (closingPosition.status != "CLOSED") {
+                    val soldFor = receipt.optDouble("sold_for", Double.NaN)
+                    if (soldFor.isFinite()) closingPosition.profit = soldFor - closingPosition.stake
+                    val exitSpot = latestPrices[closingPosition.symbol] ?: 0.0
+                    if (exitSpot.isFinite() && exitSpot > 0.0) closingPosition.exitPrice = exitSpot
+                    subscribedContracts.remove(soldContractId)
+                    closingPosition.status = "CLOSED"
+                    closingPosition.canSell = false
+                    closingPosition.trailingClosePending = false
+                    closingPosition.trailingCloseRejected = false
+                    closingPosition.closedAt = System.currentTimeMillis() / 1000L
+                }
+                savePositions()
+                m15CandlesByIndex[closingPosition.symbol]?.let { evaluateFreshM15Choch(closingPosition.symbol, it) }
+                latestPrices[closingPosition.symbol]?.let { evaluateOriginalEntries(closingPosition.symbol, it) }
+            }
+            "proposal_open_contract" -> handleOpenContract(json.optJSONObject("proposal_open_contract") ?: return)
+            "portfolio" -> {
+                if (!accountConnected || client.getAccountType()?.equals(executionMode, true) != true) return
+                val list = json.optJSONObject("portfolio")?.optJSONArray("contracts") ?: return
+                for (i in 0 until list.length()) {
+                    val c = list.optJSONObject(i) ?: continue
+val id = c.optLong("contract_id", 0L)
+if (id <= 0L) continue
+val symbol = c.optString("underlying_symbol", c.optString("symbol", ""))
+if (symbol !in indexes) continue
+val direction = when (c.optString("contract_type", "").uppercase(Locale.US)) {
+"CALL" -> "RISE"
+"PUT" -> "FALL"
+else -> continue
+}
+val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
+val existing = positions.values.firstOrNull { it.contractId == id }
+val portfolioExpiry = c.optLong("date_expiry", 0L)
+val portfolioPurchase = c.optLong("purchase_time", 0L)
+if (existing != null) {
+existing.direction = direction
+existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
+if (portfolioPurchase > 0L) {
+existing.openedAtEpoch = portfolioPurchase
+if (existing.executionEpoch <= 0L) existing.executionEpoch = portfolioPurchase
+}
+if (existing.status != "CLOSING") existing.status = "OPEN"
+} else {
+val restored = Position("DERIV-$id", symbol, direction, "EXISTING", stake).apply {
+contractId = id
+initialStake = stake
+expiryEpoch = portfolioExpiry
+openedAtEpoch = portfolioPurchase
+executionEpoch = portfolioPurchase
+status = "OPEN"
+}
+positions[restored.localId] = restored
+}
+subscribePosition(id)
+}
+reconcileRestoredOriginalPairs(null)
+savePositions()
+}
+}
+}
+// END DerivConnectionService.kt — PART 3 OF 9
+    private fun handleOpenContract(contract: JSONObject) {
+        val contractId = contract.optLong("contract_id", 0L)
+        if (contractId <= 0L) return
+        val isVirtualFlag = contract.optInt("is_virtual", -1)
+        if (isVirtualFlag == 1 && !executionMode.equals("DEMO", true)) return
+        if (isVirtualFlag == 0 && !executionMode.equals("REAL", true)) return
+        var position = positions.values.firstOrNull { it.contractId == contractId }
+        if (position == null) {
+            val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
+            if (symbol !in indexes) return
+            val direction = when (contract.optString("contract_type", "").uppercase(Locale.US)) {
+                "CALL" -> "RISE"
+                "PUT" -> "FALL"
+                else -> return
+            }
+            val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
+                ?: contract.optLong("date_start", 0L).takeIf { it > 0L } ?: 0L
+            val buyPrice = contract.optDouble("buy_price", 0.0)
+            position = Position("DERIV-$contractId", symbol, direction, "EXISTING", buyPrice).apply {
+                this.contractId = contractId
+                initialStake = buyPrice
+                expiryEpoch = contract.optLong("date_expiry", 0L)
+                openedAtEpoch = actualPurchaseTime
+                executionEpoch = actualPurchaseTime
+                status = "OPEN"
+            }
+            positions[position.localId] = position
+        }
+        if (position.status == "CLOSED") return
+        position.expiryEpoch = contract.optLong("date_expiry", position.expiryEpoch)
+        val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
+            ?: contract.optLong("date_start", 0L).takeIf { it > 0L } ?: 0L
+        if (actualPurchaseTime > 0L) {
+            if (position.openedAtEpoch <= 0L) position.openedAtEpoch = actualPurchaseTime
+            if (position.executionEpoch <= 0L) position.executionEpoch = actualPurchaseTime
+        }
+        val confirmedStake = contract.optDouble("buy_price", position.stake)
+        if (confirmedStake.isFinite() && confirmedStake > 0.0) {
+            if (position.initialStake <= 0.0) position.initialStake = confirmedStake
+            position.stake = confirmedStake
+        }
+        position.profit = contract.optDouble("profit", position.profit)
+        val entryTick = contract.optDouble("entry_spot", contract.optDouble("entry_tick", 0.0))
+        if (entryTick.isFinite() && entryTick > 0.0 && position.entryLastCandleClosePrice <= 0.0) {
+            position.entryLastCandleClosePrice = entryTick
+        }
+        val validToSell = contract.opt("is_valid_to_sell")
+        position.canSell = when (validToSell) {
+            is Boolean -> validToSell
+            is Number -> validToSell.toInt() == 1
+            is String -> validToSell.equals("true", true) || validToSell == "1"
+            else -> false
+        }
+        val isSold = listOf(contract.opt("is_sold"), contract.opt("is_expired")).any { v ->
+            when (v) {
+                is Boolean -> v
+                is Number -> v.toInt() == 1
+                is String -> v.equals("true", true) || v == "1"
+                else -> false
+            }
+        }
+        if (isSold) {
+            subscribedContracts.remove(contractId)
+            position.status = "CLOSED"
+            position.canSell = false
+            position.trailingClosePending = false
+            position.trailingCloseRejected = false
+            val exitSpot = contract.optDouble("exit_tick", contract.optDouble("current_spot", 0.0))
+            if (exitSpot.isFinite() && exitSpot > 0.0) position.exitPrice = exitSpot
+            position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
+                ?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
+                ?: (System.currentTimeMillis() / 1000L)
+            savePositions()
+            m15CandlesByIndex[position.symbol]?.let { evaluateFreshM15Choch(position.symbol, it) }
+            latestPrices[position.symbol]?.let { evaluateOriginalEntries(position.symbol, it) }
+            return
+        } else if (position.status != "CLOSING") {
+            position.status = "OPEN"
+        }
+        if (position.status == "OPEN" && !isSold) {
+            evaluateContractTrailingStop(position)
+        }
+        savePositions()
+    }
+
+    private fun trailingProtectionPercent(peakPercent: Double): Double {
+        if (!peakPercent.isFinite() || peakPercent < 20.0) return 0.0
+        val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
+        return (completedSteps * 10.0) + 10.0
+    }
+
+    private fun evaluateContractTrailingStop(position: Position) {
+        if (position.status != "OPEN" || position.contractId <= 0L ||
+            position.stake <= 0.0 || !position.stake.isFinite() ||
+            position.trailingClosePending || !position.canSell) return
+
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
+
+        val currentPercent = (position.profit / position.stake) * 100.0
+        if (!currentPercent.isFinite() || currentPercent > 97.5) return
+
+        if (currentPercent >= 92.0 && position.profit > 0.0) {
+            position.trailingActivated = true
+            if (currentPercent > position.trailingPeakPercent) position.trailingPeakPercent = currentPercent
+            position.trailingStopPercent = 90.0
+            position.trailingCloseAttempts += 1
+            position.trailingClosePending = true
+            position.status = "CLOSING"
+            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3
+            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * 1.90)
+            position.trailingCloseFloorPrice = minimumPayout
+            savePositions()
+            val req = ++requestCounter
+            pendingRequests[req] = position.localId
+            if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
+                pendingRequests.remove(req)
+                position.trailingClosePending = false
+                position.status = "OPEN"
+                savePositions()
+            }
+            return
+        }
+
+        if (!position.trailingActivated) {
+            if (currentPercent < 20.0) return
+            position.trailingActivated = true
+            position.trailingPeakPercent = currentPercent
+            position.trailingStopPercent = trailingProtectionPercent(currentPercent)
+        }
+
+        if (currentPercent > position.trailingPeakPercent) {
+            position.trailingPeakPercent = currentPercent
+            position.trailingCloseRejected = false
+            position.trailingCloseAttempts = 0
+        }
+        position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
+        savePositions()
+
+        if (position.profit > 0.0 && currentPercent > 0.0 &&
+            currentPercent <= position.trailingStopPercent &&
+            currentPercent < position.trailingPeakPercent) {
+            position.trailingCloseAttempts += 1
+            position.trailingClosePending = true
+            position.status = "CLOSING"
+            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3
+            val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(1.0)
+            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
+            position.trailingCloseFloorPrice = minimumPayout
+            savePositions()
+            val req = ++requestCounter
+            pendingRequests[req] = position.localId
+            if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
+                pendingRequests.remove(req)
+                position.trailingClosePending = false
+                position.status = "OPEN"
+                savePositions()
+            }
+        }
+    }
+
+    fun closeRunningPosition(localId: String): Boolean {
+        val position = positions[localId] ?: return false
+        if (!accountConnected || position.contractId <= 0L || !position.canSell || position.status != "OPEN") {
+            return false
+        }
+        position.status = "CLOSING"
+        savePositions()
+        val req = ++requestCounter
+        pendingRequests[req] = position.localId
+        val sent = client.send(JSONObject().put("sell", position.contractId).put("price", 0).put("req_id", req))
+        if (!sent) {
+            pendingRequests.remove(req)
+            position.status = "OPEN"
+            savePositions()
+        }
+        return sent
+    }
+// END DerivConnectionService.kt — PART 4 OF 9
+// START DerivConnectionService.kt — PART 5 OF 9
+    private val engineLock = Any()
+    private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
+
+    private fun utcDayKey(epochSec: Long): String {
+        val safeSec = if (epochSec > 0L) epochSec else (System.currentTimeMillis() / 1000L)
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        return fmt.format(Date(safeSec * 1000L))
+    }
+
+    private fun roundStake(value: Double): Double {
+        if (!value.isFinite() || value <= 0.0) return 0.0
+        return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
+
+    private fun calculatePreviousDailyLevels(symbol: String, sorted: List<DerivApiClient.Candle>) {
+        if (sorted.isEmpty()) return
+        val latestDay = utcDayKey(sorted.last().epoch)
+        val prevDayCandles = sorted.filter { utcDayKey(it.epoch) < latestDay }
+        if (prevDayCandles.isEmpty()) return
+        val prevDayKey = utcDayKey(prevDayCandles.last().epoch)
+        val targetCandles = prevDayCandles.filter { utcDayKey(it.epoch) == prevDayKey }
+        if (targetCandles.isNotEmpty()) {
+            val prevHigh = targetCandles.maxOf { it.high }
+            val prevLow = targetCandles.minOf { it.low }
+            dailyLevels[symbol] = prevHigh to prevLow
+        }
+    }
+
+    private fun syncPrimaryOrderBlock(symbol: String) {
+        val pool = orderBlockPool[symbol].orEmpty().filter { !it.invalidated && !it.consumed }
+        if (pool.isEmpty()) {
+            orderBlocks.remove(symbol)
+        } else {
+            val activeTouched = pool.lastOrNull { it.chochEpoch > 0L }
+                ?: pool.lastOrNull { it.touched }
+                ?: pool.last()
+            orderBlocks[symbol] = activeTouched
+        }
+    }
+
+    private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+        if (!quote.isFinite() || quote <= 0.0) return
+        val pool = orderBlockPool[symbol]?.toMutableList() ?: return
+        if (pool.isEmpty()) return
+        val nowSec = if (epoch > 0L) epoch else (System.currentTimeMillis() / 1000L)
+        var anyTouched = false
+        for (ob in pool) {
+            if (ob.consumed || ob.invalidated || ob.touched) continue
+            if (nowSec < (ob.identifiedEpoch + 3600L)) continue
+            val touchBuffer = ((ob.high - ob.low) * 0.08).coerceAtLeast(0.0)
+            if (quote >= (ob.low - touchBuffer) && quote <= (ob.high + touchBuffer)) {
+                ob.touched = true
+                ob.touchedEpoch = nowSec
+                ob.touchedCandleHigh = quote
+                ob.touchedCandleLow = quote
+                touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
+                anyTouched = true
+            }
+        }
+        if (anyTouched) {
+            orderBlockPool[symbol] = pool
+            syncPrimaryOrderBlock(symbol)
+            saveOrderBlockState(symbol)
+            m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+        }
+    }
+
+    private fun confirmedSwings(candles: List<DerivApiClient.Candle>): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
+        val highs = ArrayList<Pair<Int, Double>>()
+        val lows = ArrayList<Pair<Int, Double>>()
+        if (candles.size < 3) return highs to lows
+        for (i in 1 until candles.lastIndex) {
+            if (candles[i].high >= candles[i - 1].high && candles[i].high > candles[i + 1].high) {
+                highs.add(i to candles[i].high)
+            }
+            if (candles[i].low <= candles[i - 1].low && candles[i].low < candles[i + 1].low) {
+                lows.add(i to candles[i].low)
+            }
+        }
+        return highs to lows
+    }
+
+    private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+        if ((System.currentTimeMillis() / 1000L) - serviceBootEpochSec < 20L) {
+            obStatus[symbol] = "INVALIDATED · $reason"
+            return
+        }
+        val indexLabel = when (symbol) {
+            "R_10" -> "VIX 10"
+            "R_25" -> "VIX 25"
+            "R_50" -> "VIX 50"
+            "R_75" -> "VIX 75"
+            "R_100" -> "VIX 100"
+            else -> symbol
+        }
+        val title = "⚠️ $indexLabel · SETUP INVALIDATED"
+        val body = "[$stageLabel] $reason"
+        obStatus[symbol] = "INVALIDATED · $reason"
+
+        try {
+            val prefs = getSharedPreferences("vi_notifications", MODE_PRIVATE)
+            val arr = try { JSONArray(prefs.getString("items", "")) } catch (e: Exception) { JSONArray() }
+            val item = JSONObject()
+                .put("page", "Home")
+                .put("title", title)
+                .put("message", body)
+                .put("time", System.currentTimeMillis() / 1000L)
+                .put("read", false)
+            val next = JSONArray().put(item)
+            for (i in 0 until minOf(arr.length(), 149)) next.put(arr.get(i))
+            prefs.edit().putString("items", next.toString()).apply()
+        } catch (e: Exception) {}
+
+        try {
+            val openHomeIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_tab", "Home")
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                (System.currentTimeMillis() % 100000L).toInt(),
+                openHomeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, TRADE_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(this)
+            }
+            @Suppress("DEPRECATION")
+            val alert = builder
+                .setSmallIcon(R.drawable.volatilities_indicator_logo)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 9000, alert)
+        } catch (e: Exception) {}
+    }
+
+    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+        synchronized(engineLock) {
+            if (candles.size < 10) return
+            val closed = candles.sortedBy { it.epoch }.dropLast(1)
+            if (closed.size < 8) return
+
+            val pool = orderBlockPool[symbol]?.toMutableList() ?: mutableListOf()
+            var poolChanged = false
+            val iter = pool.iterator()
+            while (iter.hasNext()) {
+                val existing = iter.next()
+                if (existing.consumed || existing.invalidated) {
+                    iter.remove()
+                    poolChanged = true
+                    continue
+                }
+                val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
+                val obTolerance = ((existing.high - existing.low) * 0.15).coerceAtLeast(0.0)
+                val invalidatingCandle = closed.firstOrNull { c ->
+                    c.epoch > existing.identifiedEpoch &&
+                        if (existing.direction == "RISE") c.close < (existing.low - obTolerance)
+                        else c.close > (existing.high + obTolerance)
+                }
+                if (invalidatingCandle != null) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
+                    val boundaryDesc = if (existing.direction == "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "H1 candle closed decisively at ${invalidatingCandle.close} ($boundaryDesc)"
+                    )
+                    iter.remove()
+                    poolChanged = true
+                }
+            }
+            if (poolChanged) {
+                orderBlockPool[symbol] = pool
+                syncPrimaryOrderBlock(symbol)
+                saveOrderBlockState(symbol)
+            }
+// END DerivConnectionService.kt — PART 5 OF 9
+// START DerivConnectionService.kt — PART 6 OF 9
+            val (highs, lows) = confirmedSwings(closed)
+            if (highs.size < 2 || lows.size < 2) return
+
+            var h1Direction = ""
+            var setupMode = "REVERSAL"
+            var sweepLevel = 0.0
+            var sweepCandleIdx = -1
+            var sweepExtreme = 0.0
+            val threeDaysSec = 3L * 24L * 3600L
+
+            for (i in closed.lastIndex downTo 12) {
+                val c = closed[i]
+                val windowStartEpoch = c.epoch - threeDaysSec
+                val prior3dCandles = closed.subList(0, i).filter { it.epoch >= windowStartEpoch }
+                if (prior3dCandles.size < 18) continue
+
+                val highest3d = prior3dCandles.maxOf { it.high }
+                val lowest3d = prior3dCandles.minOf { it.low }
+
+                if (c.high > highest3d && closed[i - 1].high <= highest3d) {
+                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex))
+                        .firstOrNull { idx -> closed[idx].close < highest3d }
+                    if (reclaimIdx != null) {
+                        val extremeHigh = (i..reclaimIdx).maxOf { closed[it].high }
+                        if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
+                            h1Direction = "FALL"
+                            setupMode = "REVERSAL"
+                            sweepLevel = highest3d
+                            sweepCandleIdx = i
+                            sweepExtreme = extremeHigh
+                            break
+                        }
+                    }
+                }
+
+                if (c.low < lowest3d && closed[i - 1].low >= lowest3d) {
+                    val reclaimIdx = (i..minOf(i + 3, closed.lastIndex))
+                        .firstOrNull { idx -> closed[idx].close > lowest3d }
+                    if (reclaimIdx != null) {
+                        val extremeLow = (i..reclaimIdx).minOf { closed[it].low }
+                        if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
+                            h1Direction = "RISE"
+                            setupMode = "REVERSAL"
+                            sweepLevel = lowest3d
+                            sweepCandleIdx = i
+                            sweepExtreme = extremeLow
+                            break
+                        }
+                    }
+                }
+            }
+
+            if (h1Direction.isBlank() || sweepCandleIdx < 0) {
+                val prevSweepEp = h1SweepTime[symbol] ?: 0L
+                val prevSweepLvl = h1SweepLevel[symbol] ?: 0.0
+                if (prevSweepEp > 0L && prevSweepLvl > 0.0 && orderBlockPool[symbol].isNullOrEmpty()) {
+                    val prevStruct = h1MarketStructure[symbol].orEmpty()
+                    reportInvalidation(
+                        symbol,
+                        prevStruct.ifBlank { "STAGE 1 H1 SWEEP @ $prevSweepLvl" },
+                        "Price closed back beyond sweep extreme before H1 CHoCH confirmed"
+                    )
+                    h1SweepLevel.remove(symbol)
+                    h1SweepTime.remove(symbol)
+                    h1MarketStructure.remove(symbol)
+                }
+                return
+            }
+
+            val sweepEpoch = closed[sweepCandleIdx].epoch
+            if ((closed.last().epoch - sweepEpoch) > (36L * 3600L)) return
+            if ((invalidatedSweepEpochs[symbol] ?: 0L) == sweepEpoch) return
+            val activePos = positions.values.firstOrNull {
+                it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
+            }
+            if (activePos != null && sweepEpoch <= activePos.executionEpoch) return
+
+            h1SweepLevel[symbol] = sweepLevel
+            h1SweepTime[symbol] = sweepEpoch
+
+            val targetSwing = if (h1Direction == "FALL") {
+                lows.lastOrNull { it.first in 1 until sweepCandleIdx }
+            } else {
+                highs.lastOrNull { it.first in 1 until sweepCandleIdx }
+            }
+
+            val maxChochIdx = minOf(sweepCandleIdx + 12, closed.lastIndex)
+            val breakIndex = if (targetSwing != null && sweepCandleIdx + 1 <= maxChochIdx) {
+                (sweepCandleIdx + 1..maxChochIdx).firstOrNull { idx ->
+                    if (h1Direction == "FALL") closed[idx].close < targetSwing.second
+                    else closed[idx].close > targetSwing.second
+                } ?: -1
+            } else -1
+
+            if (targetSwing == null || breakIndex < 0) {
+                val candlesSinceSweep = closed.lastIndex - sweepCandleIdx
+                if (candlesSinceSweep > 12) {
+                    invalidatedSweepEpochs[symbol] = sweepEpoch
+                    val dirWord = if (h1Direction == "RISE") "BULLISH" else "BEARISH"
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord H1 SWEEP @ $sweepLevel",
+                        "H1 CHoCH did not confirm within 12 hours of 3-day liquidity sweep"
+                    )
+                    h1SweepLevel.remove(symbol); h1SweepTime.remove(symbol)
+                    h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                    h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                    h1MarketStructure.remove(symbol)
+                    syncPrimaryOrderBlock(symbol)
+                    saveOrderBlockState(symbol)
+                    return
+                }
+                h1MarketStructure[symbol] = if (h1Direction == "FALL") "BEARISH SWEEP" else "BULLISH SWEEP"
+                h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                syncPrimaryOrderBlock(symbol)
+                saveOrderBlockState(symbol)
+                return
+            }
+
+            val structureLabel = if (h1Direction == "FALL") {
+                "BEARISH REVERSAL (BEARISH SWEEP → BEARISH H1 CHoCH)"
+            } else {
+                "BULLISH REVERSAL (BULLISH SWEEP → BULLISH H1 CHoCH)"
+            }
+            h1MarketStructure[symbol] = structureLabel
+
+            val breakLevel = targetSwing.second
+            val breakEpoch = closed[breakIndex].epoch
+            h1ChochLevel[symbol] = breakLevel
+            h1ChochTime[symbol] = breakEpoch
+            h1BosLevel[symbol] = breakLevel
+            h1BosTime[symbol] = breakEpoch
+            h1StructureEpoch[symbol] = breakEpoch
+
+            if (h1Direction == "FALL") {
+                h1SwingHighPrice[symbol] = sweepExtreme
+                h1SwingHighEpoch[symbol] = sweepEpoch
+            } else {
+                h1SwingLowPrice[symbol] = sweepExtreme
+                h1SwingLowEpoch[symbol] = sweepEpoch
+            }
+
+            val existingPool = orderBlockPool[symbol]?.toMutableList() ?: mutableListOf()
+            if (existingPool.any { it.h1SweepEpoch == sweepEpoch && !it.invalidated }) {
+                return
+            }
+
+            val obSearchStart = (sweepCandleIdx - 4).coerceAtLeast(0)
+            val obSearchFrom = (breakIndex - 1).coerceAtLeast(sweepCandleIdx)
+            var foundOb: OrderBlockState? = null
+            for (i in obSearchFrom downTo obSearchStart) {
+                val c = closed[i]
+                val isOpposing = if (h1Direction == "FALL") c.close > c.open else c.close < c.open
+                if (!isOpposing) continue
+                val candidateLow = c.low
+                val candidateHigh = c.high
+                val obTolerance = ((candidateHigh - candidateLow) * 0.15).coerceAtLeast(0.0)
+                val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.close > (candidateHigh + obTolerance)
+                    else later.close < (candidateLow - obTolerance)
+                }
+                if (closedThrough) continue
+                foundOb = OrderBlockState(
+                    direction = h1Direction,
+                    low = candidateLow,
+                    high = candidateHigh,
+                    identifiedEpoch = breakEpoch,
+                    originEpoch = c.epoch,
+                    setupMode = setupMode,
+                    marketStructure = structureLabel,
+                    h1SweepPrice = sweepLevel,
+                    h1SweepEpoch = sweepEpoch,
+                    h1ChochPrice = breakLevel,
+                    h1ChochEpoch = breakEpoch,
+                    h1BosPrice = breakLevel,
+                    h1BosEpoch = breakEpoch
+                )
+                break
+            }
+
+            if (foundOb == null && sweepCandleIdx in closed.indices) {
+                val sweepCandle = closed[sweepCandleIdx]
+                val obTolerance = ((sweepCandle.high - sweepCandle.low) * 0.15).coerceAtLeast(0.0)
+                val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                    if (h1Direction == "FALL") later.close > (sweepCandle.high + obTolerance)
+                    else later.close < (sweepCandle.low - obTolerance)
+                }
+                if (!closedThrough) {
+                    foundOb = OrderBlockState(
+                        direction = h1Direction,
+                        low = sweepCandle.low,
+                        high = sweepCandle.high,
+                        identifiedEpoch = breakEpoch,
+                        originEpoch = sweepCandle.epoch,
+                        setupMode = setupMode,
+                        marketStructure = structureLabel,
+                        h1SweepPrice = sweepLevel,
+                        h1SweepEpoch = sweepEpoch,
+                        h1ChochPrice = breakLevel,
+                        h1ChochEpoch = breakEpoch,
+                        h1BosPrice = breakLevel,
+                        h1BosEpoch = breakEpoch
+                    )
+                }
+            }
+
+            val created = foundOb ?: return
+val createdBuffer = ((created.high - created.low) * 0.08).coerceAtLeast(0.0)
+for (c in closed.drop(breakIndex + 1)) {
+if (c.high >= (created.low - createdBuffer) && c.low <= (created.high + createdBuffer)) {
+created.touched = true
+created.touchedEpoch = c.epoch
+created.touchedCandleHigh = c.high
+created.touchedCandleLow = c.low
+break
+}
+}
+existingPool.add(created)
+while (existingPool.size > 3) {
+existingPool.removeAt(0)
+}
+orderBlockPool[symbol] = existingPool
+syncPrimaryOrderBlock(symbol)
+obStatus[symbol] = if (h1Direction == "FALL") {
+"STAGE 1–3 CONFIRMED · BEARISH $setupMode 1H OB IDENTIFIED (${existingPool.size} ACTIVE)"
+} else {
+"STAGE 1–3 CONFIRMED · BULLISH $setupMode 1H OB IDENTIFIED (${existingPool.size} ACTIVE)"
+}
+freshChochDirection.remove(symbol)
+freshChochEpoch.remove(symbol)
+freshChochPrice.remove(symbol)
+saveOrderBlockState(symbol)
+if (existingPool.any { it.touched }) {
+m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+}
+}
+}
+// END DerivConnectionService.kt — PART 6 OF 9
+// START DerivConnectionService.kt — PART 7 OF 9
+    private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
+        val pool = orderBlockPool[symbol]?.toMutableList() ?: return
+        if (pool.isEmpty() || candles.size < 4) return
+        val closed = candles.sortedBy { it.epoch }.dropLast(1)
+        if (closed.size < 3) return
+        val recentM15 = closed.takeLast(32)
+        if (recentM15.size < 3) return
+
+        var stateChanged = false
+        val nowCheckSec = System.currentTimeMillis() / 1000L
+        val iter = pool.iterator()
+        while (iter.hasNext()) {
+            val ob = iter.next()
+            if (ob.consumed || ob.invalidated) {
+                iter.remove()
+                stateChanged = true
+                continue
+            }
+            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
+            if (!ob.touched && lockedTouchEpoch > 0L) {
+                ob.touched = true
+                ob.touchedEpoch = lockedTouchEpoch
+                stateChanged = true
+            }
+            if (!ob.touched) {
+                val touchBuffer = ((ob.high - ob.low) * 0.08).coerceAtLeast(0.0)
+                val m15Touch = closed.firstOrNull {
+                    it.epoch >= (ob.identifiedEpoch + 3600L) &&
+                        it.high >= (ob.low - touchBuffer) &&
+                        it.low <= (ob.high + touchBuffer)
+                }
+                if (m15Touch != null) {
+                    ob.touched = true
+                    ob.touchedEpoch = m15Touch.epoch
+                    ob.touchedCandleHigh = m15Touch.high
+                    ob.touchedCandleLow = m15Touch.low
+                    touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = m15Touch.epoch
+                    stateChanged = true
+                }
+            }
+            if (!ob.touched || ob.touchedEpoch <= 0L) continue
+
+            if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > 21600L) {
+                ob.invalidated = true
+                if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                reportInvalidation(
+                    symbol,
+                    "$dirWord 1H OB ${ob.low}-${ob.high}",
+                    "No 15M CHoCH within 6 hours after OB touch"
+                )
+                iter.remove()
+                stateChanged = true
+                continue
+            }
+
+            if (ob.chochEpoch == 0L) {
+                val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
+                val maxSwingDistance = maxOf(zoneHeight * 4.0, ob.high * 0.0025)
+                var chochRefLevel = 0.0
+                var chochIdx = -1
+                for (i in recentM15.lastIndex - 1 downTo 0) {
+                    val refCandle = recentM15[i]
+                    if (refCandle.epoch < (ob.touchedEpoch - 1800L)) continue
+                    val refLevel = if (ob.direction == "FALL") refCandle.low else refCandle.high
+                    val nearZone = refLevel >= (ob.low - maxSwingDistance) && refLevel <= (ob.high + maxSwingDistance)
+                    if (!nearZone) continue
+                    val brkIdx = (i + 1..recentM15.lastIndex).firstOrNull { idx ->
+                        val candidate = recentM15[idx]
+                        candidate.epoch >= ob.touchedEpoch &&
+                            if (ob.direction == "FALL") candidate.close < refLevel
+                            else candidate.close > refLevel
+                    }
+                    if (brkIdx != null) {
+                        chochRefLevel = refLevel
+                        chochIdx = brkIdx
+                        break
+                    }
+                }
+                if (chochRefLevel > 0.0 && chochIdx >= 0) {
+                    val breakCandle = recentM15[chochIdx]
+                    val chochCloseEpoch = breakCandle.epoch + 900L
+                    if ((chochCloseEpoch - ob.touchedEpoch) > 21600L) {
+                        ob.invalidated = true
+                        if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
+                        reportInvalidation(
+                            symbol,
+                            "$dirWord 15M CHoCH @ $chochRefLevel",
+                            "15M CHoCH occurred after the 6-hour post-touch limit"
+                        )
+                        iter.remove()
+                        stateChanged = true
+                        continue
+                    }
+                    if ((nowCheckSec - chochCloseEpoch) <= 1800L) {
+                        ob.m15SwingPrice = chochRefLevel
+                        ob.m15SwingEpoch = breakCandle.epoch
+                        ob.chochPrice = chochRefLevel
+                        ob.chochClosePrice = breakCandle.close
+                        ob.chochEpoch = breakCandle.epoch
+                        ob.entryPrice = breakCandle.close
+                        ob.entryEpoch = breakCandle.epoch
+                        freshChochDirection[symbol] = ob.direction
+                        freshChochEpoch[symbol] = breakCandle.epoch
+                        freshChochPrice[symbol] = chochRefLevel
+                        stateChanged = true
+                    }
+                }
+            }
+
+            if (ob.chochEpoch > 0L) {
+                val chochCloseEpoch = ob.chochEpoch + 900L
+                if ((nowCheckSec - chochCloseEpoch) > 1800L) {
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 15M CHoCH @ ${ob.chochPrice}",
+                        "15M CHoCH execution window expired (>30 min without entry); waiting for fresh 15M CHoCH"
+                    )
+                    ob.chochEpoch = 0L
+                    ob.chochPrice = 0.0
+                    ob.chochClosePrice = 0.0
+                    freshChochDirection.remove(symbol)
+                    freshChochEpoch.remove(symbol)
+                    freshChochPrice.remove(symbol)
+                    stateChanged = true
+                }
+            }
+        }
+
+        if (stateChanged) {
+            orderBlockPool[symbol] = pool
+            syncPrimaryOrderBlock(symbol)
+            saveOrderBlockState(symbol)
+        }
+        if (pool.any { it.chochEpoch > 0L && !it.consumed && !it.invalidated }) {
+            evaluateOriginalEntries(symbol, latestPrices[symbol] ?: return)
+        }
+    }
+
+    private fun evaluateOriginalEntries(symbol: String, quote: Double) {
+        if (!autoTradingEnabled || !accountConnected || quote <= 0.0) return
+        val pool = orderBlockPool[symbol]?.toMutableList() ?: return
+        val ob = pool.lastOrNull { !it.consumed && !it.invalidated && it.chochEpoch > 0L } ?: return
+        val nowSec = System.currentTimeMillis() / 1000L
+        val chochCloseEpoch = ob.chochEpoch + 900L
+        if ((nowSec - chochCloseEpoch) > 1800L) {
+            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            reportInvalidation(
+                symbol,
+                "$dirWord 15M CHoCH @ ${ob.chochPrice}",
+                "15M CHoCH execution window expired (>30 min without entry); reset Stage 5"
+            )
+            ob.chochEpoch = 0L
+            ob.chochPrice = 0.0
+            ob.chochClosePrice = 0.0
+            orderBlockPool[symbol] = pool
+            syncPrimaryOrderBlock(symbol)
+            saveOrderBlockState(symbol)
+            return
+        }
+        val setupKey = "$symbol|${ob.direction}|${ob.identifiedEpoch}|${ob.chochEpoch}"
+        if (setupKey in consumedEngineSignals) {
+            ob.consumed = true
+            pool.removeAll { it.identifiedEpoch == ob.identifiedEpoch && it.h1SweepEpoch == ob.h1SweepEpoch }
+            orderBlockPool[symbol] = pool
+            syncPrimaryOrderBlock(symbol)
+            saveOrderBlockState(symbol)
+            return
+        }
+        val today = utcDayKey(System.currentTimeMillis() / 1000L)
+        if (positions.values.any {
+            it.symbol == symbol && it.status != "CLOSED" &&
+                !it.status.startsWith("ERROR") && !it.trailingCloseRejected
+        }) return
+        val stake = roundStake(dailyCapital * 0.05)
+        if (stake <= 0.0 || availableBalance + 0.000001 < stake) return
+        val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
+        val submitted = openPosition(
+            symbol = symbol,
+            direction = ob.direction,
+            role = "ORIGINAL",
+            stake = stake,
+            originalId = originalId,
+            entryMssDirection = ob.marketStructure,
+            entryMssCloseEpoch = ob.originEpoch,
+            entryChochDirection = ob.direction,
+            entryChochCloseEpoch = ob.chochEpoch,
+            entryMssPrice = ob.low,
+            entryChochPrice = ob.chochPrice,
+            entryLastCandleClosePrice = quote,
+            entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
+            engineType = "RISE_FALL_6_STAGE_${ob.setupMode}"
+        )
+        if (!submitted) return
+        val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+        val st2Name = "$dirWord H1 CHoCH"
+        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+        fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
+        positions.values.firstOrNull { it.originalId == originalId }?.apply {
+            initialStake = stake
+            auditStage1Text = "1. $dirWord LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
+            auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
+            auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
+auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
+}
+ob.consumed = true
+consumedEngineSignals.add(setupKey)
+pool.removeAll { it.identifiedEpoch == ob.identifiedEpoch && it.h1SweepEpoch == ob.h1SweepEpoch }
+orderBlockPool[symbol] = pool
+syncPrimaryOrderBlock(symbol)
+obStatus[symbol] = "STAGE 6 EXECUTED (${ob.setupMode}) · ${pool.size} ACTIVE OB REMAINING"
+saveOrderBlockState(symbol)
+savePositions()
+}
+// END DerivConnectionService.kt — PART 7 OF 9
+}
+}
+}
+}
+}
+private fun serializeOb(ob: OrderBlockState): JSONObject = JSONObject()
+.put("direction", ob.direction)
+.put("low", ob.low)
+.put("high", ob.high)
+.put("identifiedEpoch", ob.identifiedEpoch)
+.put("originEpoch", ob.originEpoch)
+.put("setupMode", ob.setupMode)
+.put("marketStructure", ob.marketStructure)
+.put("h1SweepPrice", ob.h1SweepPrice)
+.put("h1SweepEpoch", ob.h1SweepEpoch)
+.put("h1ChochPrice", ob.h1ChochPrice)
+.put("h1ChochEpoch", ob.h1ChochEpoch)
+.put("h1BosPrice", ob.h1BosPrice)
+.put("h1BosEpoch", ob.h1BosEpoch)
+.put("touched", ob.touched)
+.put("touchedEpoch", ob.touchedEpoch)
+.put("touchedCandleHigh", ob.touchedCandleHigh)
+.put("touchedCandleLow", ob.touchedCandleLow)
+.put("m15SwingPrice", ob.m15SwingPrice)
+.put("m15SwingEpoch", ob.m15SwingEpoch)
+.put("entryObLow", ob.entryObLow)
+.put("entryObHigh", ob.entryObHigh)
+.put("entryObEpoch", ob.entryObEpoch)
+.put("m15ObTouched", ob.m15ObTouched)
+.put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
+.put("chochEpoch", ob.chochEpoch)
+.put("chochPrice", ob.chochPrice)
+.put("chochClosePrice", ob.chochClosePrice)
+.put("entryPrice", ob.entryPrice)
+.put("entryEpoch", ob.entryEpoch)
+.put("consumed", ob.consumed)
+.put("invalidated", ob.invalidated)
+private fun deserializeOb(j: JSONObject): OrderBlockState? {
+val savedStructure = j.optString("marketStructure")
+val savedMode = j.optString("setupMode", "REVERSAL")
+if (savedStructure.isBlank() || savedMode != "REVERSAL" || savedStructure.contains("CONTINUATION")) return null
+return OrderBlockState(
+direction = j.getString("direction"),
+low = j.getDouble("low"),
+high = j.getDouble("high"),
+identifiedEpoch = j.getLong("identifiedEpoch"),
+originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
+setupMode = savedMode,
+marketStructure = savedStructure,
+h1SweepPrice = j.optDouble("h1SweepPrice", 0.0),
+h1SweepEpoch = j.optLong("h1SweepEpoch", 0L),
+h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
+h1ChochEpoch = j.optLong("h1ChochEpoch", 0L),
+h1BosPrice = j.optDouble("h1BosPrice", 0.0),
+h1BosEpoch = j.optLong("h1BosEpoch", 0L),
+touched = j.optBoolean("touched", false),
+touchedEpoch = j.optLong("touchedEpoch", 0L),
+touchedCandleHigh = j.optDouble("touchedCandleHigh", 0.0),
+touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
+m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
+m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
+entryObLow = j.optDouble("entryObLow", 0.0),
+entryObHigh = j.optDouble("entryObHigh", 0.0),
+entryObEpoch = j.optLong("entryObEpoch", 0L),
+m15ObTouched = j.optBoolean("m15ObTouched", false),
+m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
+chochEpoch = j.optLong("chochEpoch", 0L),
+chochPrice = j.optDouble("chochPrice", 0.0),
+chochClosePrice = j.optDouble("chochClosePrice", 0.0),
+entryPrice = j.optDouble("entryPrice", 0.0),
+entryEpoch = j.optLong("entryEpoch", 0L),
+consumed = j.optBoolean("consumed", false),
+invalidated = j.optBoolean("invalidated", false)
+)
+}
+fun saveOrderBlockState(symbol: String) {
+val pool = orderBlockPool[symbol].orEmpty().filter { !it.invalidated && !it.consumed }
+val ob = orderBlocks[symbol]
+val e = obPrefs.edit()
+if (pool.isEmpty()) {
+e.remove("ob_pool_$symbol")
+} else {
+val arr = JSONArray()
+pool.forEach { arr.put(serializeOb(it)) }
+e.putString("ob_pool_$symbol", arr.toString())
+}
+if (ob == null) {
+e.remove("ob_state_$symbol")
+} else {
+e.putString("ob_state_$symbol", serializeOb(ob).toString())
+}
+e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
+.putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
+.putLong("choch_epoch_$symbol", freshChochEpoch[symbol] ?: 0L)
+.putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
+.commit()
+}
+private fun loadOrderBlockStates() {
+orderBlocks.clear()
+orderBlockPool.clear()
+indexes.forEach { symbol ->
+val loadedPool = mutableListOf()
+val poolRaw = obPrefs.getString("ob_pool_$symbol", null)
+if (!poolRaw.isNullOrBlank()) {
+try {
+val arr = JSONArray(poolRaw)
+for (i in 0 until arr.length()) {
+deserializeOb(arr.getJSONObject(i))?.let { loadedPool.add(it) }
+}
+} catch (e: Exception) {
+obPrefs.edit().remove("ob_pool_$symbol").apply()
+}
+}
+if (loadedPool.isEmpty()) {
+val raw = obPrefs.getString("ob_state_$symbol", null)
+if (!raw.isNullOrBlank()) {
+try {
+deserializeOb(JSONObject(raw))?.let { loadedPool.add(it) }
+} catch (e: Exception) {
+obPrefs.edit().remove("ob_state_$symbol").apply()
+}
+}
+}
+if (loadedPool.isNotEmpty()) {
+orderBlockPool[symbol] = loadedPool
+syncPrimaryOrderBlock(symbol)
+}
+obPrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
+obPrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
+obPrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
+obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
+}
+}
+// END DerivConnectionService.kt — PART 8 OF 9
+// START DerivConnectionService.kt — PART 9 OF 9
+fun savePositions() {
+val array = JSONArray()
+positions.values.forEach { p ->
+array.put(JSONObject()
+.put("id", p.localId).put("symbol", p.symbol).put("direction", p.direction)
+.put("role", p.role).put("stake", p.stake).put("original", p.originalId)
+.put("engineType", p.engineType)
+.put("contract", p.contractId).put("profit", p.profit).put("status", p.status)
+.put("closedAt", p.closedAt)
+.put("expiryEpoch", p.expiryEpoch)
+.put("openedAtEpoch", p.openedAtEpoch)
+.put("originalSignalDirection", p.originalSignalDirection)
+.put("entryMssDirection", p.entryMssDirection)
+.put("entryMssCloseEpoch", p.entryMssCloseEpoch)
+.put("entryChochDirection", p.entryChochDirection)
+.put("entryChochCloseEpoch", p.entryChochCloseEpoch)
+.put("entryMssPrice", p.entryMssPrice)
+.put("entryChochPrice", p.entryChochPrice)
+.put("entryLastCandleClosePrice", p.entryLastCandleClosePrice)
+.put("entryLastCandleCloseEpoch", p.entryLastCandleCloseEpoch)
+.put("executionEpoch", p.executionEpoch)
+.put("trailingActivated", p.trailingActivated)
+.put("trailingPeakPercent", p.trailingPeakPercent)
+.put("trailingStopPercent", p.trailingStopPercent)
+.put("trailingClosePending", p.trailingClosePending)
+.put("trailingCloseRejected", p.trailingCloseRejected)
+.put("trailingCloseFloorPrice", p.trailingCloseFloorPrice)
+.put("trailingCloseAttempts", p.trailingCloseAttempts)
+.put("initialStake", p.initialStake)
+.put("exitPrice", p.exitPrice)
+.put("auditStage1Text", p.auditStage1Text)
+.put("auditStage2Text", p.auditStage2Text)
+.put("auditStage3Text", p.auditStage3Text)
+.put("auditStage4Text", p.auditStage4Text)
+.put("auditStage5Text", p.auditStage5Text))
+}
+tradePrefs.edit()
+.putString("positions", array.toString())
+.putStringSet("consumed_engine_signals", consumedEngineSignals.toSet())
+.commit()
+}
+private fun loadPositions() {
+consumedEngineSignals.clear()
+consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
+val raw = tradePrefs.getString("positions", "") ?: return
+try {
+val array = JSONArray(raw)
+for (i in 0 until array.length()) {
+val o = array.getJSONObject(i)
+val p = Position(
+o.getString("id"), o.getString("symbol"), o.getString("direction"),
+o.getString("role"), o.getDouble("stake"), o.optString("original"), o.optString("engineType", "")
+).apply {
+contractId = o.optLong("contract")
+profit = o.optDouble("profit")
+status = o.optString("status", "OPEN")
+closedAt = o.optLong("closedAt", 0L)
+expiryEpoch = o.optLong("expiryEpoch", 0L)
+openedAtEpoch = o.optLong("openedAtEpoch", 0L)
+originalSignalDirection = o.optString("originalSignalDirection", "")
+entryMssDirection =
+    try {
+val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+val request = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+val cb = object : ConnectivityManager.NetworkCallback() {
+override fun onAvailable(network: Network) {
+reconnectStoredSessionIfAllowed()
+}
+}
+cm.registerNetworkCallback(request, cb)
+networkCallback = cb
+} catch (e: Exception) {}
+}
+private fun unregisterNetworkCallback() {
+try {
+val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+networkCallback?.let { cm.unregisterNetworkCallback(it) }
+} catch (e: Exception) {} finally { networkCallback = null }
+}
+override fun onBind(intent: Intent?): IBinder = binder
+override fun onTaskRemoved(rootIntent: Intent?) {
+scheduleWakeupHeartbeat()
+super.onTaskRemoved(rootIntent)
+}
+override fun onDestroy() {
+serviceHandler.removeCallbacks(candleRefreshTask)
+savePositions()
+unregisterNetworkCallback()
+releaseWakeLock()
+activityCallback = null
+super.onDestroy()
+}
+private fun createNotificationChannel() {
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+val nm = getSystemService(NotificationManager::class.java)
+try {
+    getSharedPreferences("vi_notifications", MODE_PRIVATE)
+val arr = try { JSONArray(prefs.getString("items", "")) } catch (e: Exception) { JSONArray() }
+val item = JSONObject()
+.put("page", "Trade")
+.put("title", title)
+.put("message", body)
+.put("time", System.currentTimeMillis() / 1000L)
+.put("read", false)
+val next = JSONArray().put(item)
+for (i in 0 until minOf(arr.length(), 149)) next.put(arr.get(i))
+prefs.edit().putString("items", next.toString()).apply()
+} catch (e: Exception) {}
+try {
+val openTradeIntent = Intent(this, MainActivity::class.java).apply {
+flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+putExtra("open_tab", "Trade")
+}
+val pi = PendingIntent.getActivity(
+this,
+(System.currentTimeMillis() % 100000L).toInt(),
+openTradeIntent,
+PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+)
+val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+Notification.Builder(this, TRADE_CHANNEL_ID)
+} else {
+@Suppress("DEPRECATION") Notification.Builder(this)
+}
+@Suppress("DEPRECATION")
+val alert = builder
+.setSmallIcon(R.drawable.volatilities_indicator_logo)
+.setContentTitle(title)
+.setContentText(body)
+.setStyle(Notification.BigTextStyle().bigText(body))
+.setDefaults(Notification.DEFAULT_ALL)
+.setPriority(Notification.PRIORITY_HIGH)
+.setContentIntent(pi)
+.setAutoCancel(true)
+.build()
+getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 8000, alert)
+} catch (e: Exception) {}
+}
+private fun updateNotificationText(statusText: String) {
+try {
+getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(statusText))
+} catch (e: Exception) {}
+}
+private fun buildNotification(statusText: String): Notification {
+val openAppIntent = Intent(this, MainActivity::class.java).apply {
+flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+}
+val pendingIntent = PendingIntent.getActivity(
+this, 0, openAppIntent,
+PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+)
+val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+Notification.Builder(this, CHANNEL_ID)
+} else {
+@Suppress("DEPRECATION") Notification.Builder(this)
+}
+return builder
+.setSmallIcon(R.drawable.volatilities_indicator_logo)
+.setContentTitle("Volatilities Indicator")
+.setContentText(statusText)
+.setContentIntent(pendingIntent)
+.setCategory(Notification.CATEGORY_SERVICE)
+.setOngoing(true)
+.setOnlyAlertOnce(true)
+.build()
+}
+companion object {
+const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
+const val CHANNEL_ID = "deriv_connection_service_silent_v2"
+const val TRADE_CHANNEL_ID = "trade_execution_alerts"
+const val NOTIFICATION_ID = 7401
+const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
+}
+}
+// END DerivConnectionService.kt — PART 9 OF 9
