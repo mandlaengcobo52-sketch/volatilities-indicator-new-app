@@ -86,6 +86,7 @@ class DerivConnectionService : Service() {
     val pendingRequests = ConcurrentHashMap(mapOf(0 to "")).apply { clear() }
     val orderBlocks = ConcurrentHashMap(mapOf("init" to OrderBlockState("RISE", 0.0, 0.0, 0L))).apply { clear() }
     val activeOrderBlocksByIndex = ConcurrentHashMap<String, MutableList<OrderBlockState>>()
+    val orderBlockPool get() = activeOrderBlocksByIndex
     val h1MarketStructure = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val h1SweepLevel = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val h1SweepTime = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
