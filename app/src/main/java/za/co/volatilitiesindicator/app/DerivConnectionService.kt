@@ -402,7 +402,7 @@ class DerivConnectionService : Service() {
         scheduleWakeupHeartbeat()
     }
 // END DerivConnectionService.kt — PART 4 OF 14
-// START DerivConnectionService.kt — PART 5 OF 14
+   // START DerivConnectionService.kt — PART 5 OF 14
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             startForeground(NOTIFICATION_ID, buildNotification(if (accountConnected) "Deriv connected ($executionMode)" else "Background service active"))
@@ -564,9 +564,8 @@ class DerivConnectionService : Service() {
                     closingPosition.trailingClosePending = false
                     closingPosition.trailingCloseRejected = false
                     closingPosition.closedAt = System.currentTimeMillis() / 1000L
+                    notifyTradeClosed(closingPosition)
                 }
-                    notifyTradeClosed(position)
-                            
                 savePositions()
                 m15CandlesByIndex[closingPosition.symbol]?.let { evaluateFreshM15Choch(closingPosition.symbol, it) }
                 latestPrices[closingPosition.symbol]?.let { evaluateOriginalEntries(closingPosition.symbol, it) }
@@ -592,8 +591,8 @@ class DerivConnectionService : Service() {
                     val portfolioPurchase = c.optLong("purchase_time", 0L)
                     if (existing != null) {
                         existing.direction = direction
-                        existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
-                        if (portfolioPurchase > 0L) {
+existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
+if (portfolioPurchase > 0L) {
 existing.openedAtEpoch = portfolioPurchase
 if (existing.executionEpoch <= 0L) existing.executionEpoch = portfolioPurchase
 }
@@ -708,9 +707,9 @@ savePositions()
             val exitSpot = contract.optDouble("exit_tick", contract.optDouble("current_spot", 0.0))
             if (exitSpot.isFinite() && exitSpot > 0.0) position.exitPrice = exitSpot
             position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
-            notifyTradeClosed(position)          
                 ?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
                 ?: (System.currentTimeMillis() / 1000L)
+            notifyTradeClosed(position)
             savePositions()
             m15CandlesByIndex[position.symbol]?.let { evaluateFreshM15Choch(position.symbol, it) }
             latestPrices[position.symbol]?.let { evaluateOriginalEntries(position.symbol, it) }
@@ -952,7 +951,7 @@ savePositions()
 // START DerivConnectionService.kt — PART 9 OF 14
     private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
 
-        private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+    private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
         if ((System.currentTimeMillis() / 1000L) - serviceBootEpochSec < 20L) {
             obStatus[symbol] = "INVALIDATED · $reason"
             return
@@ -976,62 +975,8 @@ savePositions()
             notifId = (System.currentTimeMillis() % 90000L).toInt() + 9000,
             vibrate = false
         )
-        }
-        val indexLabel = when (symbol) {
-            "R_10" -> "VIX 10"
-            "R_25" -> "VIX 25"
-            "R_50" -> "VIX 50"
-            "R_75" -> "VIX 75"
-            "R_100" -> "VIX 100"
-            else -> symbol
-        }
-        val title = "⚠️ $indexLabel · SETUP INVALIDATED"
-        val body = "[$stageLabel] $reason"
-        obStatus[symbol] = "INVALIDATED · $reason"
-
-        try {
-            val prefs = getSharedPreferences("vi_notifications", MODE_PRIVATE)
-            val arr = try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
-            val item = JSONObject()
-                .put("page", "Home")
-                .put("title", title)
-                .put("message", body)
-                .put("time", System.currentTimeMillis() / 1000L)
-                .put("read", false)
-            val next = JSONArray().put(item)
-            for (i in 0 until minOf(arr.length(), 149)) next.put(arr.get(i))
-            prefs.edit().putString("items", next.toString()).apply()
-        } catch (_: Exception) {}
-
-        try {
-            val openHomeIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("open_tab", "Home")
-            }
-            val pi = PendingIntent.getActivity(
-                this,
-                (System.currentTimeMillis() % 100000L).toInt(),
-                openHomeIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, TRADE_CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION") Notification.Builder(this)
-            }
-            @Suppress("DEPRECATION")
-            val alert = builder
-                .setSmallIcon(R.drawable.volatilities_indicator_logo)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(Notification.BigTextStyle().bigText(body))
-                .setPriority(Notification.PRIORITY_HIGH)
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-                .build()
-            getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 9000, alert)
-        } catch (_: Exception) {}
     }
+
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) {
             if (candles.size < 10) return
@@ -1091,6 +1036,7 @@ savePositions()
                 saveOrderBlockState(symbol)
             }
 // END DerivConnectionService.kt — PART 9 OF 14
+
 // START DerivConnectionService.kt — PART 10 OF 14
             val (highs, lows) = confirmedSwings(closed)
             if (highs.size < 2 || lows.size < 2) return
@@ -1955,7 +1901,7 @@ savePositions()
             nm.createNotificationChannel(channel)
 
             val tradeChannel = NotificationChannel(TRADE_CHANNEL_ID, "Trade & setup alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Alerts when a trade executes or a setup is invalidated."
+                description = "Alerts when a trade executes, closes, or a setup is invalidated."
                 setShowBadge(true)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 500L, 250L, 500L)
@@ -1996,7 +1942,7 @@ savePositions()
         } catch (_: Exception) {}
     }
 
-        private fun notifyTradeExecuted(position: Position) {
+    private fun notifyTradeExecuted(position: Position) {
         val label = when (position.symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
@@ -2090,53 +2036,6 @@ savePositions()
             getSystemService(NotificationManager::class.java)?.notify(notifId, alert)
         } catch (_: Exception) {}
     }
-        val title = "$label · ${position.direction} EXECUTED"
-        val body = "Stake: ${String.format(Locale.US, "%.2f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "6-STAGE H1/M15" }}"
-
-        try {
-            val prefs = getSharedPreferences("vi_notifications", MODE_PRIVATE)
-            val arr = try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
-            val item = JSONObject()
-                .put("page", "Trade")
-                .put("title", title)
-                .put("message", body)
-                .put("time", System.currentTimeMillis() / 1000L)
-                .put("read", false)
-            val next = JSONArray().put(item)
-            for (i in 0 until minOf(arr.length(), 149)) next.put(arr.get(i))
-            prefs.edit().putString("items", next.toString()).apply()
-        } catch (_: Exception) {}
-
-        try {
-            val openTradeIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("open_tab", "Trade")
-            }
-            val pi = PendingIntent.getActivity(
-                this,
-                (System.currentTimeMillis() % 100000L).toInt(),
-                openTradeIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, TRADE_CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION") Notification.Builder(this)
-            }
-            @Suppress("DEPRECATION")
-            val alert = builder
-                .setSmallIcon(R.drawable.volatilities_indicator_logo)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(Notification.BigTextStyle().bigText(body))
-                .setDefaults(Notification.DEFAULT_ALL)
-                .setPriority(Notification.PRIORITY_HIGH)
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-                .build()
-            getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 8000, alert)
-        } catch (_: Exception) {}
-    }
 
     private fun updateNotificationText(statusText: String) {
         try {
@@ -2146,35 +2045,34 @@ savePositions()
 
     private fun buildNotification(statusText: String): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION") Notification.Builder(this)
-        }
-        return builder
-            .setSmallIcon(R.drawable.volatilities_indicator_logo)
-            .setContentTitle("Volatilities Indicator")
-            .setContentText(statusText)
-            .setContentIntent(pendingIntent)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .build()
-    }
-
-    companion object {
-        const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
-        const val CHANNEL_ID = "deriv_connection_service_silent_v2"
-        const val TRADE_CHANNEL_ID = "trade_execution_alerts"
-        const val NOTIFICATION_ID = 7401
-        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
-        const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
-    }
+flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+}
+val pendingIntent = PendingIntent.getActivity(
+this, 0, openAppIntent,
+PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+)
+val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+Notification.Builder(this, CHANNEL_ID)
+} else {
+@Suppress("DEPRECATION") Notification.Builder(this)
+}
+return builder
+.setSmallIcon(R.drawable.volatilities_indicator_logo)
+.setContentTitle("Volatilities Indicator")
+.setContentText(statusText)
+.setContentIntent(pendingIntent)
+.setCategory(Notification.CATEGORY_SERVICE)
+.setOngoing(true)
+.setOnlyAlertOnce(true)
+.build()
+}
+companion object {
+const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
+const val CHANNEL_ID = "deriv_connection_service_silent_v2"
+const val TRADE_CHANNEL_ID = "trade_execution_alerts"
+const val NOTIFICATION_ID = 7401
+const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
+}
 }
 // END DerivConnectionService.kt — PART 14 OF 14
