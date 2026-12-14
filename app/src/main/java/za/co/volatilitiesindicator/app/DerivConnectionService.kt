@@ -1470,6 +1470,193 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         savePositions()
     }
 // END DerivConnectionService.kt — PART 11 OF 14
+// START DerivConnectionService.kt — PART 12 OF 14
+    private fun openPosition(
+        symbol: String, direction: String, role: String, stake: Double,
+        originalId: String = "",
+        entryMssDirection: String = "", entryMssCloseEpoch: Long = 0L,
+        entryChochDirection: String = "", entryChochCloseEpoch: Long = 0L,
+        entryMssPrice: Double = 0.0, entryChochPrice: Double = 0.0,
+        entryLastCandleClosePrice: Double = 0.0,
+        entryLastCandleCloseEpoch: Long = 0L,
+        engineType: String = ""
+    ): Boolean {
+        val roundedStake = roundStake(stake)
+        if (!accountConnected || !roundedStake.isFinite() || roundedStake <= 0.0) return false
+        val localId = UUID.randomUUID().toString()
+        val p = Position(localId, symbol, direction, role, roundedStake, originalId, engineType).apply {
+            this.initialStake = roundedStake
+            this.entryMssDirection = entryMssDirection
+            this.entryMssCloseEpoch = entryMssCloseEpoch
+            this.entryChochDirection = entryChochDirection
+            this.entryChochCloseEpoch = entryChochCloseEpoch
+            this.entryMssPrice = entryMssPrice
+            this.entryChochPrice = entryChochPrice
+            this.entryLastCandleClosePrice = entryLastCandleClosePrice
+            this.entryLastCandleCloseEpoch = entryLastCandleCloseEpoch
+        }
+        synchronized(positions) {
+            val alreadyOccupied = positions.values.any {
+                it.symbol == symbol &&
+                    it.status != "CLOSED" &&
+                    !it.status.startsWith("ERROR") &&
+                    it.status !in setOf("BUY FAILED", "PROPOSAL FAILED")
+            }
+            if (alreadyOccupied) return false
+            p.status = "REQUESTING PROPOSAL"
+            positions[localId] = p
+        }
+        val req = ++requestCounter
+        pendingRequests[req] = localId
+        val contractType = if (direction == "RISE") "CALL" else "PUT"
+        val proposal = JSONObject()
+            .put("proposal", 1)
+            .put("amount", roundStake(roundedStake))
+            .put("basis", "stake")
+            .put("contract_type", contractType)
+            .put("currency", accountCurrency)
+            .put("duration", 6)
+            .put("duration_unit", "h")
+            .put("underlying_symbol", symbol)
+            .put("req_id", req)
+
+        if (!client.send(proposal)) {
+            pendingRequests.remove(req)
+            positions.remove(localId)
+            return false
+        }
+        savePositions()
+        return true
+    }
+
+    private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
+        synchronized(orderBlocks) {
+            val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
+            targetSymbols.forEach { sym ->
+                val hasActive = positions.values.any { pos ->
+                    pos.symbol == sym && (pos.status == "OPEN" || pos.status == "CLOSING")
+                }
+                if (hasActive) {
+                    orderBlocks[sym]?.let { ob ->
+                        val setupKey = "$sym|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
+                        var changed = false
+                        if (!ob.consumed) {
+                            ob.consumed = true
+                            changed = true
+                        }
+                        if (consumedEngineSignals.add(setupKey)) changed = true
+                        if (changed) {
+                            activeOrderBlocksByIndex[sym]?.remove(ob)
+                            syncPrimaryOrderBlock(sym)
+                            saveOrderBlockState(sym)
+                            savePositions()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PERSISTENCE (SINGLE WRITER IN SERVICE)
+    // =========================================================================
+    private fun serializeOrderBlock(ob: OrderBlockState): JSONObject = JSONObject()
+        .put("direction", ob.direction)
+        .put("low", ob.low)
+        .put("high", ob.high)
+        .put("identifiedEpoch", ob.identifiedEpoch)
+        .put("originEpoch", ob.originEpoch)
+        .put("setupMode", ob.setupMode)
+        .put("marketStructure", ob.marketStructure)
+        .put("h1SweepPrice", ob.h1SweepPrice)
+        .put("h1SweepEpoch", ob.h1SweepEpoch)
+        .put("h1ChochPrice", ob.h1ChochPrice)
+        .put("h1ChochEpoch", ob.h1ChochEpoch)
+        .put("h1BosPrice", ob.h1BosPrice)
+        .put("h1BosEpoch", ob.h1BosEpoch)
+        .put("touched", ob.touched)
+        .put("touchedEpoch", ob.touchedEpoch)
+        .put("touchedCandleHigh", ob.touchedCandleHigh)
+        .put("touchedCandleLow", ob.touchedCandleLow)
+        .put("m15SwingPrice", ob.m15SwingPrice)
+        .put("m15SwingEpoch", ob.m15SwingEpoch)
+        .put("entryObLow", ob.entryObLow)
+        .put("entryObHigh", ob.entryObHigh)
+        .put("entryObEpoch", ob.entryObEpoch)
+        .put("m15ObTouched", ob.m15ObTouched)
+        .put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
+        .put("chochEpoch", ob.chochEpoch)
+        .put("chochPrice", ob.chochPrice)
+        .put("chochClosePrice", ob.chochClosePrice)
+        .put("entryPrice", ob.entryPrice)
+        .put("entryEpoch", ob.entryEpoch)
+        .put("consumed", ob.consumed)
+        .put("invalidated", ob.invalidated)
+
+    private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
+        val savedStructure = j.optString("marketStructure")
+        val savedMode = j.optString("setupMode", "REVERSAL")
+        if (savedStructure.isBlank() || savedMode != "REVERSAL" || savedStructure.contains("CONTINUATION")) return null
+        return OrderBlockState(
+            direction = j.getString("direction"),
+            low = j.getDouble("low"),
+            high = j.getDouble("high"),
+            identifiedEpoch = j.getLong("identifiedEpoch"),
+            originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
+            setupMode = savedMode,
+            marketStructure = savedStructure,
+            h1SweepPrice = j.optDouble("h1SweepPrice", 0.0),
+            h1SweepEpoch = j.optLong("h1SweepEpoch", 0L),
+            h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
+            h1ChochEpoch = j.optLong("h1ChochEpoch", 0L),
+            h1BosPrice = j.optDouble("h1BosPrice", 0.0),
+            h1BosEpoch = j.optLong("h1BosEpoch", 0L),
+            touched = j.optBoolean("touched", false),
+            touchedEpoch = j.optLong("touchedEpoch", 0L),
+            touchedCandleHigh = j.optDouble("touchedCandleHigh", 0.0),
+            touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
+            m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
+            m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
+            entryObLow = j.optDouble("entryObLow", 0.0),
+            entryObHigh = j.optDouble("entryObHigh", 0.0),
+            entryObEpoch = j.optLong("entryObEpoch", 0L),
+            m15ObTouched = j.optBoolean("m15ObTouched", false),
+            m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
+            chochEpoch = j.optLong("chochEpoch", 0L),
+            chochPrice = j.optDouble("chochPrice", 0.0),
+            chochClosePrice = j.optDouble("chochClosePrice", 0.0),
+            entryPrice = j.optDouble("entryPrice", 0.0),
+            entryEpoch = j.optLong("entryEpoch", 0L),
+            consumed = j.optBoolean("consumed", false),
+            invalidated = j.optBoolean("invalidated", false)
+        )
+    }
+
+    fun saveOrderBlockState(symbol: String) {
+        syncPrimaryOrderBlock(symbol)
+        val ob = orderBlocks[symbol]
+        val list = activeOrderBlocksByIndex[symbol].orEmpty().filter { !it.consumed && !it.invalidated }
+        val e = obPrefs.edit()
+        if (ob == null) {
+            e.remove("ob_state_$symbol")
+        } else {
+            e.putString("ob_state_$symbol", serializeOrderBlock(ob).toString())
+        }
+        if (list.isEmpty()) {
+            e.remove("ob_list_$symbol")
+        } else {
+            val arr = JSONArray()
+            list.forEach { arr.put(serializeOrderBlock(it)) }
+            e.putString("ob_list_$symbol", arr.toString())
+        }
+        e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
+            .putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
+            .putLong("choch_epoch_$symbol", freshChochEpoch[symbol] ?: 0L)
+            .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
+            .commit()
+    }
+// END DerivConnectionService.kt — PART 12 OF 14
+
 // START DerivConnectionService.kt — PART 13 OF 14
     private fun loadOrderBlockStates() {
         orderBlocks.clear()
