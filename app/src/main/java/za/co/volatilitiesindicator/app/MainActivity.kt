@@ -1318,166 +1318,7 @@ class MainActivity : Activity() {
     }
 // END CHUNK 9 OF 14
 // CHUNK 10 OF 14
-    private fun updateIndexCardLive(symbol: String) {
-        val price = latestPrices[symbol]
-        livePriceViews[symbol]?.text = if (price != null && price > 0.0) formatPrice(symbol, price) else "--"
-
-        val h1List = candlesByIndex[symbol]
-        val m15List = m15CandlesByIndex[symbol]
-        val lastH1 = h1List?.lastOrNull()
-        val lastM15 = m15List?.lastOrNull()
-        val auditSb = StringBuilder()
-        if (lastH1 != null) {
-            auditSb.append("H1 (${h1List.size}) · O ${formatPrice(symbol, lastH1.open)} H ${formatPrice(symbol, lastH1.high)} L ${formatPrice(symbol, lastH1.low)} C ${formatPrice(symbol, lastH1.close)}")
-        }
-        if (lastM15 != null) {
-            if (auditSb.isNotEmpty()) auditSb.append("\n")
-            auditSb.append("15M (${m15List.size}) · O ${formatPrice(symbol, lastM15.open)} H ${formatPrice(symbol, lastM15.high)} L ${formatPrice(symbol, lastM15.low)} C ${formatPrice(symbol, lastM15.close)}")
-                }      
-        auditViews[symbol]?.text = auditSb.toString()
-
-        val h1Structure = h1MarketStructure[symbol].orEmpty()
-        val ob = orderBlocks[symbol]
-        val runningPos = positions.values.firstOrNull {
-            it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
-        }
-
-        val isRevStructure = h1Structure.startsWith("BULLISH") || h1Structure.startsWith("BEARISH")
-        val h1Bull = h1Structure.startsWith("BULLISH")
-        val h1Bear = h1Structure.startsWith("BEARISH")
-        val obUnconsumed = ob != null && !ob.invalidated && !ob.consumed && ob.setupMode == "REVERSAL"
-        val obRunningThis = runningPos != null && ob != null && !ob.invalidated && ob.consumed
-        val obActive = obUnconsumed || obRunningThis
-        val obDirection = when {
-            obActive -> ob?.direction.orEmpty()
-            runningPos != null -> runningPos.direction
-            else -> ""
-        }
-        val dirLabel = when (obDirection) {
-            "RISE" -> "BULLISH"
-            "FALL" -> "BEARISH"
-            else -> if (h1Bull) "BULLISH" else if (h1Bear) "BEARISH" else "NEUTRAL"
-        }
-        val modeLabel = "REVERSAL"
-
-        val sweepEpochNow = h1SweepTime[symbol] ?: 0L
-        val hasNewSetupBuilding = runningPos != null &&
-            sweepEpochNow > runningPos.executionEpoch &&
-            (isRevStructure || obUnconsumed)
-
-        val showBlueRunning = runningPos != null && !hasNewSetupBuilding
-        val step1Done = showBlueRunning || ((isRevStructure || obUnconsumed) && (h1SweepLevel[symbol] ?: 0.0) > 0.0)
-        val step2Done = showBlueRunning || (((h1Structure.contains("REVERSAL")) || obUnconsumed) && (h1ChochLevel[symbol] ?: 0.0) > 0.0)
-        val step3Done = showBlueRunning || obUnconsumed
-        val step4Done = showBlueRunning || (obUnconsumed && ob!!.touched)
-        val step5Done = showBlueRunning || (obUnconsumed && ob!!.chochEpoch > 0L)
-        val step6Done = showBlueRunning
-
-        val activeStageColor = if (showBlueRunning) blue else green
-        val sideWord = if (dirLabel == "NEUTRAL") "" else "$dirLabel "
-
-        val sweepText = if (step1Done) {
-            "SWEPT LEVEL ${formatPrice(symbol, h1SweepLevel[symbol] ?: 0.0)} @ ${formatDateTime(sweepEpochNow)}"
-        } else {
-            "WAITING FOR 1H LIQUIDITY SWEEP"
-        }
-        val stage2Label = "2. ${sideWord}H1 CHoCH (REVERSAL)"
-        val breakText = if (step2Done) {
-            "$h1Structure · BROKEN LEVEL ${formatPrice(symbol, h1ChochLevel[symbol] ?: 0.0)} @ ${formatDateTime(h1ChochTime[symbol] ?: 0L)}"
-        } else {
-            "WAITING FOR 1H CHoCH CLOSE"
-        }
-
-        val obText = if (step3Done) {
-            if (ob != null) {
-                "$modeLabel ${sideWord}1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · ORIGIN ${formatDateTime(ob.originEpoch)}"
-            } else {
-                "$modeLabel ${sideWord}1H OB · QUALIFIED FOR ACTIVE TRADE"
-            }
-        } else if (ob != null && ob.invalidated) {
-            "1H OB INVALIDATED (H1 CLOSE BEYOND ZONE) · SCANNING NEXT"
-        } else {
-            "WAITING FOR 1H OB AFTER CHoCH"
-        }
-        val touchText = if (step4Done) {
-            if (ob != null) {
-                val touchDetail = if (ob.touchedCandleHigh > 0.0 && ob.touchedCandleLow > 0.0) {
-                    " · HIGH ${formatPrice(symbol, ob.touchedCandleHigh)} / LOW ${formatPrice(symbol, ob.touchedCandleLow)}"
-                } else ""
-                "${sideWord}1H OB TOUCHED$touchDetail · ${formatDateTime(ob.touchedEpoch)}"
-            } else {
-                "${sideWord}1H OB TOUCHED · ACTIVE TRADE"
-            }
-        } else if (step3Done && ob != null) {
-            "WAITING FOR PRICE TO TOUCH ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}"
-        } else {
-            "WAITING"
-        }
-        val choch15Text = if (step5Done) {
-            if (ob != null && ob.chochEpoch > 0L) {
-                "CONFIRMED ${sideWord}15M CHoCH @ ${formatPrice(symbol, ob.chochPrice)} · ${formatDateTime(ob.chochEpoch)}"
-            } else {
-                "CONFIRMED ${sideWord}15M CHoCH · ACTIVE TRADE"
-            }
-        } else if (step4Done) {
-            "WAITING FOR 15M CHoCH BODY CLOSE"
-        } else {
-            "WAITING"
-        }
-        val execText = when {
-            showBlueRunning -> "TRADE IS RUNNING · ${sideWord}${runningPos!!.direction} (${formatStake(runningPos.stake)})"
-            hasNewSetupBuilding -> "WAITING (PREVIOUS ${runningPos!!.direction} TRADE RUNNING)"
-            step5Done && !autoTradingEnabled -> "READY ($dirLabel) · AUTO TRADING OFF"
-            step5Done -> "READY TO EXECUTE ${sideWord}${ob?.direction.orEmpty()}"
-            else -> "WAITING"
-        }
-
-        val masterDecision = when {
-            showBlueRunning -> "TRADE IS RUNNING · ${sideWord}${runningPos!!.direction} ($modeLabel)"
-            hasNewSetupBuilding -> "TRADE IS RUNNING (${runningPos!!.direction}) · NEW $dirLabel SETUP BUILDING"
-            step5Done -> "STAGE 5 ${sideWord}15M CHoCH CONFIRMED ($modeLabel) · EXECUTING ${ob?.direction.orEmpty()}"
-            step4Done -> "STAGE 4 ${sideWord}1H OB TOUCHED · WAITING FOR STAGE 5 15M CHoCH"
-            step3Done && ob != null -> "STAGE 3 ${sideWord}1H OB (${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}) · WAITING FOR TOUCH"
-            step2Done -> "STAGE 2 $h1Structure · IDENTIFYING 1H ORDER BLOCK"
-            step1Done -> "STAGE 1 ${sideWord}LIQUIDITY SWEEP H1 (${formatPrice(symbol, h1SweepLevel[symbol] ?: 0.0)}) · WAITING FOR H1 CHoCH"
-            else -> "WAITING FOR STAGE 1 H1 LIQUIDITY SWEEP"
-        }
-
-        val decView = decisionViews[symbol]
-        decView?.text = masterDecision
-        decView?.setTextColor(when {
-            showBlueRunning -> blue
-            hasNewSetupBuilding -> green
-            dirLabel == "BEARISH" -> red
-            else -> green
-        })
-
-        val activeDir = ob?.direction ?: runningPos?.direction.orEmpty()
-        qualificationViews[symbol]?.text = if (step3Done && activeDir.isNotBlank()) {
-            "MODE: $modeLabel · DIRECTION: $dirLabel ($activeDir)"
-        } else ""
-        val box = checklistContainers[symbol] ?: return
-        box.removeAllViews()
-        val items = listOf(
-            "1. ${sideWord}LIQUIDITY SWEEP H1 [${if (step1Done) "✓" else " "}] $sweepText" to (step1Done || showBlueRunning),
-            "$stage2Label [${if (step2Done) "✓" else " "}] $breakText" to (step2Done || showBlueRunning),
-            "3. ${sideWord}1H OB [${if (step3Done) "✓" else " "}] $obText" to (step3Done || showBlueRunning),
-            "4. ${sideWord}TOUCH 1H OB [${if (step4Done) "✓" else " "}] $touchText" to (step4Done || showBlueRunning),
-            "5. ${sideWord}CHoCH ON 15M [${if (step5Done) "✓" else " "}] $choch15Text" to (step5Done || showBlueRunning),
-            "6. ${sideWord}EXECUTION [${if (step6Done) "✓" else " "}] $execText" to step6Done
-        )
-                items.forEach { (lineText, done) ->
-            box.addView(TextView(this).apply {
-                text = lineText
-                textSize = 11f
-                typeface = if (done) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setTextColor(if (done) activeStageColor else cyan)
-                setPadding(0, dp(2), 0, dp(2))
-            })
-        }
-        chartViews[symbol]?.invalidate()
-    }
-    private inner class SmcCandleChartView(context: Context, private val symbol: String) : View(context) {
+      private inner class SmcCandleChartView(context: Context, private val symbol: String) : View(context) {
         private val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         private val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.STROKE
@@ -1523,7 +1364,21 @@ class MainActivity : Activity() {
             strokeWidth = dp(2).toFloat()
             pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 5f), 0f)
         }
-        
+        // Yellow for Live Current Price Line
+        private val livePricePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 214, 0)
+            strokeWidth = dp(1).toFloat().coerceAtLeast(2.5f)
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 4f), 0f)
+        }
+        private val livePriceBadgePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 214, 0)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val livePriceTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 9.5f * resources.displayMetrics.density
+            typeface = Typeface.DEFAULT_BOLD
+        }
         private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = 9.5f * resources.displayMetrics.density
             typeface = Typeface.DEFAULT_BOLD
@@ -1607,7 +1462,7 @@ class MainActivity : Activity() {
                 return if (idx < 0) padLeft else padLeft + (idx + 0.5f) * stepX
             }
 
-            // Subtle horizontal grid lines (no price text)
+            // Subtle horizontal grid lines
             for (g in 0..3) {
                 val frac = g / 3f
                 val gp = minP + totalSpan * frac
@@ -1615,7 +1470,7 @@ class MainActivity : Activity() {
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
             }
 
-            // 1. Order Block shaded zones — Light Brown (renders all active OBs simultaneously; each disappears when invalidated/executed)
+            // 1. Order Block shaded zones — Light Brown
             activeObs.forEach { zone ->
                 val obStartX = epochToX(zone.originEpoch)
                 val obTopY = priceToY(zone.high)
@@ -1623,10 +1478,10 @@ class MainActivity : Activity() {
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obFillPaint)
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, obStrokePaint)
             }
-            
-                val minLineStartX = padLeft + plotW - (stepX * 10f)
 
-            // 2. H1 Liquidity Sweep line — Orange (bold dashed line + dot on sweep candle)
+            val minLineStartX = padLeft + plotW - (stepX * 10f)
+
+            // 2. H1 Liquidity Sweep line — Orange
             if (sweepLvl > 0.0 && sweepEp > 0L) {
                 val candleX = epochToX(sweepEp)
                 val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
@@ -1636,7 +1491,7 @@ class MainActivity : Activity() {
                 canvas.drawCircle(candleX, sy, dp(3).toFloat(), labelPaint)
             }
 
-            // 3. H1 CHoCH line — Blue (bold solid line + dot on CHoCH break candle)
+            // 3. H1 CHoCH line — Blue
             if (chochLvl > 0.0 && chochEp > 0L) {
                 val candleX = epochToX(chochEp)
                 val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
@@ -1646,7 +1501,7 @@ class MainActivity : Activity() {
                 canvas.drawCircle(candleX, cy, dp(3).toFloat(), labelPaint)
             }
 
-            // 4. 15M CHoCH line & Entry dot — Green (bold dashed line + dot on 15M break candle)
+            // 4. 15M CHoCH line & Entry dot — Green
             if (ob != null && ob.chochEpoch > 0L && ob.chochPrice > 0.0) {
                 val candleX = epochToX(ob.chochEpoch)
                 val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
@@ -1660,6 +1515,7 @@ class MainActivity : Activity() {
                     canvas.drawCircle(candleX, ey, dp(4).toFloat(), labelPaint)
                 }
             }
+
             // 5. Candlesticks
             val bodyHalfW = (stepX * 0.34f).coerceAtLeast(1.5f)
             candles.forEachIndexed { idx, c ->
@@ -1671,13 +1527,32 @@ class MainActivity : Activity() {
                 val openY = priceToY(c.open)
                 val closeY = priceToY(c.close)
                 canvas.drawLine(cx, highY, cx, lowY, paint)
-                val top = minOf(openY, closeY)
-                val bot = maxOf(openY, closeY).coerceAtLeast(top + 1.5f)
-                canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
-            }
-        }
-    }
-// END CHUNK 10 OF 14
+val top = minOf(openY, closeY)
+val bot = maxOf(openY, closeY).coerceAtLeast(top + 1.5f)
+canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
+}
+// 6. Live Current Price Line + Right-Edge Price Tag — Yellow (moves with every tick)
+if (liveQuote > 0.0) {
+val liveY = priceToY(liveQuote)
+canvas.drawLine(padLeft, liveY, padLeft + plotW, liveY, livePricePaint)
+val priceLabel = formatPrice(symbol, liveQuote)
+val textW = livePriceTextPaint.measureText(priceLabel)
+val fm = livePriceTextPaint.fontMetrics
+val badgePadX = dp(5).toFloat()
+val badgeH = (fm.descent - fm.ascent) + dp(4).toFloat()
+val badgeW = textW + badgePadX * 2f
+val badgeRight = padLeft + plotW
+val badgeLeft = (badgeRight - badgeW).coerceAtLeast(padLeft)
+val badgeTop = (liveY - badgeH / 2f).coerceIn(padTop, padTop + plotH - badgeH)
+val badgeRect = android.graphics.RectF(badgeLeft, badgeTop, badgeRight, badgeTop + badgeH)
+canvas.drawRoundRect(badgeRect, dp(4).toFloat(), dp(4).toFloat(), livePriceBadgePaint)
+val textBaseline = badgeTop + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
+canvas.drawText(priceLabel, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
+}
+}
+      }
+// END CHUNK 8 OF 14
+                
 // CHUNK 11 OF 14
         private fun showTrade(body: LinearLayout) {
                 body.addView(text("RUNNING TRADES", 16f, green, true))
