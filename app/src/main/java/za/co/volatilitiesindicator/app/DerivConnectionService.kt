@@ -274,6 +274,13 @@ class DerivConnectionService : Service() {
                 client.requestBalance()
                 client.requestOpenTrades()
                 m15CandlesByIndex.forEach { (symbol, candles) -> evaluateFreshM15Choch(symbol, candles) }
+                postSystemNotification(
+                    page = "Accounts",
+                    title = "Deriv account connected",
+                    body = "$accountId ($connectedMode) is connected.",
+                    notifId = (System.currentTimeMillis() % 90000L).toInt() + 7500,
+                    vibrate = false
+                )                 
                 activityCallback?.onConnected(accountId, accountType)
             }
 
@@ -340,6 +347,14 @@ class DerivConnectionService : Service() {
             }
 
             override fun onError(message: String) {
+                    postSystemNotification(
+                    page = "Accounts",
+                    title = "Deriv account disconnected",
+                    body = "Connection lost ($executionMode). Auto-reconnect active.",
+                    notifId = (System.currentTimeMillis() % 90000L).toInt() + 7600,
+                    vibrate = false
+                )
+                                
                 activityCallback?.onError(message)
             }
 
@@ -550,6 +565,8 @@ class DerivConnectionService : Service() {
                     closingPosition.trailingCloseRejected = false
                     closingPosition.closedAt = System.currentTimeMillis() / 1000L
                 }
+                    notifyTradeClosed(position)
+                            
                 savePositions()
                 m15CandlesByIndex[closingPosition.symbol]?.let { evaluateFreshM15Choch(closingPosition.symbol, it) }
                 latestPrices[closingPosition.symbol]?.let { evaluateOriginalEntries(closingPosition.symbol, it) }
@@ -691,6 +708,7 @@ savePositions()
             val exitSpot = contract.optDouble("exit_tick", contract.optDouble("current_spot", 0.0))
             if (exitSpot.isFinite() && exitSpot > 0.0) position.exitPrice = exitSpot
             position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
+            notifyTradeClosed(position)          
                 ?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
                 ?: (System.currentTimeMillis() / 1000L)
             savePositions()
@@ -934,10 +952,30 @@ savePositions()
 // START DerivConnectionService.kt — PART 9 OF 14
     private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
 
-    private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+        private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
         if ((System.currentTimeMillis() / 1000L) - serviceBootEpochSec < 20L) {
             obStatus[symbol] = "INVALIDATED · $reason"
             return
+        }
+        val indexLabel = when (symbol) {
+            "R_10" -> "VIX 10"
+            "R_25" -> "VIX 25"
+            "R_50" -> "VIX 50"
+            "R_75" -> "VIX 75"
+            "R_100" -> "VIX 100"
+            else -> symbol
+        }
+        val title = "⚠️ $indexLabel · SETUP INVALIDATED"
+        val body = "[$stageLabel] $reason"
+        obStatus[symbol] = "INVALIDATED · $reason"
+
+        postSystemNotification(
+            page = "Home",
+            title = title,
+            body = body,
+            notifId = (System.currentTimeMillis() % 90000L).toInt() + 9000,
+            vibrate = false
+        )
         }
         val indexLabel = when (symbol) {
             "R_10" -> "VIX 10"
@@ -994,7 +1032,6 @@ savePositions()
             getSystemService(NotificationManager::class.java)?.notify((System.currentTimeMillis() % 90000L).toInt() + 9000, alert)
         } catch (_: Exception) {}
     }
-
     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) {
             if (candles.size < 10) return
@@ -1959,8 +1996,7 @@ savePositions()
         } catch (_: Exception) {}
     }
 
-    private fun notifyTradeExecuted(position: Position) {
-        vibrateTwiceLong()
+        private fun notifyTradeExecuted(position: Position) {
         val label = when (position.symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
@@ -1969,6 +2005,91 @@ savePositions()
             "R_100" -> "VIX 100"
             else -> position.symbol
         }
+        val title = "$label · ${position.direction} EXECUTED"
+        val body = "Stake: ${String.format(Locale.US, "%.2f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "6-STAGE H1/M15" }}"
+        postSystemNotification(
+            page = "Trade",
+            title = title,
+            body = body,
+            notifId = (System.currentTimeMillis() % 90000L).toInt() + 8000,
+            vibrate = true
+        )
+    }
+
+    private fun notifyTradeClosed(position: Position) {
+        val label = when (position.symbol) {
+            "R_10" -> "VIX 10"
+            "R_25" -> "VIX 25"
+            "R_50" -> "VIX 50"
+            "R_75" -> "VIX 75"
+            "R_100" -> "VIX 100"
+            else -> position.symbol
+        }
+        val sign = if (position.profit > 0.0) "+" else ""
+        val title = "$label · ${position.direction} CLOSED"
+        val body = "Final P/L: $sign${String.format(Locale.US, "%.2f", position.profit)} $accountCurrency ($executionMode)"
+        postSystemNotification(
+            page = "Trade",
+            title = title,
+            body = body,
+            notifId = (System.currentTimeMillis() % 90000L).toInt() + 8500,
+            vibrate = true
+        )
+    }
+
+    private fun postSystemNotification(page: String, title: String, body: String, notifId: Int, vibrate: Boolean) {
+        if (vibrate) vibrateTwiceLong()
+        var unreadCount = 1
+        try {
+            val prefs = getSharedPreferences("vi_notifications", MODE_PRIVATE)
+            val arr = try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
+            val item = JSONObject()
+                .put("page", page)
+                .put("title", title)
+                .put("message", body)
+                .put("time", System.currentTimeMillis() / 1000L)
+                .put("read", false)
+            val next = JSONArray().put(item)
+            for (i in 0 until minOf(arr.length(), 149)) {
+                val existing = arr.getJSONObject(i)
+                if (!existing.optBoolean("read", false)) unreadCount++
+                next.put(existing)
+            }
+            prefs.edit().putString("items", next.toString()).commit()
+        } catch (_: Exception) {}
+
+        try {
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_tab", page)
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                (System.currentTimeMillis() % 100000L).toInt(),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, TRADE_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(this)
+            }
+            @Suppress("DEPRECATION")
+            val alert = builder
+                .setSmallIcon(R.drawable.volatilities_indicator_logo)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setNumber(unreadCount)
+                .setBadgeIconType(Notification.BADGE_ICON_SMALL)
+                .setDefaults(if (vibrate) Notification.DEFAULT_ALL else Notification.DEFAULT_SOUND)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            getSystemService(NotificationManager::class.java)?.notify(notifId, alert)
+        } catch (_: Exception) {}
+    }
         val title = "$label · ${position.direction} EXECUTED"
         val body = "Stake: ${String.format(Locale.US, "%.2f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "6-STAGE H1/M15" }}"
 
