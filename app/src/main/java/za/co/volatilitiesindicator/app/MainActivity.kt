@@ -962,7 +962,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showPasteTokenDialog() {
+        private fun showPasteTokenDialog() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(8))
@@ -970,8 +970,8 @@ class MainActivity : Activity() {
         val tokenInput = authInput("Paste Deriv OAuth Access Token", android.text.InputType.TYPE_CLASS_TEXT)
         box.addView(tokenInput)
         box.addView(space(10))
-        val modeSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("REAL", "DEMO"))
+        val modeSpinner = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("REAL", "DEMO"))
         }
         box.addView(modeSpinner)
 
@@ -995,7 +995,7 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
-    }
+        }
         private fun startDerivOAuth(mode: String) {
         val svc = connectionService
         if (svc == null) {
