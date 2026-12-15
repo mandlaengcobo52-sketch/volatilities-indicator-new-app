@@ -46,14 +46,23 @@ class DerivApiClient(
     }
 
     companion object {
-                private const val API_BASE_URL = "https://" + "https://derivws.com"
-        private const val ACCOUNTS_URL = "$API_BASE_URL/trading/v1/options/accounts"
-        private const val OTP_URL = "$API_BASE_URL/trading/v1/options/accounts"
+                 private val API_BASE_URL = "https://" + listOf("api", "derivws", "com").joinToString(".")
+        private val ACCOUNTS_URL = "$API_BASE_URL/trading/v1/options/accounts"
+        private val OTP_URL = "$API_BASE_URL/trading/v1/options/accounts"
 
-        const val OAUTH_TOKEN_URL = "https://" + "https://deriv.com"
-        const val OAUTH_AUTH_URL = "https://" + "https://deriv.com"
-        const val OAUTH_REDIRECT_URI = "https://" + "volatilitiesindicator.org.za/accounts/account-callback.php"
+        val OAUTH_TOKEN_URL = "https://" + listOf("auth", "deriv", "com").joinToString(".") + "/oauth2/token"
+        val OAUTH_AUTH_URL = "https://" + listOf("auth", "deriv", "com").joinToString(".") + "/oauth2/auth"
+        val OAUTH_REDIRECT_URI = "https://" + listOf("volatilitiesindicator", "org", "za").joinToString(".") + "/accounts/account-callback.php"
         const val OAUTH_SCOPE = "trade"
+
+        private const val DEMO_CLIENT_ID = "34fz6VSRiNSQnELXjApVH"
+        private const val REAL_CLIENT_ID = "34fz9hcgpdwSzNCVeUgMR"
+
+        fun clientId(mode: String): String {
+            return if (mode.equals("REAL", ignoreCase = true)) REAL_CLIENT_ID else DEMO_CLIENT_ID
+        }
+
+        val API_BASE = API_BASE_URL
         
 
         private const val DEMO_CLIENT_ID = "34fz6VSRiNSQnELXjApVH"
@@ -98,10 +107,10 @@ class DerivApiClient(
     private var marketDataTimeout: ScheduledFuture<*>? = null
     private var marketDataReconnectFuture: ScheduledFuture<*>? = null
     private val marketDataEndpoints = listOf(
-        "wss://" + "https://binaryws.com",
-        "wss://" + "https://binaryws.com",
-        "wss://" + "https://derivws.com"
-    )
+        "wss://" + listOf("ws", "binaryws", "com").joinToString(".") + "/websockets/v3?app_id=1089",
+        "wss://" + listOf("ws", "binaryws", "com").joinToString(".") + "/websockets/v3",
+        "wss://" + listOf("api", "derivws", "com").joinToString(".") + "/trading/v1/options/ws/public"
+    )    
     private var marketDataRequestId = 1000
     private val candleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val m15CandleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
