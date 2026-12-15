@@ -46,13 +46,13 @@ class DerivApiClient(
     }
 
     companion object {
-        private const val API_BASE_URL = "https://derivws.com"
+                private const val API_BASE_URL = "https://" + "https://derivws.com"
         private const val ACCOUNTS_URL = "$API_BASE_URL/trading/v1/options/accounts"
         private const val OTP_URL = "$API_BASE_URL/trading/v1/options/accounts"
 
-        const val OAUTH_TOKEN_URL = "https://deriv.com"
-        const val OAUTH_AUTH_URL = "https://deriv.com"
-        const val OAUTH_REDIRECT_URI = "https://volatilitiesindicator.org.za"
+        const val OAUTH_TOKEN_URL = "https://" + "https://deriv.com"
+        const val OAUTH_AUTH_URL = "https://" + "https://deriv.com"
+        const val OAUTH_REDIRECT_URI = "https://" + "volatilitiesindicator.org.za/accounts/account-callback.php"
         const val OAUTH_SCOPE = "trade"
         
 
@@ -97,12 +97,11 @@ class DerivApiClient(
     private var marketDataAttempt = 0
     private var marketDataTimeout: ScheduledFuture<*>? = null
     private var marketDataReconnectFuture: ScheduledFuture<*>? = null
-        private val marketDataEndpoints = listOf(
-        "wss://https://binaryws.com",
-        "wss://https://binaryws.com",
-        "wss://https://derivws.com"
+    private val marketDataEndpoints = listOf(
+        "wss://" + "https://binaryws.com",
+        "wss://" + "https://binaryws.com",
+        "wss://" + "https://derivws.com"
     )
-
     private var marketDataRequestId = 1000
     private val candleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val m15CandleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
