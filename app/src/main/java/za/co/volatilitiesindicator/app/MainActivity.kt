@@ -905,7 +905,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun startDerivOAuth(mode: String) {
+        private fun startDerivOAuth(mode: String) {
         val svc = connectionService
         if (svc == null) {
             toast("Service is initializing. Please try again.")
@@ -918,15 +918,17 @@ class MainActivity : Activity() {
         val challengeDigest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.UTF_8))
         val challenge = Base64.encodeToString(challengeDigest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
         val state = "android-" + UUID.randomUUID().toString()
+        val forceLoginPrompt = oauthPrefs.getBoolean("force_oauth_login_prompt", false)
 
         oauthPrefs.edit()
             .putString("oauth_mode", normalizedMode)
             .putString("pkce_verifier", verifier)
             .putString("oauth_state", state)
+            .remove("force_oauth_login_prompt")
             .apply()
         svc.switchExecutionMode(normalizedMode)
 
-        val uri = Uri.parse(DerivApiClient.OAUTH_AUTH_URL).buildUpon()
+        val uriBuilder = Uri.parse(DerivApiClient.OAUTH_AUTH_URL).buildUpon()
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("client_id", DerivApiClient.clientId(normalizedMode))
             .appendQueryParameter("redirect_uri", DerivApiClient.OAUTH_REDIRECT_URI)
@@ -934,9 +936,11 @@ class MainActivity : Activity() {
             .appendQueryParameter("state", state)
             .appendQueryParameter("code_challenge", challenge)
             .appendQueryParameter("code_challenge_method", "S256")
-            .build()
-        startActivity(Intent(Intent.ACTION_VIEW, uri))
-    }
+        if (forceLoginPrompt) {
+            uriBuilder.appendQueryParameter("prompt", "login")
+        }
+        startActivity(Intent(Intent.ACTION_VIEW, uriBuilder.build()))
+        }
 
     private fun handleOAuthCallback(uri: Uri?) {
         if (uri == null || uri.scheme != "volatilitiesindicator" || uri.host != "oauth-callback") return
@@ -2012,7 +2016,10 @@ class MainActivity : Activity() {
         derivCard.addView(actionButton("SWITCH / RECONNECT DERIV", true) { showAccountModeDialog() })
         derivCard.addView(space(8))
         derivCard.addView(actionButton("+ ADD ANOTHER ACCOUNT (BTC / ZAR / USD)", true) {
-            oauthPrefs.edit().remove("selected_deriv_account_id").apply()
+            oauthPrefs.edit()
+                .remove("selected_deriv_account_id")
+                .putBoolean("force_oauth_login_prompt", true)
+                .apply()
             showAccountModeDialog()
         })
         derivCard.addView(space(8))
