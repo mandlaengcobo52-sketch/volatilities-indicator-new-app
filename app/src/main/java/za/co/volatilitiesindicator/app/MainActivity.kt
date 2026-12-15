@@ -133,10 +133,10 @@ class MainActivity : Activity() {
                 if (sys.isNotEmpty()) return sys
             } catch (_: Exception) { }
 
-            val endpoints = listOf(
-                "https://" + listOf("dns", "google").joinToString(".") + "/resolve",
-                "https://" + listOf("cloudflare-dns", "com").joinToString(".") + "/dns-query"
-            )
+                    val endpoints = listOf(
+            "https://" + listOf("dns", "google").joinToString(".") + "/resolve",
+            "https://" + listOf("cloudflare-dns", "com").joinToString(".") + "/dns-query"
+        )
                   
             for (ep in endpoints) {
                 try {
