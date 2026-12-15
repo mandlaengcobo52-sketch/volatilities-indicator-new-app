@@ -2224,37 +2224,37 @@ client.getAccountType()?.equals(executionMode, true) == true
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(statusText))
         } catch (_: Exception) {}
     }
-
-    private fun buildNotification(statusText: String): Notification {
+        private fun buildNotification(statusText: String): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
             this, 0, openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-)
-val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-Notification.Builder(this, CHANNEL_ID)
-} else {
-@Suppress("DEPRECATION") Notification.Builder(this)
-}
-return builder
-.setSmallIcon(R.drawable.volatilities_indicator_logo)
-.setContentTitle("Volatilities Indicator")
-.setContentText(statusText)
-.setContentIntent(pendingIntent)
-.setCategory(Notification.CATEGORY_SERVICE)
-.setOngoing(true)
-.setOnlyAlertOnce(true)
-.build()
-}
-companion object {
-const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
-const val CHANNEL_ID = "deriv_connection_service_silent_v2"
-const val TRADE_CHANNEL_ID = "trade_execution_alerts"
-const val NOTIFICATION_ID = 7401
-const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
-const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
-}
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(R.drawable.volatilities_indicator_logo)
+            .setContentTitle("Volatilities Indicator")
+            .setContentText(statusText)
+            .setContentIntent(pendingIntent)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    companion object {
+        const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
+        const val CHANNEL_ID = "deriv_connection_service_silent_v2"
+        const val TRADE_CHANNEL_ID = "trade_execution_alerts"
+        const val NOTIFICATION_ID = 7401
+        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+        const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
+    }
 }
 // END DerivConnectionService.kt — PART 12 OF 12
