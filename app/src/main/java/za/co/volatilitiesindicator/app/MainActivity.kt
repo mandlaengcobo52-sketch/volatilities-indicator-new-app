@@ -391,19 +391,20 @@ class MainActivity : Activity() {
                 render()
             }
         }
-
-        override fun onBalance(balance: Double, currency: String) {
+                override fun onBalance(balance: Double, currency: String) {
             runOnUiThread {
                 availableBalance = balance
                 accountCurrency = currency
-                balanceLabel = formatMoney(balance, currency)
-                syncFromService()
-                homeBalanceView?.text = balanceLabel
-                if (selectedTab == "Trade") {
-                    updateTradeTabLive()
+                balanceLabel = "Balance: ${formatMoney(balance, currency)}"
+                val actId = connectionService?.activeAccountId.orEmpty()
+                val modeKey = if (executionMode.equals("REAL", true)) "real_token" else "demo_token"
+                val tok = oauthPrefs.getString(modeKey, "").orEmpty()
+                if (actId.isNotBlank() && tok.isNotBlank()) {
+                    saveLinkedDerivAccount(actId, executionMode, currency, tok)
                 }
+                if (platformAuthenticated) render()
             }
-        }
+                }
 
         override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
@@ -892,6 +893,37 @@ class MainActivity : Activity() {
         root.addView(panel)
         setContentView(root)
     }
+        private fun saveLinkedDerivAccount(accountId: String, mode: String, currency: String, token: String) {
+        if (accountId.isBlank() || token.isBlank()) return
+        try {
+            val raw = oauthPrefs.getString("saved_accounts_json", "[]").orEmpty()
+            val arr = JSONArray(raw)
+            val next = JSONArray()
+            next.put(JSONObject()
+                .put("account_id", accountId)
+                .put("account_type", mode.uppercase(Locale.US))
+                .put("currency", currency.uppercase(Locale.US).ifBlank { "USD" })
+                .put("token", token))
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (!item.optString("account_id").equals(accountId, ignoreCase = true)) {
+                    next.put(item)
+                }
+            }
+            oauthPrefs.edit().putString("saved_accounts_json", next.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun getSavedDerivAccounts(): List<JSONObject> {
+        val list = mutableListOf<JSONObject>()
+        try {
+            val arr = JSONArray(oauthPrefs.getString("saved_accounts_json", "[]").orEmpty())
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { list.add(it) }
+            }
+        } catch (_: Exception) {}
+        return list
+    }
 
     private fun showAccountModeDialog() {
         val options = arrayOf("DEMO Account (Deriv OAuth)", "REAL Account (Deriv OAuth)")
@@ -904,6 +936,23 @@ class MainActivity : Activity() {
             .show()
     }
 
+      private fun showAddAccountDialog() {
+        val options = arrayOf(
+            "Add REAL Account (USD / Bitcoin / ZAR) via Deriv OAuth",
+            "Add DEMO Account via Deriv OAuth"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Add Another Deriv Account")
+            .setItems(options) { _, which ->
+                oauthPrefs.edit()
+                    .remove("selected_deriv_account_id")
+                    .putBoolean("force_oauth_login_prompt", true)
+                    .apply()
+                startDerivOAuth(if (which == 0) "REAL" else "DEMO")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+      }
         private fun startDerivOAuth(mode: String) {
         val svc = connectionService
         if (svc == null) {
@@ -1988,23 +2037,46 @@ class MainActivity : Activity() {
         derivCard.addView(text("CLOSED TRADE P/L: ${formatSignedMoney(closedPl)}", 13f, if (closedPl >= 0) green else red, true))
         derivCard.addView(text("TOTAL TRADE P/L: ${formatSignedMoney(openPl + closedPl)}", 13f, if ((openPl + closedPl) >= 0) green else red, true))
 
-        val linkedAccounts = connectionService?.availableDerivAccounts.orEmpty()
-        if (linkedAccounts.isNotEmpty()) {
+                val mergedWallets = linkedMapOf<String, Triple<String, String, String>>()
+        val currentModeKey = if (executionMode.equals("REAL", true)) "real_token" else "demo_token"
+        val currentTok = oauthPrefs.getString(currentModeKey, "").orEmpty()
+        connectionService?.availableDerivAccounts.orEmpty().forEach { acct ->
+            mergedWallets[acct.accountId] = Triple(acct.accountType, acct.currency, currentTok)
+        }
+        getSavedDerivAccounts().forEach { obj ->
+            val id = obj.optString("account_id")
+            if (id.isNotBlank() && !mergedWallets.containsKey(id)) {
+                mergedWallets[id] = Triple(
+                    obj.optString("account_type", "REAL"),
+                    obj.optString("currency", "USD"),
+                    obj.optString("token", "")
+                )
+            }
+        }
+
+        if (mergedWallets.isNotEmpty()) {
             derivCard.addView(divider())
             derivCard.addView(text("SWITCH LINKED WALLET / CURRENCY (USD · BITCOIN · ZAR)", 11.5f, green, true))
             derivCard.addView(space(6))
-            linkedAccounts.forEach { acct ->
-                val isCurrent = acct.accountId.equals(connectionService?.activeAccountId, ignoreCase = true)
-                val btnLabel = "${acct.accountId} · ${acct.currency} (${acct.accountType})${if (isCurrent) " ✓ ACTIVE" else ""}"
+            mergedWallets.forEach { (acctId, info) ->
+                val (acctType, curr, tok) = info
+                val isCurrent = acctId.equals(connectionService?.activeAccountId, ignoreCase = true)
+                val btnLabel = "$acctId · $curr ($acctType)${if (isCurrent) " ✓ ACTIVE" else ""}"
                 derivCard.addView(actionButton(btnLabel, isCurrent) {
                     if (!isCurrent) {
-                        oauthPrefs.edit()
-                            .putString("oauth_mode", acct.accountType)
-                            .putString("selected_deriv_account_id", acct.accountId)
-                            .apply()
-                        connectionService?.switchExecutionMode(acct.accountType, forceReload = true)
-                        connectionService?.client?.switchAccount(acct.accountType, acct.accountId)
-                        toast("Switching to ${acct.currency} (${acct.accountId})...")
+                        val targetModeKey = if (acctType.equals("REAL", true)) "real_token" else "demo_token"
+                        val editor = oauthPrefs.edit()
+                            .putString("oauth_mode", acctType)
+                            .putString("selected_deriv_account_id", acctId)
+                        if (tok.isNotBlank()) editor.putString(targetModeKey, tok)
+                        editor.apply()
+                        connectionService?.switchExecutionMode(acctType, forceReload = true)
+                        if (tok.isNotBlank()) {
+                            connectionService?.client?.connectWithAccessToken(tok, acctType, acctId)
+                        } else {
+                            connectionService?.client?.switchAccount(acctType, acctId)
+                        }
+                        toast("Switching to $curr ($acctId)...")
                     }
                 })
                 derivCard.addView(space(6))
@@ -2015,11 +2087,7 @@ class MainActivity : Activity() {
         derivCard.addView(actionButton("SWITCH / RECONNECT DERIV", true) { showAccountModeDialog() })
         derivCard.addView(space(8))
         derivCard.addView(actionButton("+ ADD ANOTHER ACCOUNT (BTC / ZAR / USD)", true) {
-            oauthPrefs.edit()
-                .remove("selected_deriv_account_id")
-                .putBoolean("force_oauth_login_prompt", true)
-                .apply()
-            showAccountModeDialog()
+            showAddAccountDialog()
         })
         derivCard.addView(space(8))
         derivCard.addView(actionButton("DISCONNECT DERIV", false) {
