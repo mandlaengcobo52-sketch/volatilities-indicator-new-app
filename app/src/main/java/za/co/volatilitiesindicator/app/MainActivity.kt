@@ -936,23 +936,66 @@ class MainActivity : Activity() {
             .show()
     }
 
-      private fun showAddAccountDialog() {
+          private fun showAddAccountDialog() {
         val options = arrayOf(
-            "Add REAL Account (USD / Bitcoin / ZAR) via Deriv OAuth",
-            "Add DEMO Account via Deriv OAuth"
+            "Sign in to Another Deriv Account (REAL — BTC / ZAR / USD)",
+            "Sign in to Another Deriv Account (DEMO)",
+            "Paste Deriv Access Token Directly"
         )
         AlertDialog.Builder(this)
             .setTitle("Add Another Deriv Account")
             .setItems(options) { _, which ->
-                oauthPrefs.edit()
-                    .remove("selected_deriv_account_id")
-                    .putBoolean("force_oauth_login_prompt", true)
-                    .apply()
-                startDerivOAuth(if (which == 0) "REAL" else "DEMO")
+                when (which) {
+                    0, 1 -> {
+                        val mode = if (which == 0) "REAL" else "DEMO"
+                        oauthPrefs.edit()
+                            .remove("selected_deriv_account_id")
+                            .putBoolean("force_oauth_login_prompt", true)
+                            .apply()
+                        toast("On Deriv's page, tap 'Switch account' or sign in to your BTC / ZAR account.")
+                        startDerivOAuth(mode)
+                    }
+                    2 -> showPasteTokenDialog()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
-      }
+    }
+
+    private fun showPasteTokenDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(8))
+        }
+        val tokenInput = authInput("Paste Deriv OAuth Access Token", android.text.InputType.TYPE_CLASS_TEXT)
+        box.addView(tokenInput)
+        box.addView(space(10))
+        val modeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("REAL", "DEMO"))
+        }
+        box.addView(modeSpinner)
+
+        AlertDialog.Builder(this)
+            .setTitle("Add Account by Access Token")
+            .setView(box)
+            .setPositiveButton("Connect") { _, _ ->
+                val tok = tokenInput.text.toString().trim()
+                val mode = modeSpinner.selectedItem?.toString() ?: "REAL"
+                if (tok.isNotBlank()) {
+                    val key = if (mode == "REAL") "real_token" else "demo_token"
+                    oauthPrefs.edit()
+                        .putString("oauth_mode", mode)
+                        .putString(key, tok)
+                        .remove("selected_deriv_account_id")
+                        .apply()
+                    connectionService?.switchExecutionMode(mode, forceReload = true)
+                    connectionService?.client?.connectWithAccessToken(tok, mode, null)
+                    toast("Connecting $mode account...")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
         private fun startDerivOAuth(mode: String) {
         val svc = connectionService
         if (svc == null) {
