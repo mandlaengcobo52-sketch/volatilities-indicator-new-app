@@ -72,7 +72,6 @@ class MainActivity : Activity() {
     private val h1ChochTime = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val h1BosLevel = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
     private val h1BosTime = HashMap(mapOf("R_10" to 0L)).apply { clear() }
-
     private val livePriceViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val auditViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val decisionViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
@@ -85,6 +84,7 @@ class MainActivity : Activity() {
     private var tradeLedgerView: TextView? = null
     private var homeBalanceView: TextView? = null
     private var homePlSummaryView: TextView? = null
+    private var accountsBalanceView: TextView? = null
     private var lastRenderedRunningCount = -1
     private var lastRenderedClosedCount = -1
 // END CHUNK 1 OF 14
@@ -396,6 +396,7 @@ class MainActivity : Activity() {
         }
                 override fun onBalance(balance: Double, currency: String) {
             runOnUiThread {
+                val currencyChanged = accountCurrency != currency
                 availableBalance = balance
                 accountCurrency = currency
                 balanceLabel = "Balance: ${formatMoney(balance, currency)}"
@@ -405,7 +406,14 @@ class MainActivity : Activity() {
                 if (actId.isNotBlank() && tok.isNotBlank()) {
                     saveLinkedDerivAccount(actId, executionMode, currency, tok)
                 }
-                if (platformAuthenticated && !inAccountSubPage) render()
+                homeBalanceView?.text = balanceLabel
+                accountsBalanceView?.text = "Currency: $accountCurrency · $balanceLabel"
+                if (selectedTab == "Trade") {
+                    updateTradeTabLive()
+                }
+                if (currencyChanged && platformAuthenticated && !inAccountSubPage) {
+                    render()
+                }
             }
                 }
         override fun onTick(symbol: String, quote: Double, epoch: Long) {
@@ -2076,7 +2084,9 @@ class MainActivity : Activity() {
         val isReal = executionMode.equals("REAL", true)
         derivCard.addView(text("Account mode: $executionMode", 13f, if (isReal) green else yellow, true))
         derivCard.addView(text("Connection: ${if (accountConnected) accountLabel else "Disconnected"}", 13f, if (darkInterface) Color.WHITE else ink))
-        derivCard.addView(text("Currency: $accountCurrency · $balanceLabel", 13f, blue, true))
+        val acctBalView = text("Currency: $accountCurrency · $balanceLabel", 13f, blue, true)
+        accountsBalanceView = acctBalView
+        derivCard.addView(acctBalView)
         val openPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
         val closedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
         derivCard.addView(text("OPEN TRADE P/L: ${formatSignedMoney(openPl)}", 13f, if (openPl >= 0) green else red, true))
