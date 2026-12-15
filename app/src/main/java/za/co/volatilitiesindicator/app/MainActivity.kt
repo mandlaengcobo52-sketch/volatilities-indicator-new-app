@@ -103,6 +103,7 @@ class MainActivity : Activity() {
     private var isActivityVisible = false
     private var selectedTab = "Home"
     private var renderedTab = ""
+    private var inAccountSubPage = false
     private var activeScrollView: ScrollView? = null
     private var pendingProofType = "subscription"
     private var pendingProofUserId = ""
@@ -237,11 +238,11 @@ class MainActivity : Activity() {
         handleNotificationIntent(intent)
     }
 
-        private val notifPrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                private val notifPrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "items") {
             runOnUiThread {
                 loadNotifications()
-                if (platformAuthenticated) {
+                if (platformAuthenticated && !inAccountSubPage) {
                     render()
                 }
             }
@@ -256,10 +257,10 @@ class MainActivity : Activity() {
             bindDerivService()
         }
         syncFromService()
-        if (platformAuthenticated) {
+        if (platformAuthenticated && !inAccountSubPage) {
             render()
         }
-    }
+        }
         override fun onPause() {
         isActivityVisible = false
         try {
@@ -361,11 +362,11 @@ class MainActivity : Activity() {
 // END CHUNK 3 OF 14
 // CHUNK 4 OF 14
     private val serviceCallback = object : DerivApiClient.Callback {
-        override fun onConnecting(message: String) {
+                override fun onConnecting(message: String) {
             runOnUiThread {
                 accountConnected = false
                 accountLabel = message
-                if (platformAuthenticated) {
+                if (platformAuthenticated && !inAccountSubPage) {
                     render()
                 }
             }
@@ -387,8 +388,10 @@ class MainActivity : Activity() {
                     selectedTab = "Trade"
                 }
                 toast("Deriv $executionMode account connected.")
-                activeScrollView = null
-                render()
+                if (!inAccountSubPage) {
+                    activeScrollView = null
+                    render()
+                }
             }
         }
                 override fun onBalance(balance: Double, currency: String) {
@@ -402,10 +405,9 @@ class MainActivity : Activity() {
                 if (actId.isNotBlank() && tok.isNotBlank()) {
                     saveLinkedDerivAccount(actId, executionMode, currency, tok)
                 }
-                if (platformAuthenticated) render()
+                if (platformAuthenticated && !inAccountSubPage) render()
             }
                 }
-
         override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
                 latestPrices[symbol] = quote
@@ -482,16 +484,15 @@ class MainActivity : Activity() {
                 }
             }
                 }
-        override fun onDisconnected() {
+                override fun onDisconnected() {
             runOnUiThread {
                 accountConnected = false
                 accountLabel = "Disconnected"
-                if (platformAuthenticated) {
+                if (platformAuthenticated && !inAccountSubPage) {
                     render()
                 }
             }
-        }
-    }
+                }
 // END CHUNK 4 OF 14
 // CHUNK 5 OF 14
     // =========================================================================
@@ -745,7 +746,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(16), 0, dp(6))
             setOnClickListener { showPlatformAuthScreen(!registerMode, "") }
         })
-
+9
         root.addView(panel)
         scroll.addView(root)
         setContentView(scroll)
@@ -808,7 +809,9 @@ class MainActivity : Activity() {
         tradingDayKey = ""
         positions.clear()
         orderBlocks.clear()
+        inAccountSubPage = false
         activeScrollView = null
+        
 
         connectionService?.let { svc ->
             svc.client.disconnectAccount()
@@ -2770,15 +2773,15 @@ class MainActivity : Activity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
-        val page = intent?.getStringExtra("open_tab").orEmpty()
+    val page = intent?.getStringExtra("open_tab").orEmpty()
         if (page.isNotBlank()) {
+            inAccountSubPage = false
             selectedTab = page
             activeScrollView = null
             loadNotifications()
             render()
         }
-    }
-
+        }
     private fun notificationCategoryColor(title: String, message: String): Int {
         val combined = "$title $message".uppercase(Locale.US)
         return when {
@@ -2986,7 +2989,8 @@ class MainActivity : Activity() {
         // =========================================================================
     // UI & FORMATTING HELPERS
     // =========================================================================
-    private fun accountSubPage(title: String, subtitle: String): LinearLayout {
+        private fun accountSubPage(title: String, subtitle: String): LinearLayout {
+        inAccountSubPage = true
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pageColor)
@@ -3006,6 +3010,7 @@ class MainActivity : Activity() {
             setBackgroundColor(pageColor)
         }
         backBar.addView(actionButton("BACK TO ACCOUNTS", false) {
+            inAccountSubPage = false
             selectedTab = "Accounts"
             activeScrollView = null
             render()
@@ -3013,7 +3018,7 @@ class MainActivity : Activity() {
         root.addView(backBar)
         setContentView(root)
         return body
-    }
+        }
 
     private fun autoTradeButton(): Button {
         return Button(this).apply {
