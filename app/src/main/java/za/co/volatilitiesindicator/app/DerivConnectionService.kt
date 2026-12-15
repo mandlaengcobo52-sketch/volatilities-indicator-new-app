@@ -1260,7 +1260,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 }
 }
 // END DerivConnectionService.kt — PART 10 OF 14
-// START DerivConnectionService.kt — PART 11 OF 14
+// START DerivConnectionService.kt — PART 11A OF 14
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
         if (activeList.isEmpty() || candles.size < 4) return
@@ -1280,7 +1280,6 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             }
         }
 
-        // Never reuse a touch or 15M CHoCH from before the last trade on this symbol closed
         val lastTradeExitEpoch = positions.values
             .filter { it.symbol == symbol && it.status == "CLOSED" }
             .maxOfOrNull { maxOf(it.closedAt, it.executionEpoch) } ?: 0L
@@ -1298,7 +1297,6 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 continue
             }
 
-            // Order Block remains active for 3 days (72 hours) unless mitigated
             if ((nowCheckSec - ob.identifiedEpoch) > (72L * 3600L)) {
                 ob.invalidated = true
                 if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = ob.h1SweepEpoch
@@ -1307,7 +1305,6 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 continue
             }
 
-            // If a trade closed after this OB was touched or broke 15M CHoCH, require a fresh touch + fresh 15M CHoCH
             if (lastTradeExitEpoch > 0L) {
                 if (ob.chochEpoch in 1..lastTradeExitEpoch) {
                     ob.chochEpoch = 0L
@@ -1322,7 +1319,8 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     anyStateChanged = true
                 }
             }
-
+// END PART 11A
+// START DerivConnectionService.kt — PART 11B OF 14
             val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
             if (!ob.touched && lockedTouchEpoch > lastTradeExitEpoch) {
                 ob.touched = true
@@ -1349,7 +1347,6 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
             if (!ob.touched || ob.touchedEpoch <= 0L) continue
 
-            // Detect fresh 15M CHoCH strictly after OB touch and after any prior trade exit
             if (ob.chochEpoch == 0L) {
                 val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
                 val maxSwingDistance = maxOf(zoneHeight * 4.0, ob.high * 0.0025)
@@ -1380,7 +1377,6 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
                 if (chochSwing != null && chochIdx >= 0) {
                     val breakCandle = recentM15[chochIdx]
-                    // Only trigger on the newly closed 15M candle (never back-trigger on an old historical 15M CHoCH)
                     if (breakCandle.epoch == latestClosedM15Epoch) {
                         ob.m15SwingPrice = chochSwing.second
                         ob.m15SwingEpoch = breakCandle.epoch
@@ -1410,7 +1406,8 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             saveOrderBlockState(symbol)
         }
     }
-
+// END PART 11B
+// START DerivConnectionService.kt — PART 11C OF 14
     private fun evaluateOriginalEntries(symbol: String, quote: Double) {
         if (!autoTradingEnabled || !accountConnected || quote <= 0.0) return
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
@@ -1445,7 +1442,12 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 !it.status.startsWith("ERROR") && !it.trailingCloseRejected
         }) return
 
-        val stake = roundStake(dailyCapital * 0.05)
+        if (!canOpenNewTradeByPolicy()) {
+            obStatus[symbol] = "TARGET REACHED (3% DAILY OR PLAN CAP) · TRADING PAUSED"
+            return
+        }
+
+        val stake = roundStake(dailyCapital * 0.01)
         if (stake <= 0.0 || availableBalance + 0.000001 < stake) return
 
         val originalId = "H1-M15-CHOCH-${today}-${symbol}-${UUID.randomUUID()}"
@@ -1476,26 +1478,28 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             auditStage1Text = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
             auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
             auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
-auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
-auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
-}
-ob.consumed = true
-consumedEngineSignals.add(setupKey)
-activeList.remove(ob)
-freshChochDirection.remove(symbol)
-freshChochEpoch.remove(symbol)
-freshChochPrice.remove(symbol)
-syncPrimaryOrderBlock(symbol)
-obStatus[symbol] = if (activeList.isNotEmpty()) {
-"STAGE 6 EXECUTED · ${activeList.size} UNMITIGATED 1H OB STILL ACTIVE"
-} else {
-"STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
-}
-saveOrderBlockState(symbol)
-savePositions()
+            auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+            auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
+        }
+
+        ob.consumed = true
+        consumedEngineSignals.add(setupKey)
+        activeList.remove(ob)
+        freshChochDirection.remove(symbol)
+        freshChochEpoch.remove(symbol)
+        freshChochPrice.remove(symbol)
+        syncPrimaryOrderBlock(symbol)
+
+        obStatus[symbol] = if (activeList.isNotEmpty()) {
+            "STAGE 6 EXECUTED · ${activeList.size} UNMITIGATED 1H OB STILL ACTIVE"
+        } else {
+            "STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
+        }
+        saveOrderBlockState(symbol)
+        savePositions()
     }
 // END DerivConnectionService.kt — PART 11 OF 14
-// START DerivConnectionService.kt — PART 12 OF 14
+// START DerivConnectionService.kt — PART 12A OF 14
     private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
         originalId: String = "",
@@ -1525,7 +1529,8 @@ savePositions()
                 it.symbol == symbol &&
                     it.status != "CLOSED" &&
                     !it.status.startsWith("ERROR") &&
-                    it.status !in setOf("BUY FAILED", "PROPOSAL FAILED")
+                    it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") &&
+                    (role == "ORIGINAL" || it.role == role)
             }
             if (alreadyOccupied) return false
             p.status = "REQUESTING PROPOSAL"
@@ -1540,7 +1545,7 @@ savePositions()
             .put("basis", "stake")
             .put("contract_type", contractType)
             .put("currency", accountCurrency)
-            .put("duration", 6)
+            .put("duration", 3)
             .put("duration_unit", "h")
             .put("underlying_symbol", symbol)
             .put("req_id", req)
@@ -1581,7 +1586,8 @@ savePositions()
             }
         }
     }
-
+// END PART 12A
+// START DerivConnectionService.kt — PART 12B OF 14
     // =========================================================================
     // PERSISTENCE (SINGLE WRITER IN SERVICE)
     // =========================================================================
@@ -1617,7 +1623,8 @@ savePositions()
         .put("entryEpoch", ob.entryEpoch)
         .put("consumed", ob.consumed)
         .put("invalidated", ob.invalidated)
-
+// END PART 12B
+// START DerivConnectionService.kt — PART 12C OF 14
     private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
         val savedStructure = j.optString("marketStructure")
         val savedMode = j.optString("setupMode", "REVERSAL")
@@ -1681,8 +1688,7 @@ savePositions()
             .commit()
     }
 // END DerivConnectionService.kt — PART 12 OF 14
-
-// START DerivConnectionService.kt — PART 13 OF 14
+// START DerivConnectionService.kt — PART 13A OF 14
     private fun loadOrderBlockStates() {
         orderBlocks.clear()
         activeOrderBlocksByIndex.clear()
@@ -1723,7 +1729,8 @@ savePositions()
             obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
         }
     }
-
+// END PART 13A
+// START DerivConnectionService.kt — PART 13B OF 14
     fun savePositions() {
         val array = JSONArray()
         positions.values.forEach { p ->
@@ -1752,6 +1759,9 @@ savePositions()
                 .put("trailingCloseRejected", p.trailingCloseRejected)
                 .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice)
                 .put("trailingCloseAttempts", p.trailingCloseAttempts)
+                .put("scale20Triggered", p.scale20Triggered)
+                .put("scale40Triggered", p.scale40Triggered)
+                .put("scale60Triggered", p.scale60Triggered)
                 .put("initialStake", p.initialStake)
                 .put("exitPrice", p.exitPrice)
                 .put("auditStage1Text", p.auditStage1Text)
@@ -1765,7 +1775,8 @@ savePositions()
             .putStringSet("consumed_engine_signals", consumedEngineSignals.toSet())
             .commit()
     }
-
+// END PART 13B
+// START DerivConnectionService.kt — PART 13C OF 14
     private fun loadPositions() {
         consumedEngineSignals.clear()
         consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
@@ -1801,6 +1812,9 @@ savePositions()
                     trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
                     trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
                     trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
+                    scale20Triggered = o.optBoolean("scale20Triggered", false)
+                    scale40Triggered = o.optBoolean("scale40Triggered", false)
+                    scale60Triggered = o.optBoolean("scale60Triggered", false)
                     initialStake = o.optDouble("initialStake", o.getDouble("stake"))
                     exitPrice = o.optDouble("exitPrice", 0.0)
                     auditStage1Text = o.optString("auditStage1Text", "")
@@ -1817,6 +1831,7 @@ savePositions()
         } catch (_: Exception) { }
     }
 // END DerivConnectionService.kt — PART 13 OF 14
+
 // START DerivConnectionService.kt — PART 14 OF 14
     // =========================================================================
     // LIFECYCLE, WAKELOCK, NETWORK RECOVERY & TRADE VIBRATION ALERTS
