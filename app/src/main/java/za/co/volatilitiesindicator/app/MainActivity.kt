@@ -492,8 +492,10 @@ class MainActivity : Activity() {
                     render()
                 }
             }
-                }
+        }
+    }
 // END CHUNK 4 OF 14
+
 // CHUNK 5 OF 14
     // =========================================================================
     // PLATFORM AUTHENTICATION (USER, INVESTOR, TRADER, ADMIN)
@@ -736,9 +738,7 @@ class MainActivity : Activity() {
                 }
             }
         })
-        
-
-        panel.addView(TextView(this).apply {
+                panel.addView(TextView(this).apply {
             text = if (registerMode) "Already have an account? Login" else "New user? Register here"
             textSize = 15f
             setTextColor(green)
@@ -746,7 +746,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(16), 0, dp(6))
             setOnClickListener { showPlatformAuthScreen(!registerMode, "") }
         })
-9
+
         root.addView(panel)
         scroll.addView(root)
         setContentView(scroll)
