@@ -285,10 +285,15 @@ class MainActivity : Activity() {
             connectionService = binder.getService()
             isBound = true
             connectionService?.attachActivity(serviceCallback)
-            val userId = platformUser.optString("id", "")
+                        val userId = platformUser.optString("id", "")
             if (userId.isNotBlank()) {
                 connectionService?.setPlatformUser(userId)
             }
+            connectionService?.updatePlatformPolicy(
+                role = platformUserRole,
+                planCode = platformUser.optString("investor_plan", ""),
+                planStatus = platformUser.optString("investor_plan_status", "")
+            )
             syncFromService()
             val savedMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
             val tokenKey = if (savedMode == "REAL") "real_token" else "demo_token"
@@ -768,7 +773,14 @@ class MainActivity : Activity() {
             platformUserName = user.optString("full_name", "")
             platformUserRole = user.optString("role", "user").lowercase(Locale.US)
             platformAuthenticated = true
-            bindDerivService()
+             bindDerivService()
+                connectionService?.updatePlatformPolicy(
+                    role = platformUserRole,
+                    planCode = user.optString("investor_plan", ""),
+                    planStatus = user.optString("investor_plan_status", "")
+                )
+                val savedMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
+            
 
             when (platformUserRole) {
                 "admin" -> showDerivRequiredScreen()
@@ -964,9 +976,11 @@ class MainActivity : Activity() {
                         .remove("pkce_verifier")
                         .remove("oauth_state")
                         .apply()
+                val selectedAcctId = oauthPrefs.getString("selected_deriv_account_id", null)
                     svc.switchExecutionMode(mode, forceReload = true)
-                    svc.client.connectWithAccessToken(accessToken, mode)
+                    svc.client.connectWithAccessToken(accessToken, mode, selectedAcctId)
                     selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
+                    
                     activeScrollView = null
                     render()
                 }
@@ -1874,9 +1888,10 @@ class MainActivity : Activity() {
         }
 
         val nowSec = System.currentTimeMillis() / 1000L
-        positions.values.forEach { p ->
+    positions.values.forEach { p ->
             val execEp = p.executionEpoch.takeIf { it > 0L } ?: p.openedAtEpoch
-            val expEp = p.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + 21600L else 0L
+            val expEp = p.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + 10800L else 0L
+                    
             val remSec = (expEp - nowSec).coerceAtLeast(0L)
             val countdownStr = if (expEp > 0L) {
                 String.format(Locale.US, "%02d:%02d:%02d", remSec / 3600L, (remSec % 3600L) / 60L, remSec % 60L)
@@ -1928,10 +1943,10 @@ class MainActivity : Activity() {
             connectionService?.setAutoTrading(autoTradingEnabled)
             render()
         })
-        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal Only · 5% Stake · 6H)") {})
+                sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal · 1% Stake · 3H · +20/40/60% Scale)") {})
         sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% · +10% Step)") {})
         sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
-                sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
+        sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
             showAccountModeDialog()
         })
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -1944,7 +1959,7 @@ class MainActivity : Activity() {
                     }
                     startActivity(intent)
                 } catch (_: Throwable) {
-                                        try {
+                    try {
                         startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                     } catch (_: Throwable) { }
                 }
@@ -1955,22 +1970,51 @@ class MainActivity : Activity() {
 
     private fun showAccounts(body: LinearLayout) {
         body.addView(text("ACCOUNTS", 21f, cyan, true))
-        body.addView(text("Account access and connection settings.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Account access, currencies (USD, Bitcoin, ZAR) and connection settings.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(10))
 
         val derivCard = card()
-        derivCard.addView(text("DERIV ACCOUNT", 12f, cyan, true))
+        derivCard.addView(text("ACTIVE DERIV ACCOUNT", 12f, cyan, true))
         val isReal = executionMode.equals("REAL", true)
         derivCard.addView(text("Account mode: $executionMode", 13f, if (isReal) green else yellow, true))
         derivCard.addView(text("Connection: ${if (accountConnected) accountLabel else "Disconnected"}", 13f, if (darkInterface) Color.WHITE else ink))
-        derivCard.addView(text(balanceLabel, 13f, blue))
+        derivCard.addView(text("Currency: $accountCurrency · $balanceLabel", 13f, blue, true))
         val openPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
         val closedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
         derivCard.addView(text("OPEN TRADE P/L: ${formatSignedMoney(openPl)}", 13f, if (openPl >= 0) green else red, true))
         derivCard.addView(text("CLOSED TRADE P/L: ${formatSignedMoney(closedPl)}", 13f, if (closedPl >= 0) green else red, true))
         derivCard.addView(text("TOTAL TRADE P/L: ${formatSignedMoney(openPl + closedPl)}", 13f, if ((openPl + closedPl) >= 0) green else red, true))
-        derivCard.addView(space(12))
-        derivCard.addView(actionButton("CONNECT DERIV", true) { showAccountModeDialog() })
+
+        val linkedAccounts = connectionService?.availableDerivAccounts.orEmpty()
+        if (linkedAccounts.isNotEmpty()) {
+            derivCard.addView(divider())
+            derivCard.addView(text("SWITCH LINKED WALLET / CURRENCY (USD · BITCOIN · ZAR)", 11.5f, green, true))
+            derivCard.addView(space(6))
+            linkedAccounts.forEach { acct ->
+                val isCurrent = acct.accountId.equals(connectionService?.activeAccountId, ignoreCase = true)
+                val btnLabel = "${acct.accountId} · ${acct.currency} (${acct.accountType})${if (isCurrent) " ✓ ACTIVE" else ""}"
+                derivCard.addView(actionButton(btnLabel, isCurrent) {
+                    if (!isCurrent) {
+                        oauthPrefs.edit()
+                            .putString("oauth_mode", acct.accountType)
+                            .putString("selected_deriv_account_id", acct.accountId)
+                            .apply()
+                        connectionService?.switchExecutionMode(acct.accountType, forceReload = true)
+                        connectionService?.client?.switchAccount(acct.accountType, acct.accountId)
+                        toast("Switching to ${acct.currency} (${acct.accountId})...")
+                    }
+                })
+                derivCard.addView(space(6))
+            }
+        }
+
+        derivCard.addView(space(8))
+        derivCard.addView(actionButton("SWITCH / RECONNECT DERIV", true) { showAccountModeDialog() })
+        derivCard.addView(space(8))
+        derivCard.addView(actionButton("+ ADD ANOTHER ACCOUNT (BTC / ZAR / USD)", true) {
+            oauthPrefs.edit().remove("selected_deriv_account_id").apply()
+            showAccountModeDialog()
+        })
         derivCard.addView(space(8))
         derivCard.addView(actionButton("DISCONNECT DERIV", false) {
             connectionService?.client?.disconnectAccount()
@@ -1998,7 +2042,6 @@ class MainActivity : Activity() {
         platCard.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
         body.addView(platCard)
     }
-
     private fun showInvestorProfile(body: LinearLayout) {
         if (!platformAuthenticated) {
             showPlatformAuthScreen(false, "Sign in to view your profile.")
