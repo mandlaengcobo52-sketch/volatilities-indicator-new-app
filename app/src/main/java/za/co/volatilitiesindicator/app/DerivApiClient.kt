@@ -931,7 +931,8 @@ class DerivApiClient(
     fun isConnected(): Boolean = connected
 
     fun ensureConnectedOnResume(token: String, selectedAccountType: String, targetAccountId: String? = null) {
-        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
+    if (manuallyDisconnected || token.isBlank()) return
+            
         if (marketDataSocket == null && !manuallyDisconnected) connectMarketDataEndpoint()
         val now = System.currentTimeMillis()
         val stuckConnecting = connecting && (now - connectingStartedAt > 20_000L)
