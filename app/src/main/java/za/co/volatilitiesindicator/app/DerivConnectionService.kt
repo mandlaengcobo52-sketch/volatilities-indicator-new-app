@@ -449,9 +449,12 @@ class DerivConnectionService : Service() {
         })
     }
 
-    fun attachActivity(callback: DerivApiClient.Callback) {
-        
+        fun attachActivity(callback: DerivApiClient.Callback) {
+        activityCallback = callback
+    }
+
     fun detachActivity(callback: DerivApiClient.Callback) {
+        
         if (activityCallback === callback) {
             activityCallback = null
         }
