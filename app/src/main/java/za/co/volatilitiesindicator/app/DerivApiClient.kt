@@ -54,6 +54,7 @@ class DerivApiClient(
         const val OAUTH_AUTH_URL = "https://deriv.com"
         const val OAUTH_REDIRECT_URI = "https://volatilitiesindicator.org.za"
         const val OAUTH_SCOPE = "trade"
+        
 
         private const val DEMO_CLIENT_ID = "34fz6VSRiNSQnELXjApVH"
         private const val REAL_CLIENT_ID = "34fz9hcgpdwSzNCVeUgMR"
@@ -96,7 +97,7 @@ class DerivApiClient(
     private var marketDataAttempt = 0
     private var marketDataTimeout: ScheduledFuture<*>? = null
     private var marketDataReconnectFuture: ScheduledFuture<*>? = null
-    private val marketDataEndpoints = listOf(
+        private val marketDataEndpoints = listOf(
         "wss://https://binaryws.com",
         "wss://https://binaryws.com",
         "wss://https://derivws.com"
