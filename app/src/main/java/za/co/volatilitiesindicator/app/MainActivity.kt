@@ -133,12 +133,11 @@ class MainActivity : Activity() {
                 if (sys.isNotEmpty()) return sys
             } catch (_: Exception) { }
 
-        val endpoints = listOf(
+     val endpoints = listOf(
                 "https://dns.google",
                 "https://cloudflare-dns.com"
             )
-                        
-                                    
+                                       
             for (ep in endpoints) {
                 try {
                     val req = Request.Builder()
