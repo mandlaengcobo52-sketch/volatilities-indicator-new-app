@@ -45,8 +45,8 @@ class DerivApiClient(
         fun onDisconnected()
     }
 
-    companion object {
-                 private val API_BASE_URL = "https://" + listOf("api", "derivws", "com").joinToString(".")
+        companion object {
+        private val API_BASE_URL = "https://" + listOf("api", "derivws", "com").joinToString(".")
         private val ACCOUNTS_URL = "$API_BASE_URL/trading/v1/options/accounts"
         private val OTP_URL = "$API_BASE_URL/trading/v1/options/accounts"
 
@@ -63,17 +63,7 @@ class DerivApiClient(
         }
 
         val API_BASE = API_BASE_URL
-        
-
-        private const val DEMO_CLIENT_ID = "34fz6VSRiNSQnELXjApVH"
-        private const val REAL_CLIENT_ID = "34fz9hcgpdwSzNCVeUgMR"
-
-        fun clientId(mode: String): String {
-            return if (mode.equals("REAL", ignoreCase = true)) REAL_CLIENT_ID else DEMO_CLIENT_ID
         }
-
-        const val API_BASE = API_BASE_URL
-    }
 // END DerivApiClient.kt — PART 1 OF 12
 // START DerivApiClient.kt — PART 2 OF 12
     private val httpClient = OkHttpClient.Builder()
