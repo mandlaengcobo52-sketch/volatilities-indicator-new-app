@@ -421,14 +421,7 @@ class DerivConnectionService : Service() {
                 activityCallback?.onMarketDataError(symbol, message)
             }
 
-            override fun onError(message: String) {
-                postSystemNotification(
-                    page = "Accounts",
-                    title = "Deriv account disconnected",
-                    body = "Connection lost ($executionMode). Auto-reconnect active.",
-                    notifId = (System.currentTimeMillis() % 90000L).toInt() + 7600,
-                    vibrate = false
-                )
+                        override fun onError(message: String) {
                 activityCallback?.onError(message)
             }
 
@@ -438,13 +431,22 @@ class DerivConnectionService : Service() {
             }
 
             override fun onDisconnected() {
+                val wasConnected = accountConnected
                 accountConnected = false
                 subscribedContracts.clear()
                 updateNotificationText("Disconnected · Auto-reconnect active")
+                if (wasConnected) {
+                    postSystemNotification(
+                        page = "Accounts",
+                        title = "Deriv account disconnected",
+                        body = "Connection lost ($executionMode). Auto-reconnect active.",
+                        notifId = (System.currentTimeMillis() % 90000L).toInt() + 7600,
+                        vibrate = false
+                    )
+                }
                 activityCallback?.onDisconnected()
             }
-        })
-    }
+            
 
     fun attachActivity(callback: DerivApiClient.Callback) {
         activityCallback = callback
