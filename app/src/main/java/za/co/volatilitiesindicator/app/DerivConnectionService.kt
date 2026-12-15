@@ -1,4 +1,4 @@
-// START DerivConnectionService.kt — PART 1 OF 14
+// START DerivConnectionService.kt — PART 1 OF 12
 package za.co.volatilitiesindicator.app
 
 import android.app.Notification
@@ -73,8 +73,7 @@ class DerivConnectionService : Service() {
             serviceHandler.postDelayed(this, 15_000L)
         }
     }
-// END DerivConnectionService.kt — PART 1 OF 14
-// START DerivConnectionService.kt — PART 2 OF 14
+
     // --- THREAD-SAFE SHARED ENGINE STATE ---
     val indexes = listOf("R_10", "R_25", "R_50", "R_75", "R_100")
     val latestPrices = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
@@ -115,6 +114,11 @@ class DerivConnectionService : Service() {
     @Volatile var accountCurrency = "USD"
     @Volatile var tradingDayKey = ""
     @Volatile var autoTradingEnabled = true
+    @Volatile var platformUserRole = "admin"
+    @Volatile var investorPlanCode = ""
+    @Volatile var investorPlanStatus = ""
+    @Volatile var planStartCapital = 0.0
+    @Volatile var availableDerivAccounts: List<DerivApiClient.DerivAccountInfo> = emptyList()
 
     private var requestCounter = 7000
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -128,8 +132,8 @@ class DerivConnectionService : Service() {
         "vi_trade_engine_${executionMode.lowercase(Locale.US)}_${activeAccountId.ifBlank { "default" }}",
         MODE_PRIVATE
     )
-// END DerivConnectionService.kt — PART 2 OF 14
-// START DerivConnectionService.kt — PART 3 OF 14
+// END DerivConnectionService.kt — PART 1 OF 12
+// START DerivConnectionService.kt — PART 2 OF 12
     data class OrderBlockState(
         val direction: String,
         val low: Double,
@@ -196,6 +200,9 @@ class DerivConnectionService : Service() {
         var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0,
         var trailingCloseAttempts: Int = 0,
+        var scale20Triggered: Boolean = false,
+        var scale40Triggered: Boolean = false,
+        var scale60Triggered: Boolean = false,
         var initialStake: Double = stake,
         var exitPrice: Double = 0.0,
         var auditStage1Text: String = "",
@@ -214,6 +221,64 @@ class DerivConnectionService : Service() {
             client.disconnectAccount()
         }
         activePlatformUserId = normalized
+    }
+
+    fun updatePlatformPolicy(role: String, planCode: String, planStatus: String) {
+        platformUserRole = role.trim().lowercase(Locale.US).ifBlank { "user" }
+        investorPlanCode = planCode.trim().uppercase(Locale.US)
+        investorPlanStatus = planStatus.trim().lowercase(Locale.US)
+        settingsPrefs.edit()
+            .putString("platform_user_role", platformUserRole)
+            .putString("investor_plan_code", investorPlanCode)
+            .putString("investor_plan_status", investorPlanStatus)
+            .apply()
+        if (availableBalance > 0.0) {
+            ensurePlanBaselineCapital(availableBalance)
+        }
+    }
+
+    private fun ensurePlanBaselineCapital(currentBalance: Double) {
+        if (currentBalance <= 0.0) return
+        val isCappedRole = platformUserRole == "user" || platformUserRole == "investor"
+        if (!isCappedRole) return
+        val key = "plan_start_cap_${investorPlanCode.ifBlank { "DEFAULT" }}"
+        val saved = tradePrefs.getFloat(key, 0f).toDouble()
+        if (saved <= 0.0) {
+            planStartCapital = currentBalance
+            tradePrefs.edit().putFloat(key, currentBalance.toFloat()).apply()
+        } else {
+            planStartCapital = saved
+        }
+    }
+
+    fun canOpenNewTradeByPolicy(): Boolean {
+        val isCappedRole = platformUserRole == "user" || platformUserRole == "investor"
+        if (!isCappedRole) return true
+
+        val today = utcDayKey(System.currentTimeMillis() / 1000L)
+        val openBal = tradePrefs.getFloat("cycle_open_$today", dailyCapital.toFloat()).toDouble().takeIf { it > 0.0 } ?: dailyCapital
+        if (openBal > 0.0) {
+            val todayClosedPl = positions.values
+                .filter { it.status == "CLOSED" && it.closedAt > 0L && utcDayKey(it.closedAt) == today }
+                .sumOf { it.profit }
+            val todayOpenPl = positions.values
+                .filter { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
+                .sumOf { it.profit }
+            val dailyProfitPct = ((todayClosedPl + todayOpenPl) / openBal) * 100.0
+            if (dailyProfitPct >= 3.0) return false
+        }
+
+        if (investorPlanCode == "U") return true
+        val baseline = planStartCapital.takeIf { it > 0.0 } ?: availableBalance
+        if (baseline > 0.0) {
+            val targetMultiplier = when (investorPlanCode) {
+                "B" -> 2.00
+                "A" -> 1.50
+                else -> 1.50
+            }
+            if (availableBalance >= baseline * targetMultiplier) return false
+        }
+        return true
     }
 
     fun setAutoTrading(enabled: Boolean) {
@@ -246,14 +311,17 @@ class DerivConnectionService : Service() {
         consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
         tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
         dailyCapital = tradePrefs.getFloat("daily_capital", 0f).toDouble()
+        platformUserRole = settingsPrefs.getString("platform_user_role", "admin").orEmpty()
+        investorPlanCode = settingsPrefs.getString("investor_plan_code", "").orEmpty()
+        investorPlanStatus = settingsPrefs.getString("investor_plan_status", "").orEmpty()
         loadPositions()
         if (tradingDayKey.isNotBlank()) {
             originalTriggered.addAll(tradePrefs.getStringSet("triggered_$tradingDayKey", emptySet()) ?: emptySet())
         }
         loadOrderBlockStates()
     }
-// END DerivConnectionService.kt — PART 3 OF 14
-// START DerivConnectionService.kt — PART 4 OF 14
+// END DerivConnectionService.kt — PART 2 OF 12
+// START DerivConnectionService.kt — PART 3 OF 12
     val client: DerivApiClient by lazy {
         DerivApiClient(object : DerivApiClient.Callback {
 
@@ -263,12 +331,18 @@ class DerivConnectionService : Service() {
                 activityCallback?.onConnecting(message)
             }
 
+            override fun onAccountsLoaded(accounts: List<DerivApiClient.DerivAccountInfo>) {
+                availableDerivAccounts = accounts
+                activityCallback?.onAccountsLoaded(accounts)
+            }
+
             override fun onConnected(accountId: String, accountType: String) {
                 val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
                 if (connectedMode != executionMode || activeAccountId != accountId) {
                     activeAccountId = accountId
                     switchExecutionMode(connectedMode, forceReload = true)
                 }
+                oauthPrefs.edit().putString("selected_deriv_account_id", accountId).apply()
                 accountConnected = true
                 updateNotificationText("Connected $accountId ($executionMode) · Engine Active 24/7")
                 client.requestBalance()
@@ -280,13 +354,14 @@ class DerivConnectionService : Service() {
                     body = "$accountId ($connectedMode) is connected.",
                     notifId = (System.currentTimeMillis() % 90000L).toInt() + 7500,
                     vibrate = false
-                )                 
+                )
                 activityCallback?.onConnected(accountId, accountType)
             }
 
             override fun onBalance(balance: Double, currency: String) {
                 availableBalance = balance
                 accountCurrency = currency
+                ensurePlanBaselineCapital(balance)
                 val today = utcDayKey(System.currentTimeMillis() / 1000L)
                 if (tradingDayKey != today) {
                     tradingDayKey = today
@@ -347,14 +422,13 @@ class DerivConnectionService : Service() {
             }
 
             override fun onError(message: String) {
-                    postSystemNotification(
+                postSystemNotification(
                     page = "Accounts",
                     title = "Deriv account disconnected",
                     body = "Connection lost ($executionMode). Auto-reconnect active.",
                     notifId = (System.currentTimeMillis() % 90000L).toInt() + 7600,
                     vibrate = false
                 )
-                                
                 activityCallback?.onError(message)
             }
 
@@ -401,8 +475,8 @@ class DerivConnectionService : Service() {
         serviceHandler.postDelayed(candleRefreshTask, 15_000L)
         scheduleWakeupHeartbeat()
     }
-// END DerivConnectionService.kt — PART 4 OF 14
-   // START DerivConnectionService.kt — PART 5 OF 14
+// END DerivConnectionService.kt — PART 3 OF 12
+// START DerivConnectionService.kt — PART 4 OF 12
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             startForeground(NOTIFICATION_ID, buildNotification(if (accountConnected) "Deriv connected ($executionMode)" else "Background service active"))
@@ -474,9 +548,10 @@ class DerivConnectionService : Service() {
         val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
         val tokenKey = if (mode == "REAL") "real_token" else "demo_token"
         val derivToken = oauthPrefs.getString(tokenKey, "").orEmpty()
+        val selectedAcctId = oauthPrefs.getString("selected_deriv_account_id", null)
         if (platformToken.isNotBlank() && derivToken.isNotBlank()) {
             switchExecutionMode(mode)
-            client.ensureConnectedOnResume(derivToken, mode)
+            client.ensureConnectedOnResume(derivToken, mode, selectedAcctId)
         }
     }
 
@@ -590,7 +665,7 @@ class DerivConnectionService : Service() {
                     val portfolioExpiry = c.optLong("date_expiry", 0L)
                     val portfolioPurchase = c.optLong("purchase_time", 0L)
                     if (existing != null) {
-                        existing.direction = direction
+existing.direction = direction
 existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
 if (portfolioPurchase > 0L) {
 existing.openedAtEpoch = portfolioPurchase
@@ -615,8 +690,8 @@ savePositions()
 }
 }
 }
-// END DerivConnectionService.kt — PART 5 OF 14
-// START DerivConnectionService.kt — PART 6 OF 14
+// END DerivConnectionService.kt — PART 4 OF 12
+// START DerivConnectionService.kt — PART 5 OF 12
     private fun subscribePosition(contractId: Long) {
         if (contractId <= 0L || contractId in subscribedContracts) return
         subscribedContracts.add(contractId)
@@ -722,12 +797,119 @@ savePositions()
         }
         savePositions()
     }
-// END DerivConnectionService.kt — PART 6 OF 14
-// START DerivConnectionService.kt — PART 7 OF 14
+// END DerivConnectionService.kt — PART 5 OF 12
+// START DerivConnectionService.kt — PART 6 OF 12
     private fun trailingProtectionPercent(peakPercent: Double): Double {
         if (!peakPercent.isFinite() || peakPercent < 20.0) return 0.0
         val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
         return (completedSteps * 10.0) + 10.0
+    }
+
+    private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
+        if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
+        if (!canOpenNewTradeByPolicy()) return
+
+        val baseStake = roundStake(position.initialStake.takeIf { it > 0.0 } ?: position.stake)
+        if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake) return
+        val parentOriginalId = position.originalId.ifBlank { position.localId }
+
+        if (!position.scale20Triggered && currentPercent >= 20.0) {
+            position.scale20Triggered = true
+            savePositions()
+            val submitted = openPosition(
+                symbol = position.symbol,
+                direction = position.direction,
+                role = "SCALE_20",
+                stake = baseStake,
+                originalId = parentOriginalId,
+                entryMssDirection = position.entryMssDirection,
+                entryMssCloseEpoch = position.entryMssCloseEpoch,
+                entryChochDirection = position.entryChochDirection,
+                entryChochCloseEpoch = position.entryChochCloseEpoch,
+                entryMssPrice = position.entryMssPrice,
+                entryChochPrice = position.entryChochPrice,
+                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
+                entryLastCandleCloseEpoch = nowEpoch,
+                engineType = "SCALE_IN_+20%"
+            )
+            if (submitted) {
+                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_20" }?.apply {
+                    auditStage1Text = "PYRAMID SCALE-IN (+20% PROFIT TRIGGERED ON ORIGINAL)"
+                    auditStage2Text = position.auditStage1Text
+                    auditStage3Text = position.auditStage3Text
+                    auditStage4Text = position.auditStage4Text
+                    auditStage5Text = position.auditStage5Text
+                }
+                savePositions()
+            }
+        }
+
+        if (!position.scale40Triggered && currentPercent >= 40.0) {
+            position.scale40Triggered = true
+            savePositions()
+            val submitted = openPosition(
+                symbol = position.symbol,
+                direction = position.direction,
+                role = "SCALE_40",
+                stake = baseStake,
+                originalId = parentOriginalId,
+                entryMssDirection = position.entryMssDirection,
+                entryMssCloseEpoch = position.entryMssCloseEpoch,
+                entryChochDirection = position.entryChochDirection,
+                entryChochCloseEpoch = position.entryChochCloseEpoch,
+                entryMssPrice = position.entryMssPrice,
+                entryChochPrice = position.entryChochPrice,
+                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
+                entryLastCandleCloseEpoch = nowEpoch,
+                engineType = "SCALE_IN_+40%"
+            )
+            if (submitted) {
+                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_40" }?.apply {
+                    auditStage1Text = "PYRAMID SCALE-IN (+40% PROFIT TRIGGERED ON ORIGINAL)"
+                    auditStage2Text = position.auditStage1Text
+                    auditStage3Text = position.auditStage3Text
+                    auditStage4Text = position.auditStage4Text
+                    auditStage5Text = position.auditStage5Text
+                }
+                savePositions()
+            }
+        }
+
+        if (!position.scale60Triggered && currentPercent >= 60.0) {
+            val execEp = position.executionEpoch.takeIf { it > 0L } ?: position.openedAtEpoch
+            val expEp = position.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + 10800L else 0L
+            val remainingSeconds = if (expEp > 0L) (expEp - nowEpoch) else 0L
+            if (remainingSeconds >= 5400L) {
+                position.scale60Triggered = true
+                savePositions()
+                val submitted = openPosition(
+                    symbol = position.symbol,
+                    direction = position.direction,
+                    role = "SCALE_60",
+                    stake = baseStake,
+                    originalId = parentOriginalId,
+                    entryMssDirection = position.entryMssDirection,
+                    entryMssCloseEpoch = position.entryMssCloseEpoch,
+                    entryChochDirection = position.entryChochDirection,
+                    entryChochCloseEpoch = position.entryChochCloseEpoch,
+                    entryMssPrice = position.entryMssPrice,
+                    entryChochPrice = position.entryChochPrice,
+                    entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
+                    entryLastCandleCloseEpoch = nowEpoch,
+                    engineType = "SCALE_IN_+60%_(>=90M_LEFT)"
+                )
+                if (submitted) {
+                    positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_60" }?.apply {
+                        auditStage1Text = "PYRAMID SCALE-IN (+60% PROFIT · ${remainingSeconds / 60L}M TO EXPIRY)"
+                        auditStage2Text = position.auditStage1Text
+                        auditStage3Text = position.auditStage3Text
+                        auditStage4Text = position.auditStage4Text
+                        auditStage5Text = position.auditStage5Text
+                    }
+                    savePositions()
+                }
+            }
+        }
     }
 
     private fun evaluateContractTrailingStop(position: Position) {
@@ -740,6 +922,10 @@ savePositions()
 
         val currentPercent = (position.profit / position.stake) * 100.0
         if (!currentPercent.isFinite() || currentPercent > 97.5) return
+
+        if (position.profit > 0.0 && position.role == "ORIGINAL") {
+            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
+        }
 
         if (currentPercent >= 92.0 && position.profit > 0.0) {
             position.trailingActivated = true
@@ -804,21 +990,21 @@ savePositions()
         val position = positions[localId] ?: return false
         if (!accountConnected || position.contractId <= 0L || !position.canSell || position.status != "OPEN") {
             return false
-        }
-        position.status = "CLOSING"
-        savePositions()
-        val req = ++requestCounter
-        pendingRequests[req] = position.localId
-        val sent = client.send(JSONObject().put("sell", position.contractId).put("price", 0).put("req_id", req))
-        if (!sent) {
-            pendingRequests.remove(req)
-            position.status = "OPEN"
-            savePositions()
-        }
-        return sent
-    }
-// END DerivConnectionService.kt — PART 7 OF 14
-// START DerivConnectionService.kt — PART 8 OF 14
+}
+position.status = "CLOSING"
+savePositions()
+val req = ++requestCounter
+pendingRequests[req] = position.localId
+val sent = client.send(JSONObject().put("sell", position.contractId).put("price", 0).put("req_id", req))
+if (!sent) {
+pendingRequests.remove(req)
+position.status = "OPEN"
+savePositions()
+}
+return sent
+}
+// END DerivConnectionService.kt — PART 6 OF 12
+// START DerivConnectionService.kt — PART 7 OF 12
     private val engineLock = Any()
 
     private fun utcDayKey(epochSec: Long): String {
@@ -947,8 +1133,8 @@ savePositions()
         }
         return highs to lows
     }
-// END DerivConnectionService.kt — PART 8 OF 14
-// START DerivConnectionService.kt — PART 9 OF 14
+// END DerivConnectionService.kt — PART 7 OF 12
+// START DerivConnectionService.kt — PART 8 OF 12
     private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
 
     private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
@@ -997,7 +1183,6 @@ savePositions()
                 }
                 val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
-                // Order Block valid up to 3 days (72 hours) unless mitigated
                 if ((nowCheckSec - existing.identifiedEpoch) > (72L * 3600L)) {
                     existing.invalidated = true
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs[symbol] = existing.h1SweepEpoch
@@ -1011,7 +1196,6 @@ savePositions()
                     continue
                 }
 
-                // Mitigated / Invalidated if an H1 candle closes completely through the OB
                 val invalidatingCandle = closed.firstOrNull { c ->
                     c.epoch > existing.identifiedEpoch &&
                         if (existing.direction == "RISE") c.close < existing.low
@@ -1035,9 +1219,7 @@ savePositions()
                 syncPrimaryOrderBlock(symbol)
                 saveOrderBlockState(symbol)
             }
-// END DerivConnectionService.kt — PART 9 OF 14
 
-// START DerivConnectionService.kt — PART 10 OF 14
             val (highs, lows) = confirmedSwings(closed)
             if (highs.size < 2 || lows.size < 2) return
 
@@ -1048,7 +1230,6 @@ savePositions()
             var latestUnconfirmedSweepEp = 0L
             var newObAdded = false
 
-            // Scan all candles within the last 3 days so older unmitigated OBs are never skipped
             for (i in closed.lastIndex downTo 6) {
                 val c = closed[i]
                 if ((closed.last().epoch - c.epoch) > threeDaysSec) break
@@ -1062,7 +1243,6 @@ savePositions()
 
                 val candidateSweeps = mutableListOf<Triple<String, Double, Pair<Int, Double>>>()
 
-                // 1. Sweep of Last 3 Days High -> Bearish Reversal (FALL) — Pure Price Action, No Candle Count Limit
                 if (threeDayHighCandle != null) {
                     val threeDayHigh = threeDayHighCandle.high
                     val highIdx = closed.indexOf(threeDayHighCandle)
@@ -1079,7 +1259,6 @@ savePositions()
                     }
                 }
 
-                // 2. Sweep of Last 3 Days Low -> Bullish Reversal (RISE) — Pure Price Action, No Candle Count Limit
                 if (threeDayLowCandle != null) {
                     val threeDayLow = threeDayLowCandle.low
                     val lowIdx = closed.indexOf(threeDayLowCandle)
@@ -1095,7 +1274,8 @@ savePositions()
                         }
                     }
                 }
-
+// END DerivConnectionService.kt — PART 8 OF 12
+// START DerivConnectionService.kt — PART 9 OF 12
                 for ((h1Direction, sweepLevel, breakAndExtreme) in candidateSweeps) {
                     val sweepCandleIdx = breakAndExtreme.first
                     val sweepExtreme = breakAndExtreme.second
@@ -1140,7 +1320,6 @@ savePositions()
                         "BULLISH REVERSAL (3D LOW SWEEP → BULLISH H1 CHoCH)"
                     }
 
-                    // Update latest confirmed structure telemetry
                     if (breakEpoch >= (h1StructureEpoch[symbol] ?: 0L)) {
                         h1SweepLevel[symbol] = sweepLevel
                         h1SweepTime[symbol] = sweepEpoch
@@ -1159,7 +1338,6 @@ savePositions()
                         }
                     }
 
-                    // Skip if this sweep already has an active or consumed OB
                     if (activeList.any { it.h1SweepEpoch == sweepEpoch || it.identifiedEpoch == breakEpoch }) continue
 
                     val obSearchStart = (sweepCandleIdx - 4).coerceAtLeast(0)
@@ -1214,53 +1392,56 @@ savePositions()
                                 h1BosPrice = breakLevel,
                                 h1BosEpoch = breakEpoch
                             )
-                            }
-}
-val created = foundOb ?: continue
-val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
-for (laterCandle in closed.drop(breakIndex + 1)) {
-if (laterCandle.high >= (created.low - createdBuffer) && laterCandle.low <= (created.high + createdBuffer)) {
-created.touched = true
-created.touchedEpoch = laterCandle.epoch
-created.touchedCandleHigh = laterCandle.high
-created.touchedCandleLow = laterCandle.low
-break
-}
-}
-activeList.add(created)
-newObAdded = true
-}
-}
-if (newObAdded) {
-activeList.sortBy { it.identifiedEpoch }
-syncPrimaryOrderBlock(symbol)
-val primary = orderBlocks[symbol]
-if (primary != null) {
-obStatus[symbol] = if (primary.direction == "FALL") {
-"STAGE 1–3 CONFIRMED · BEARISH REVERSAL 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
-} else {
-"STAGE 1–3 CONFIRMED · BULLISH REVERSAL 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
-}
-}
-freshChochDirection.remove(symbol)
-freshChochEpoch.remove(symbol)
-freshChochPrice.remove(symbol)
-saveOrderBlockState(symbol)
-} else if (activeList.isEmpty() && latestUnconfirmedSweepEp > 0L) {
-h1SweepLevel[symbol] = latestUnconfirmedSweepLvl
-h1SweepTime[symbol] = latestUnconfirmedSweepEp
-h1MarketStructure[symbol] = if (latestUnconfirmedSweepDir == "FALL") "BEARISH 3D SWEEP" else "BULLISH 3D SWEEP"
-h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
-h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
-saveOrderBlockState(symbol)
-}
-if (activeList.any { it.touched }) {
-m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
-}
-}
-}
-// END DerivConnectionService.kt — PART 10 OF 14
-// START DerivConnectionService.kt — PART 11A OF 14
+                        }
+                    }
+
+                    val created = foundOb ?: continue
+                    val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
+                    for (laterCandle in closed.drop(breakIndex + 1)) {
+                        if (laterCandle.high >= (created.low - createdBuffer) && laterCandle.low <= (created.high + createdBuffer)) {
+                            created.touched = true
+                            created.touchedEpoch = laterCandle.epoch
+                            created.touchedCandleHigh = laterCandle.high
+                            created.touchedCandleLow = laterCandle.low
+                            break
+                        }
+                    }
+                    activeList.add(created)
+                    newObAdded = true
+                }
+            }
+
+            if (newObAdded) {
+                activeList.sortBy { it.identifiedEpoch }
+                syncPrimaryOrderBlock(symbol)
+                val primary = orderBlocks[symbol]
+                if (primary != null) {
+                    obStatus[symbol] = if (primary.direction == "FALL") {
+                        "STAGE 1–3 CONFIRMED · BEARISH REVERSAL 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
+                    } else {
+                        "STAGE 1–3 CONFIRMED · BULLISH REVERSAL 1H OB IDENTIFIED (${activeList.size} ACTIVE)"
+                    }
+                }
+                freshChochDirection.remove(symbol)
+                freshChochEpoch.remove(symbol)
+                freshChochPrice.remove(symbol)
+                saveOrderBlockState(symbol)
+            } else if (activeList.isEmpty() && latestUnconfirmedSweepEp > 0L) {
+                h1SweepLevel[symbol] = latestUnconfirmedSweepLvl
+                h1SweepTime[symbol] = latestUnconfirmedSweepEp
+                h1MarketStructure[symbol] = if (latestUnconfirmedSweepDir == "FALL") "BEARISH 3D SWEEP" else "BULLISH 3D SWEEP"
+                h1ChochLevel.remove(symbol); h1ChochTime.remove(symbol)
+                h1BosLevel.remove(symbol); h1BosTime.remove(symbol)
+                saveOrderBlockState(symbol)
+            }
+
+            if (activeList.any { it.touched }) {
+                m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
+            }
+        }
+    }
+// END DerivConnectionService.kt — PART 9 OF 12
+// START DerivConnectionService.kt — PART 10 OF 12
     private fun evaluateFreshM15Choch(symbol: String, candles: List<DerivApiClient.Candle>) {
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
         if (activeList.isEmpty() || candles.size < 4) return
@@ -1319,8 +1500,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     anyStateChanged = true
                 }
             }
-// END PART 11A
-// START DerivConnectionService.kt — PART 11B OF 14
+
             val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
             if (!ob.touched && lockedTouchEpoch > lastTradeExitEpoch) {
                 ob.touched = true
@@ -1406,8 +1586,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             saveOrderBlockState(symbol)
         }
     }
-// END PART 11B
-// START DerivConnectionService.kt — PART 11C OF 14
+
     private fun evaluateOriginalEntries(symbol: String, quote: Double) {
         if (!autoTradingEnabled || !accountConnected || quote <= 0.0) return
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
@@ -1481,361 +1660,23 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
             auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
         }
-
         ob.consumed = true
-        consumedEngineSignals.add(setupKey)
-        activeList.remove(ob)
-        freshChochDirection.remove(symbol)
-        freshChochEpoch.remove(symbol)
-        freshChochPrice.remove(symbol)
-        syncPrimaryOrderBlock(symbol)
-
-        obStatus[symbol] = if (activeList.isNotEmpty()) {
-            "STAGE 6 EXECUTED · ${activeList.size} UNMITIGATED 1H OB STILL ACTIVE"
-        } else {
-            "STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
-        }
-        saveOrderBlockState(symbol)
-        savePositions()
-    }
-// END DerivConnectionService.kt — PART 11 OF 14
-// START DerivConnectionService.kt — PART 12A OF 14
-    private fun openPosition(
-        symbol: String, direction: String, role: String, stake: Double,
-        originalId: String = "",
-        entryMssDirection: String = "", entryMssCloseEpoch: Long = 0L,
-        entryChochDirection: String = "", entryChochCloseEpoch: Long = 0L,
-        entryMssPrice: Double = 0.0, entryChochPrice: Double = 0.0,
-        entryLastCandleClosePrice: Double = 0.0,
-        entryLastCandleCloseEpoch: Long = 0L,
-        engineType: String = ""
-    ): Boolean {
-        val roundedStake = roundStake(stake)
-        if (!accountConnected || !roundedStake.isFinite() || roundedStake <= 0.0) return false
-        val localId = UUID.randomUUID().toString()
-        val p = Position(localId, symbol, direction, role, roundedStake, originalId, engineType).apply {
-            this.initialStake = roundedStake
-            this.entryMssDirection = entryMssDirection
-            this.entryMssCloseEpoch = entryMssCloseEpoch
-            this.entryChochDirection = entryChochDirection
-            this.entryChochCloseEpoch = entryChochCloseEpoch
-            this.entryMssPrice = entryMssPrice
-            this.entryChochPrice = entryChochPrice
-            this.entryLastCandleClosePrice = entryLastCandleClosePrice
-            this.entryLastCandleCloseEpoch = entryLastCandleCloseEpoch
-        }
-        synchronized(positions) {
-            val alreadyOccupied = positions.values.any {
-                it.symbol == symbol &&
-                    it.status != "CLOSED" &&
-                    !it.status.startsWith("ERROR") &&
-                    it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") &&
-                    (role == "ORIGINAL" || it.role == role)
-            }
-            if (alreadyOccupied) return false
-            p.status = "REQUESTING PROPOSAL"
-            positions[localId] = p
-        }
-        val req = ++requestCounter
-        pendingRequests[req] = localId
-        val contractType = if (direction == "RISE") "CALL" else "PUT"
-        val proposal = JSONObject()
-            .put("proposal", 1)
-            .put("amount", roundStake(roundedStake))
-            .put("basis", "stake")
-            .put("contract_type", contractType)
-            .put("currency", accountCurrency)
-            .put("duration", 3)
-            .put("duration_unit", "h")
-            .put("underlying_symbol", symbol)
-            .put("req_id", req)
-
-        if (!client.send(proposal)) {
-            pendingRequests.remove(req)
-            positions.remove(localId)
-            return false
-        }
-        savePositions()
-        return true
-    }
-
-    private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
-        synchronized(orderBlocks) {
-            val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
-            targetSymbols.forEach { sym ->
-                val hasActive = positions.values.any { pos ->
-                    pos.symbol == sym && (pos.status == "OPEN" || pos.status == "CLOSING")
-                }
-                if (hasActive) {
-                    orderBlocks[sym]?.let { ob ->
-                        val setupKey = "$sym|${ob.direction}|${ob.originEpoch}|${ob.h1SweepEpoch}"
-                        var changed = false
-                        if (!ob.consumed) {
-                            ob.consumed = true
-                            changed = true
-                        }
-                        if (consumedEngineSignals.add(setupKey)) changed = true
-                        if (changed) {
-                            activeOrderBlocksByIndex[sym]?.remove(ob)
-                            syncPrimaryOrderBlock(sym)
-                            saveOrderBlockState(sym)
-                            savePositions()
-                        }
-                    }
-                }
-            }
-        }
-    }
-// END PART 12A
-// START DerivConnectionService.kt — PART 12B OF 14
-    // =========================================================================
-    // PERSISTENCE (SINGLE WRITER IN SERVICE)
-    // =========================================================================
-    private fun serializeOrderBlock(ob: OrderBlockState): JSONObject = JSONObject()
-        .put("direction", ob.direction)
-        .put("low", ob.low)
-        .put("high", ob.high)
-        .put("identifiedEpoch", ob.identifiedEpoch)
-        .put("originEpoch", ob.originEpoch)
-        .put("setupMode", ob.setupMode)
-        .put("marketStructure", ob.marketStructure)
-        .put("h1SweepPrice", ob.h1SweepPrice)
-        .put("h1SweepEpoch", ob.h1SweepEpoch)
-        .put("h1ChochPrice", ob.h1ChochPrice)
-        .put("h1ChochEpoch", ob.h1ChochEpoch)
-        .put("h1BosPrice", ob.h1BosPrice)
-        .put("h1BosEpoch", ob.h1BosEpoch)
-        .put("touched", ob.touched)
-        .put("touchedEpoch", ob.touchedEpoch)
-        .put("touchedCandleHigh", ob.touchedCandleHigh)
-        .put("touchedCandleLow", ob.touchedCandleLow)
-        .put("m15SwingPrice", ob.m15SwingPrice)
-        .put("m15SwingEpoch", ob.m15SwingEpoch)
-        .put("entryObLow", ob.entryObLow)
-        .put("entryObHigh", ob.entryObHigh)
-        .put("entryObEpoch", ob.entryObEpoch)
-        .put("m15ObTouched", ob.m15ObTouched)
-        .put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
-        .put("chochEpoch", ob.chochEpoch)
-        .put("chochPrice", ob.chochPrice)
-        .put("chochClosePrice", ob.chochClosePrice)
-        .put("entryPrice", ob.entryPrice)
-        .put("entryEpoch", ob.entryEpoch)
-        .put("consumed", ob.consumed)
-        .put("invalidated", ob.invalidated)
-// END PART 12B
-// START DerivConnectionService.kt — PART 12C OF 14
-    private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
-        val savedStructure = j.optString("marketStructure")
-        val savedMode = j.optString("setupMode", "REVERSAL")
-        if (savedStructure.isBlank() || savedMode != "REVERSAL" || savedStructure.contains("CONTINUATION")) return null
-        return OrderBlockState(
-            direction = j.getString("direction"),
-            low = j.getDouble("low"),
-            high = j.getDouble("high"),
-            identifiedEpoch = j.getLong("identifiedEpoch"),
-            originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
-            setupMode = savedMode,
-            marketStructure = savedStructure,
-            h1SweepPrice = j.optDouble("h1SweepPrice", 0.0),
-            h1SweepEpoch = j.optLong("h1SweepEpoch", 0L),
-            h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
-            h1ChochEpoch = j.optLong("h1ChochEpoch", 0L),
-            h1BosPrice = j.optDouble("h1BosPrice", 0.0),
-            h1BosEpoch = j.optLong("h1BosEpoch", 0L),
-            touched = j.optBoolean("touched", false),
-            touchedEpoch = j.optLong("touchedEpoch", 0L),
-            touchedCandleHigh = j.optDouble("touchedCandleHigh", 0.0),
-            touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
-            m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
-            m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
-            entryObLow = j.optDouble("entryObLow", 0.0),
-            entryObHigh = j.optDouble("entryObHigh", 0.0),
-            entryObEpoch = j.optLong("entryObEpoch", 0L),
-            m15ObTouched = j.optBoolean("m15ObTouched", false),
-            m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
-            chochEpoch = j.optLong("chochEpoch", 0L),
-            chochPrice = j.optDouble("chochPrice", 0.0),
-            chochClosePrice = j.optDouble("chochClosePrice", 0.0),
-            entryPrice = j.optDouble("entryPrice", 0.0),
-            entryEpoch = j.optLong("entryEpoch", 0L),
-            consumed = j.optBoolean("consumed", false),
-            invalidated = j.optBoolean("invalidated", false)
-        )
-    }
-
-    fun saveOrderBlockState(symbol: String) {
-        syncPrimaryOrderBlock(symbol)
-        val ob = orderBlocks[symbol]
-        val list = activeOrderBlocksByIndex[symbol].orEmpty().filter { !it.consumed && !it.invalidated }
-        val e = obPrefs.edit()
-        if (ob == null) {
-            e.remove("ob_state_$symbol")
-        } else {
-            e.putString("ob_state_$symbol", serializeOrderBlock(ob).toString())
-        }
-        if (list.isEmpty()) {
-            e.remove("ob_list_$symbol")
-        } else {
-            val arr = JSONArray()
-            list.forEach { arr.put(serializeOrderBlock(it)) }
-            e.putString("ob_list_$symbol", arr.toString())
-        }
-        e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
-            .putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
-            .putLong("choch_epoch_$symbol", freshChochEpoch[symbol] ?: 0L)
-            .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
-            .commit()
-    }
-// END DerivConnectionService.kt — PART 12 OF 14
-// START DerivConnectionService.kt — PART 13A OF 14
-    private fun loadOrderBlockStates() {
-        orderBlocks.clear()
-        activeOrderBlocksByIndex.clear()
-        invalidatedSweepEpochs.clear()
-        indexes.forEach { symbol ->
-            val restoredList = mutableListOf<OrderBlockState>()
-            val rawList = obPrefs.getString("ob_list_$symbol", null)
-            if (!rawList.isNullOrBlank()) {
-                try {
-                    val arr = JSONArray(rawList)
-                    for (i in 0 until arr.length()) {
-                        deserializeOrderBlock(arr.getJSONObject(i))?.let {
-                            if (!it.consumed && !it.invalidated) restoredList.add(it)
-                        }
-                    }
-                } catch (_: Exception) {
-                    obPrefs.edit().remove("ob_list_$symbol").apply()
-                }
-            } else {
-                val raw = obPrefs.getString("ob_state_$symbol", null)
-                if (!raw.isNullOrBlank()) {
-                    try {
-                        deserializeOrderBlock(JSONObject(raw))?.let {
-                            if (!it.consumed && !it.invalidated) restoredList.add(it)
-                        }
-                    } catch (_: Exception) {
-                        obPrefs.edit().remove("ob_state_$symbol").apply()
-                    }
-                }
-            }
-            if (restoredList.isNotEmpty()) {
-                activeOrderBlocksByIndex[symbol] = restoredList
-                syncPrimaryOrderBlock(symbol)
-            }
-            obPrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
-            obPrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
-            obPrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
-            obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
-        }
-    }
-// END PART 13A
-// START DerivConnectionService.kt — PART 13B OF 14
-    fun savePositions() {
-        val array = JSONArray()
-        positions.values.forEach { p ->
-            array.put(JSONObject()
-                .put("id", p.localId).put("symbol", p.symbol).put("direction", p.direction)
-                .put("role", p.role).put("stake", p.stake).put("original", p.originalId)
-                .put("engineType", p.engineType)
-                .put("contract", p.contractId).put("profit", p.profit).put("status", p.status)
-                .put("closedAt", p.closedAt)
-                .put("expiryEpoch", p.expiryEpoch)
-                .put("openedAtEpoch", p.openedAtEpoch)
-                .put("originalSignalDirection", p.originalSignalDirection)
-                .put("entryMssDirection", p.entryMssDirection)
-                .put("entryMssCloseEpoch", p.entryMssCloseEpoch)
-                .put("entryChochDirection", p.entryChochDirection)
-                .put("entryChochCloseEpoch", p.entryChochCloseEpoch)
-                .put("entryMssPrice", p.entryMssPrice)
-                .put("entryChochPrice", p.entryChochPrice)
-                .put("entryLastCandleClosePrice", p.entryLastCandleClosePrice)
-                .put("entryLastCandleCloseEpoch", p.entryLastCandleCloseEpoch)
-                .put("executionEpoch", p.executionEpoch)
-                .put("trailingActivated", p.trailingActivated)
-                .put("trailingPeakPercent", p.trailingPeakPercent)
-                .put("trailingStopPercent", p.trailingStopPercent)
-                .put("trailingClosePending", p.trailingClosePending)
-                .put("trailingCloseRejected", p.trailingCloseRejected)
-                .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice)
-                .put("trailingCloseAttempts", p.trailingCloseAttempts)
-                .put("scale20Triggered", p.scale20Triggered)
-                .put("scale40Triggered", p.scale40Triggered)
-                .put("scale60Triggered", p.scale60Triggered)
-                .put("initialStake", p.initialStake)
-                .put("exitPrice", p.exitPrice)
-                .put("auditStage1Text", p.auditStage1Text)
-                .put("auditStage2Text", p.auditStage2Text)
-                .put("auditStage3Text", p.auditStage3Text)
-                .put("auditStage4Text", p.auditStage4Text)
-                .put("auditStage5Text", p.auditStage5Text))
-        }
-        tradePrefs.edit()
-            .putString("positions", array.toString())
-            .putStringSet("consumed_engine_signals", consumedEngineSignals.toSet())
-            .commit()
-    }
-// END PART 13B
-// START DerivConnectionService.kt — PART 13C OF 14
-    private fun loadPositions() {
-        consumedEngineSignals.clear()
-        consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
-        val raw = tradePrefs.getString("positions", "") ?: return
-        try {
-            val array = JSONArray(raw)
-            for (i in 0 until array.length()) {
-                val o = array.getJSONObject(i)
-                val p = Position(
-                    o.getString("id"), o.getString("symbol"), o.getString("direction"),
-                    o.getString("role"), o.getDouble("stake"), o.optString("original"), o.optString("engineType", "")
-                ).apply {
-                    contractId = o.optLong("contract")
-                    profit = o.optDouble("profit")
-                    status = o.optString("status", "OPEN")
-                    closedAt = o.optLong("closedAt", 0L)
-                    expiryEpoch = o.optLong("expiryEpoch", 0L)
-                    openedAtEpoch = o.optLong("openedAtEpoch", 0L)
-                    originalSignalDirection = o.optString("originalSignalDirection", "")
-                    entryMssDirection = o.optString("entryMssDirection", "")
-                    entryMssCloseEpoch = o.optLong("entryMssCloseEpoch", 0L)
-                    entryChochDirection = o.optString("entryChochDirection", "")
-                    entryChochCloseEpoch = o.optLong("entryChochCloseEpoch", 0L)
-                    entryMssPrice = o.optDouble("entryMssPrice", 0.0)
-                    entryChochPrice = o.optDouble("entryChochPrice", 0.0)
-                    entryLastCandleClosePrice = o.optDouble("entryLastCandleClosePrice", 0.0)
-                    entryLastCandleCloseEpoch = o.optLong("entryLastCandleCloseEpoch", 0L)
-                    executionEpoch = o.optLong("executionEpoch", openedAtEpoch)
-                    trailingActivated = o.optBoolean("trailingActivated", false)
-                    trailingPeakPercent = o.optDouble("trailingPeakPercent", 0.0)
-                    trailingStopPercent = o.optDouble("trailingStopPercent", 0.0)
-                    trailingClosePending = o.optBoolean("trailingClosePending", false)
-                    trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
-                    trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
-                    trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
-                    scale20Triggered = o.optBoolean("scale20Triggered", false)
-                    scale40Triggered = o.optBoolean("scale40Triggered", false)
-                    scale60Triggered = o.optBoolean("scale60Triggered", false)
-                    initialStake = o.optDouble("initialStake", o.getDouble("stake"))
-                    exitPrice = o.optDouble("exitPrice", 0.0)
-                    auditStage1Text = o.optString("auditStage1Text", "")
-                    auditStage2Text = o.optString("auditStage2Text", "")
-                    auditStage3Text = o.optString("auditStage3Text", "")
-                    auditStage4Text = o.optString("auditStage4Text", "")
-                    auditStage5Text = o.optString("auditStage5Text", "")
-                }
-                positions[p.localId] = p
-                if (p.contractId > 0 && p.status != "CLOSED" && accountConnected &&
-                    client.getAccountType()?.equals(executionMode, true) == true
-                ) subscribePosition(p.contractId)
-            }
-        } catch (_: Exception) { }
-    }
-// END DerivConnectionService.kt — PART 13 OF 14
-
-// START DerivConnectionService.kt — PART 14 OF 14
-    // =========================================================================
-    // LIFECYCLE, WAKELOCK, NETWORK RECOVERY & TRADE VIBRATION ALERTS
-    // =========================================================================
+consumedEngineSignals.add(setupKey)
+activeList.remove(ob)
+freshChochDirection.remove(symbol)
+freshChochEpoch.remove(symbol)
+freshChochPrice.remove(symbol)
+syncPrimaryOrderBlock(symbol)
+obStatus[symbol] = if (activeList.isNotEmpty()) {
+"STAGE 6 EXECUTED · ${activeList.size} UNMITIGATED 1H OB STILL ACTIVE"
+} else {
+"STAGE 6 EXECUTED (${ob.setupMode}) · SCANNING NEXT SETUP"
+}
+saveOrderBlockState(symbol)
+savePositions()
+}
+// END DerivConnectionService.kt — PART 10 OF 12
+// START DerivConnectionService.kt — PART 12 OF 12
     private fun acquireWakeLock() {
         try {
             if (wakeLock?.isHeld != true) {
@@ -2060,11 +1901,11 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
     private fun buildNotification(statusText: String): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
-flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-}
-val pendingIntent = PendingIntent.getActivity(
-this, 0, openAppIntent,
-PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 )
 val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 Notification.Builder(this, CHANNEL_ID)
@@ -2090,4 +1931,4 @@ const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_R
 const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
 }
 }
-// END DerivConnectionService.kt — PART 14 OF 14
+// END DerivConnectionService.kt — PART 12 OF 12
