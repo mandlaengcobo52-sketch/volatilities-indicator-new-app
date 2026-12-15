@@ -444,14 +444,13 @@ class DerivConnectionService : Service() {
                         vibrate = false
                     )
                 }
-                activityCallback?.onDisconnected()
+            activityCallback?.onDisconnected()
             }
-            
-
-    fun attachActivity(callback: DerivApiClient.Callback) {
-        activityCallback = callback
+        })
     }
 
+    fun attachActivity(callback: DerivApiClient.Callback) {
+        
     fun detachActivity(callback: DerivApiClient.Callback) {
         if (activityCallback === callback) {
             activityCallback = null
