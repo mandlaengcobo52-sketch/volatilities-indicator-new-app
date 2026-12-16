@@ -2049,7 +2049,7 @@ class MainActivity : Activity() {
             connectionService?.setAutoTrading(autoTradingEnabled)
             render()
         })
-                sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal · 1% Stake · 3H · +20/40/60% Scale)") {})
+        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal · 1% Stake · 3H · +30/40/50% Scale)") {})              
         sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% · +10% Step)") {})
         sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
         sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
