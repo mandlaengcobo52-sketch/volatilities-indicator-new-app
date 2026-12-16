@@ -595,20 +595,20 @@ class DerivConnectionService : Service() {
                     position.status = "PROPOSAL FAILED"
                     return
                 }
-                if (position.role == "ENDS_OUTSIDE") {
+                                if (position.role == "ENDS_OUTSIDE") {
                     val payout = proposalObj.optDouble("payout", 0.0)
                     val profitPct = if (position.stake > 0.0) ((payout - position.stake) / position.stake) * 100.0 else 0.0
                     val attempt = position.trailingCloseAttempts
                     val currentOffset = position.trailingCloseFloorPrice
-                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 50.0) > 2.5) {
-                        val ratio = (50.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
+                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 150.0) > 4.0) {
+                        val ratio = (150.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
                         val nextOffset = (currentOffset * ratio).coerceAtLeast(0.0001)
                         position.trailingCloseAttempts = attempt + 1
                         position.trailingCloseFloorPrice = nextOffset
                         val dec = when (position.symbol) { "R_10", "R_25" -> 3; "R_50" -> 4; else -> 2 }
                         val bHigh = String.format(Locale.US, "+%.${dec}f", nextOffset)
                         val bLow = String.format(Locale.US, "-%.${dec}f", nextOffset)
-                        position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +50% PROFIT)"
+                        position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +150% PROFIT)"
                         val retryReq = ++requestCounter
                         pendingRequests[retryReq] = localId
                         val retryProposal = JSONObject()
@@ -841,21 +841,24 @@ savePositions()
     }
 // END DerivConnectionService.kt — PART 5 OF 12
 // START DerivConnectionService.kt — PART 6 OF 12
-        private fun trailingActivationPercent(role: String): Double = when (role) {
-        "SCALE_20", "SCALE_30", "SCALE_40" -> 10.0
-        "ENDS_OUTSIDE" -> 60.0
+    private fun isEndsOutsidePosition(position: Position): Boolean =
+        position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
+
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
+        role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40" -> 10.0
+        isEndsOutside || role == "ENDS_OUTSIDE" -> 60.0
         else -> 20.0
     }
 
-    private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL"): Double {
+    private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
-        val activation = trailingActivationPercent(role)
+        val activation = trailingActivationPercent(role, isEndsOutside)
         if (peakPercent < activation) return 0.0
         if (role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40") {
             val completedSteps = floor((peakPercent - 10.0) / 10.0).toInt().coerceAtLeast(0)
             return completedSteps * 10.0
         }
-        if (role == "ENDS_OUTSIDE") {
+        if (isEndsOutside || role == "ENDS_OUTSIDE") {
             val completedSteps = floor((peakPercent - 60.0) / 10.0).toInt().coerceAtLeast(0)
             return (completedSteps * 10.0) + 50.0
         }
@@ -963,31 +966,34 @@ savePositions()
             }
         }
     }
-private fun evaluateContractTrailingStop(position: Position) {
-        if (position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE") return
+    private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
             position.trailingClosePending || !position.canSell) return
-            
+
         val nowEpoch = System.currentTimeMillis() / 1000L
         if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
 
         val currentPercent = (position.profit / position.stake) * 100.0
-        if (!currentPercent.isFinite() || currentPercent > 97.5) return
+        val isEndsOutside = isEndsOutsidePosition(position)
+        val maxAllowedPct = if (isEndsOutside) 155.0 else 97.5
+        val hardTpTriggerPct = if (isEndsOutside) 145.0 else 92.0
+        val hardTpFloorPct = if (isEndsOutside) 140.0 else 90.0
+        if (!currentPercent.isFinite() || currentPercent > maxAllowedPct) return
 
         if (position.profit > 0.0 && position.role == "ORIGINAL") {
             evaluateProfitPyramiding(position, currentPercent, nowEpoch)
         }
 
-        if (currentPercent >= 92.0 && position.profit > 0.0) {
+        if (currentPercent >= hardTpTriggerPct && position.profit > 0.0) {
             position.trailingActivated = true
             if (currentPercent > position.trailingPeakPercent) position.trailingPeakPercent = currentPercent
-            position.trailingStopPercent = 90.0
+            position.trailingStopPercent = hardTpFloorPct
             position.trailingCloseAttempts += 1
             position.trailingClosePending = true
             position.status = "CLOSING"
             val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3
-            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * 1.90)
+            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * (1.0 + (hardTpFloorPct / 100.0)))
             position.trailingCloseFloorPrice = minimumPayout
             savePositions()
             val req = ++requestCounter
@@ -1001,13 +1007,20 @@ private fun evaluateContractTrailingStop(position: Position) {
             return
         }
 
-                val activationPct = trailingActivationPercent(position.role)
+        val activationPct = trailingActivationPercent(position.role, isEndsOutside)
         if (!position.trailingActivated) {
             if (currentPercent < activationPct) return
             position.trailingActivated = true
             position.trailingPeakPercent = currentPercent
-            position.trailingStopPercent = trailingProtectionPercent(currentPercent, position.role)
+            position.trailingStopPercent = trailingProtectionPercent(currentPercent, position.role, isEndsOutside)
         }
+
+        if (currentPercent > position.trailingPeakPercent) {
+            position.trailingPeakPercent = currentPercent
+            position.trailingCloseRejected = false
+            position.trailingCloseAttempts = 0
+        }
+        position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent, position.role, isEndsOutside)
 
         if (currentPercent > position.trailingPeakPercent) {
             position.trailingPeakPercent = currentPercent
@@ -1730,7 +1743,7 @@ return sent
                 entryChochPrice = ob.chochPrice,
                 entryLastCandleClosePrice = quote,
                 entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
-                engineType = "ENDS_OUTSIDE_3%_CAP_50%_PROFIT"
+                engineType = "ENDS_OUTSIDE_3%_CAP_150%_PROFIT"
             )
             if (endsSubmitted) {
                 positions.values.firstOrNull { it.originalId == originalId && it.role == "ENDS_OUTSIDE" }?.apply {
@@ -1739,7 +1752,7 @@ return sent
                     auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
                     auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
                     auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
-                    auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +50% PROFIT AT EXPIRY)"
+                    auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +150% PROFIT AT EXPIRY)"
                 }
             }
         }
