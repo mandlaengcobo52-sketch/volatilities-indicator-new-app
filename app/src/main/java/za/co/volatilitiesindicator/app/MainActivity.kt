@@ -2015,17 +2015,18 @@ class MainActivity : Activity() {
                 text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
                 setTextColor(if (p.profit >= 0) green else red)
             }
-            tradeTrailViews[p.localId]?.apply {
+                        tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
+                val triggerLabel = if (p.role == "SCALE_20" || p.role == "SCALE_40") "+10.0%" else "+20.0%"
                 if (p.trailingActivated) {
                     setTextColor(green)
-                    text = "Trailing Stop: ON (Triggered @ +20.0% · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
+                    text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
                 } else {
                     setTextColor(yellow)
-                    text = "Trailing Stop: ON · Waiting trigger at +20.0% profit"
+                    text = "Trailing Stop: ON · Waiting trigger at $triggerLabel profit"
                 }
-            }
-        }
+                        }
+    }
     }
 // END CHUNK 11 OF 14
 
