@@ -826,7 +826,7 @@ savePositions()
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake) return
         val parentOriginalId = position.originalId.ifBlank { position.localId }
 
-        if (!position.scale20Triggered && currentPercent >= 20.0) {
+                if (!position.scale20Triggered && currentPercent >= 30.0) {
             position.scale20Triggered = true
             savePositions()
             val submitted = openPosition(
@@ -843,11 +843,11 @@ savePositions()
                 entryChochPrice = position.entryChochPrice,
                 entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
                 entryLastCandleCloseEpoch = nowEpoch,
-                engineType = "SCALE_IN_+20%"
+                engineType = "SCALE_IN_+30%"
             )
             if (submitted) {
                 positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_20" }?.apply {
-                    auditStage1Text = "PYRAMID SCALE-IN (+20% PROFIT TRIGGERED ON ORIGINAL)"
+                    auditStage1Text = "PYRAMID SCALE-IN (+30% PROFIT TRIGGERED ON ORIGINAL)"
                     auditStage2Text = position.auditStage1Text
                     auditStage3Text = position.auditStage3Text
                     auditStage4Text = position.auditStage4Text
@@ -855,8 +855,7 @@ savePositions()
                 }
                 savePositions()
             }
-        }
-
+                }
         if (!position.scale40Triggered && currentPercent >= 40.0) {
             position.scale40Triggered = true
             savePositions()
