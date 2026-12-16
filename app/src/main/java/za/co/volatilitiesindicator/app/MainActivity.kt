@@ -2014,9 +2014,9 @@ class MainActivity : Activity() {
                 text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
                 setTextColor(if (p.profit >= 0) green else red)
             }
-                        tradeTrailViews[p.localId]?.apply {
+            tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-                val triggerLabel = if (p.role == "SCALE_20" || p.role == "SCALE_40" || p.role == "SCALE_60") "+10.0%" else "+20.0%"
+                val triggerLabel = if (p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40") "+10.0%" else "+20.0%"
 
                 if (p.trailingActivated) {
                     setTextColor(green)
@@ -2050,7 +2050,7 @@ class MainActivity : Activity() {
             connectionService?.setAutoTrading(autoTradingEnabled)
             render()
         })
-        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (Reversal · 1% Stake · 3H · +30/40/50% Scale)") {})              
+        sCard.addView(settingRow("Strategy Engine", "6-Stage H1/M15 (1% Orig + 3% Ends Outside · +20/30/40% Scale)") {})
         sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% · +10% Step)") {})
         sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
         sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
