@@ -335,9 +335,9 @@ class DerivConnectionService : Service() {
                 availableDerivAccounts = accounts
                 activityCallback?.onAccountsLoaded(accounts)
             }
-
-            override fun onConnected(accountId: String, accountType: String) {
+                        override fun onConnected(accountId: String, accountType: String) {
                 val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
+                val wasAlreadyConnected = accountConnected && activeAccountId == accountId && executionMode == connectedMode
                 if (connectedMode != executionMode || activeAccountId != accountId) {
                     activeAccountId = accountId
                     switchExecutionMode(connectedMode, forceReload = true)
@@ -348,16 +348,18 @@ class DerivConnectionService : Service() {
                 client.requestBalance()
                 client.requestOpenTrades()
                 m15CandlesByIndex.forEach { (symbol, candles) -> evaluateFreshM15Choch(symbol, candles) }
-                postSystemNotification(
-                    page = "Accounts",
-                    title = "Deriv account connected",
-                    body = "$accountId ($connectedMode) is connected.",
-                    notifId = (System.currentTimeMillis() % 90000L).toInt() + 7500,
-                    vibrate = false
-                )
+                if (!wasAlreadyConnected) {
+                    postSystemNotification(
+                        page = "Accounts",
+                        title = "Deriv account connected",
+                        body = "$accountId ($connectedMode) is connected.",
+                        notifId = 7501,
+                        vibrate = false
+                    )
+                }
                 activityCallback?.onConnected(accountId, accountType)
-            }
-
+                        }
+                        
             override fun onBalance(balance: Double, currency: String) {
                 availableBalance = balance
                 accountCurrency = currency
@@ -489,17 +491,15 @@ class DerivConnectionService : Service() {
         if (intent?.action == ACTION_HEARTBEAT) {
             val nowSec = System.currentTimeMillis() / 1000L
             val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
-            val ticksStale = newestTick <= 0L || (nowSec - newestTick) > 45L
-            if (!accountConnected || !client.isConnected() || ticksStale) {
+            val ticksStale = newestTick > 0L && (nowSec - newestTick) > 120L
+            if (!accountConnected || !client.isConnected()) {
                 if (!client.isConnecting()) {
-                    if (ticksStale && client.isConnected()) {
-                        client.disconnectAccount()
-                        serviceHandler.postDelayed({ reconnectStoredSessionIfAllowed() }, 800L)
-                    } else {
-                        reconnectStoredSessionIfAllowed()
-                    }
+                    reconnectStoredSessionIfAllowed()
                 }
+            } else if (ticksStale && !client.isConnecting()) {
+                client.requestHistoricalCandles()
             } else {
+                
                 client.refreshHistoricalCandles()
                 positions.values
                     .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
