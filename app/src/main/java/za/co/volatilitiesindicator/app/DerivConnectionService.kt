@@ -958,12 +958,12 @@ savePositions()
             }
         }
     }
-
-    private fun evaluateContractTrailingStop(position: Position) {
+private fun evaluateContractTrailingStop(position: Position) {
+        if (position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE") return
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
             position.trailingClosePending || !position.canSell) return
-
+            
         val nowEpoch = System.currentTimeMillis() / 1000L
         if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
 
