@@ -923,7 +923,7 @@ savePositions()
             }
         }
 
-            
+    }     
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
