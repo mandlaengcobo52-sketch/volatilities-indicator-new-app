@@ -2798,18 +2798,19 @@ class MainActivity : Activity() {
             render()
         }
         }
-    private fun notificationCategoryColor(title: String, message: String): Int {
+        private fun notificationCategoryColor(title: String, message: String): Int {
         val combined = "$title $message".uppercase(Locale.US)
         return when {
             combined.contains("EXECUTED") || combined.contains("EXECUTION") -> green
-            combined.contains("CLOSED") || combined.contains("CLOSING") -> red
+            combined.contains("CLOSED") || combined.contains("CLOSING") -> {
+                if (combined.contains("FINAL P/L: +")) green else red
+            }
             combined.contains("INVALIDATED") || combined.contains("INVALIDATION") -> red
             combined.contains("DISCONNECT") -> Color.rgb(255, 152, 0)
             combined.contains("CONNECT") -> blue
             else -> yellow
         }
-    }
-
+        }
     private fun showNotificationsDialog() {
         loadNotifications()
         val unreadList = notifications.filter { !it.optBoolean("read", false) }
