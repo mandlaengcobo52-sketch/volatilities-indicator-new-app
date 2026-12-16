@@ -2014,15 +2014,13 @@ class MainActivity : Activity() {
                 text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
                 setTextColor(if (p.profit >= 0) green else red)
             }
-                        tradeTrailViews[p.localId]?.apply {
+                    tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-                if (p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE") {
-                    setTextColor(cyan)
-                    text = "Trailing Stop: OFF · Holding to 3H expiry (+50.0% target)"
-                    return@apply
+                val triggerLabel = when (p.role) {
+                    "SCALE_20", "SCALE_30", "SCALE_40" -> "+10.0%"
+                    "ENDS_OUTSIDE" -> "+60.0%"
+                    else -> "+20.0%"
                 }
-                val triggerLabel = if (p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40") "+10.0%" else "+20.0%"
-
                 if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
