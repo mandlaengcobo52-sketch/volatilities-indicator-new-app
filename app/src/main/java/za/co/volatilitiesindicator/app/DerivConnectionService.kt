@@ -803,21 +803,21 @@ savePositions()
     }
 // END DerivConnectionService.kt — PART 5 OF 12
 // START DerivConnectionService.kt — PART 6 OF 12
-        private fun trailingActivationPercent(role: String): Double =
-        if (role == "SCALE_20" || role == "SCALE_40") 10.0 else 20.0
+    private fun trailingActivationPercent(role: String): Double =
+        if (role == "SCALE_20" || role == "SCALE_40" || role == "SCALE_60") 10.0 else 20.0
 
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL"): Double {
         if (!peakPercent.isFinite()) return 0.0
         val activation = trailingActivationPercent(role)
         if (peakPercent < activation) return 0.0
-        if (role == "SCALE_20" || role == "SCALE_40") {
+        if (role == "SCALE_20" || role == "SCALE_40" || role == "SCALE_60") {
             val completedSteps = floor((peakPercent - 10.0) / 10.0).toInt().coerceAtLeast(0)
             return completedSteps * 10.0
         }
         val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
         return (completedSteps * 10.0) + 10.0
     }
-
+    
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!canOpenNewTradeByPolicy()) return
@@ -887,7 +887,7 @@ savePositions()
             }
         }
 
-        if (!position.scale60Triggered && currentPercent >= 60.0) {
+            if (!position.scale60Triggered && currentPercent >= 50.0) {
             val execEp = position.executionEpoch.takeIf { it > 0L } ?: position.openedAtEpoch
             val expEp = position.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + 10800L else 0L
             val remainingSeconds = if (expEp > 0L) (expEp - nowEpoch) else 0L
@@ -908,11 +908,11 @@ savePositions()
                     entryChochPrice = position.entryChochPrice,
                     entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
                     entryLastCandleCloseEpoch = nowEpoch,
-                    engineType = "SCALE_IN_+60%_(>=90M_LEFT)"
+                    engineType = "SCALE_IN_+50%_(>=90M_LEFT)"
                 )
                 if (submitted) {
                     positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_60" }?.apply {
-                        auditStage1Text = "PYRAMID SCALE-IN (+60% PROFIT · ${remainingSeconds / 60L}M TO EXPIRY)"
+                        auditStage1Text = "PYRAMID SCALE-IN (+50% PROFIT · ${remainingSeconds / 60L}M TO EXPIRY)"
                         auditStage2Text = position.auditStage1Text
                         auditStage3Text = position.auditStage3Text
                         auditStage4Text = position.auditStage4Text
@@ -922,8 +922,8 @@ savePositions()
                 }
             }
         }
-    }
 
+            
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
