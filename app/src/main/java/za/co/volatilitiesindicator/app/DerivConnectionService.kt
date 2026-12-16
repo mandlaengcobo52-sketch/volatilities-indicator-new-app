@@ -990,15 +990,17 @@ savePositions()
             savePositions()
             val req = ++requestCounter
             pendingRequests[req] = position.localId
-            if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
+                        if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
                 pendingRequests.remove(req)
                 position.trailingClosePending = false
                 position.status = "OPEN"
                 savePositions()
             }
         }
+    }
 
     fun closeRunningPosition(localId: String): Boolean {
+        
         val position = positions[localId] ?: return false
         if (!accountConnected || position.contractId <= 0L || !position.canSell || position.status != "OPEN") {
             return false
