@@ -11,7 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
+import android.net.Uri 
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -2014,8 +2014,13 @@ class MainActivity : Activity() {
                 text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
                 setTextColor(if (p.profit >= 0) green else red)
             }
-            tradeTrailViews[p.localId]?.apply {
+                        tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
+                if (p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE") {
+                    setTextColor(cyan)
+                    text = "Trailing Stop: OFF · Holding to 3H expiry (+50.0% target)"
+                    return@apply
+                }
                 val triggerLabel = if (p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40") "+10.0%" else "+20.0%"
 
                 if (p.trailingActivated) {
