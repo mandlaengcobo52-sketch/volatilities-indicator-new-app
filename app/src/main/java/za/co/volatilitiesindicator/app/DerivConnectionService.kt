@@ -803,8 +803,17 @@ savePositions()
     }
 // END DerivConnectionService.kt — PART 5 OF 12
 // START DerivConnectionService.kt — PART 6 OF 12
-    private fun trailingProtectionPercent(peakPercent: Double): Double {
-        if (!peakPercent.isFinite() || peakPercent < 20.0) return 0.0
+        private fun trailingActivationPercent(role: String): Double =
+        if (role == "SCALE_20" || role == "SCALE_40") 10.0 else 20.0
+
+    private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL"): Double {
+        if (!peakPercent.isFinite()) return 0.0
+        val activation = trailingActivationPercent(role)
+        if (peakPercent < activation) return 0.0
+        if (role == "SCALE_20" || role == "SCALE_40") {
+            val completedSteps = floor((peakPercent - 10.0) / 10.0).toInt().coerceAtLeast(0)
+            return completedSteps * 10.0
+        }
         val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
         return (completedSteps * 10.0) + 10.0
     }
@@ -953,11 +962,12 @@ savePositions()
             return
         }
 
+                val activationPct = trailingActivationPercent(position.role)
         if (!position.trailingActivated) {
-            if (currentPercent < 20.0) return
+            if (currentPercent < activationPct) return
             position.trailingActivated = true
             position.trailingPeakPercent = currentPercent
-            position.trailingStopPercent = trailingProtectionPercent(currentPercent)
+            position.trailingStopPercent = trailingProtectionPercent(currentPercent, position.role)
         }
 
         if (currentPercent > position.trailingPeakPercent) {
@@ -965,17 +975,16 @@ savePositions()
             position.trailingCloseRejected = false
             position.trailingCloseAttempts = 0
         }
-        position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent)
+        position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent, position.role)
         savePositions()
 
-        if (position.profit > 0.0 && currentPercent > 0.0 &&
-            currentPercent <= position.trailingStopPercent &&
+        if (currentPercent <= position.trailingStopPercent &&
             currentPercent < position.trailingPeakPercent) {
             position.trailingCloseAttempts += 1
             position.trailingClosePending = true
             position.status = "CLOSING"
-            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3
-            val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(1.0)
+            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3 || position.trailingStopPercent <= 0.0
+            val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(0.0)
             val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
             position.trailingCloseFloorPrice = minimumPayout
             savePositions()
@@ -988,7 +997,6 @@ savePositions()
                 savePositions()
             }
         }
-    }
 
     fun closeRunningPosition(localId: String): Boolean {
         val position = positions[localId] ?: return false
