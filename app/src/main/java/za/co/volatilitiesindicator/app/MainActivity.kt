@@ -372,7 +372,7 @@ class MainActivity : Activity() {
             }
         }
 
-        override fun onConnected(accountId: String, accountType: String) {
+                override fun onConnected(accountId: String, accountType: String) {
             runOnUiThread {
                 val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
                 executionMode = connectedMode
@@ -381,19 +381,18 @@ class MainActivity : Activity() {
                 accountConnected = true
                 accountLabel = nextLabel
                 syncFromService()
-                if (!wasAlreadyConnected) {
-                    addNotification("Accounts", "Deriv account connected", "$accountLabel is connected.")
-                }
                 if (platformUserRole == "investor" || platformUserRole == "trader") {
                     selectedTab = "Trade"
                 }
-                toast("Deriv $executionMode account connected.")
-                if (!inAccountSubPage) {
-                    activeScrollView = null
-                    render()
+                if (!wasAlreadyConnected) {
+                    toast("Deriv $executionMode account connected.")
+                    if (!inAccountSubPage) {
+                        activeScrollView = null
+                        render()
+                    }
                 }
             }
-        }
+                }
                 override fun onBalance(balance: Double, currency: String) {
             runOnUiThread {
                 val currencyChanged = accountCurrency != currency
