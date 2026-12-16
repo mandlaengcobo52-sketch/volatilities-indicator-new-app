@@ -841,9 +841,11 @@ savePositions()
     }
 // END DerivConnectionService.kt — PART 5 OF 12
 // START DerivConnectionService.kt — PART 6 OF 12
-    private fun trailingActivationPercent(role: String): Double =
-    
-        if (role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40") 10.0 else 20.0
+        private fun trailingActivationPercent(role: String): Double = when (role) {
+        "SCALE_20", "SCALE_30", "SCALE_40" -> 10.0
+        "ENDS_OUTSIDE" -> 60.0
+        else -> 20.0
+    }
 
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL"): Double {
         if (!peakPercent.isFinite()) return 0.0
@@ -853,10 +855,13 @@ savePositions()
             val completedSteps = floor((peakPercent - 10.0) / 10.0).toInt().coerceAtLeast(0)
             return completedSteps * 10.0
         }
+        if (role == "ENDS_OUTSIDE") {
+            val completedSteps = floor((peakPercent - 60.0) / 10.0).toInt().coerceAtLeast(0)
+            return (completedSteps * 10.0) + 50.0
+        }
         val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
         return (completedSteps * 10.0) + 10.0
     }
-
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!canOpenNewTradeByPolicy()) return
