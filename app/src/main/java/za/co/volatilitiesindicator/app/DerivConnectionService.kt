@@ -201,6 +201,7 @@ class DerivConnectionService : Service() {
         var trailingCloseFloorPrice: Double = 0.0,
         var trailingCloseAttempts: Int = 0,
         var scale20Triggered: Boolean = false,
+        var scale30Triggered: Boolean = false,
         var scale40Triggered: Boolean = false,
         var scale60Triggered: Boolean = false,
         var initialStake: Double = stake,
@@ -584,14 +585,48 @@ class DerivConnectionService : Service() {
         }
 
         when (json.optString("msg_type")) {
-            "proposal" -> {
+                        "proposal" -> {
                 if (localId == null) return
                 pendingRequests.remove(reqId)
-                val proposalId = json.optJSONObject("proposal")?.optString("id", "").orEmpty()
+                val proposalObj = json.optJSONObject("proposal")
+                val proposalId = proposalObj?.optString("id", "").orEmpty()
                 val position = positions[localId] ?: return
-                if (proposalId.isBlank()) {
+                if (proposalId.isBlank() || proposalObj == null) {
                     position.status = "PROPOSAL FAILED"
                     return
+                }
+                if (position.role == "ENDS_OUTSIDE") {
+                    val payout = proposalObj.optDouble("payout", 0.0)
+                    val profitPct = if (position.stake > 0.0) ((payout - position.stake) / position.stake) * 100.0 else 0.0
+                    val attempt = position.trailingCloseAttempts
+                    val currentOffset = position.trailingCloseFloorPrice
+                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 50.0) > 2.5) {
+                        val ratio = (50.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
+                        val nextOffset = (currentOffset * ratio).coerceAtLeast(0.0001)
+                        position.trailingCloseAttempts = attempt + 1
+                        position.trailingCloseFloorPrice = nextOffset
+                        val dec = when (position.symbol) { "R_10", "R_25" -> 3; "R_50" -> 4; else -> 2 }
+                        val bHigh = String.format(Locale.US, "+%.${dec}f", nextOffset)
+                        val bLow = String.format(Locale.US, "-%.${dec}f", nextOffset)
+                        position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +50% PROFIT)"
+                        val retryReq = ++requestCounter
+                        pendingRequests[retryReq] = localId
+                        val retryProposal = JSONObject()
+                            .put("proposal", 1)
+                            .put("amount", roundStake(position.stake))
+                            .put("basis", "stake")
+                            .put("contract_type", "EXPIRYMISS")
+                            .put("barrier", bHigh)
+                            .put("barrier2", bLow)
+                            .put("currency", accountCurrency)
+                            .put("duration", 3)
+                            .put("duration_unit", "h")
+                            .put("underlying_symbol", position.symbol)
+                            .put("req_id", retryReq)
+                        if (client.send(retryProposal)) return
+                    }
+                    position.trailingCloseAttempts = 0
+                    position.trailingCloseFloorPrice = 0.0
                 }
                 position.status = "BUYING"
                 val buyReq = ++requestCounter
@@ -601,7 +636,7 @@ class DerivConnectionService : Service() {
                     .put("price", roundStake(position.stake))
                     .put("req_id", buyReq)
                 client.send(buy)
-            }
+                        }
             "buy" -> {
                 if (localId == null) return
                 pendingRequests.remove(reqId)
@@ -662,8 +697,10 @@ class DerivConnectionService : Service() {
                     val direction = when (c.optString("contract_type", "").uppercase(Locale.US)) {
                         "CALL" -> "RISE"
                         "PUT" -> "FALL"
+                        "EXPIRYMISS", "EXPIRYMISSE" -> "ENDS OUTSIDE"
                         else -> continue
-                    }
+                                        }
+                                        
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
                     val existing = positions.values.firstOrNull { it.contractId == id }
                     val portfolioExpiry = c.optLong("date_expiry", 0L)
@@ -726,11 +763,12 @@ savePositions()
         if (position == null) {
             val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
             if (symbol !in indexes) return
-            val direction = when (contract.optString("contract_type", "").uppercase(Locale.US)) {
+                        val direction = when (contract.optString("contract_type", "").uppercase(Locale.US)) {
                 "CALL" -> "RISE"
                 "PUT" -> "FALL"
+                "EXPIRYMISS", "EXPIRYMISSE" -> "ENDS OUTSIDE"
                 else -> return
-            }
+                        }
             val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
                 ?: contract.optLong("date_start", 0L).takeIf { it > 0L } ?: 0L
             val buyPrice = contract.optDouble("buy_price", 0.0)
@@ -902,28 +940,123 @@ savePositions()
                     originalId = parentOriginalId,
                     entryMssDirection = position.entryMssDirection,
                     entryMssCloseEpoch = position.entryMssCloseEpoch,
-                    entryChochDirection = position.entryChochDirection,
-                    entryChochCloseEpoch = position.entryChochCloseEpoch,
-                    entryMssPrice = position.entryMssPrice,
-                    entryChochPrice = position.entryChochPrice,
-                    entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
-                    entryLastCandleCloseEpoch = nowEpoch,
-                    engineType = "SCALE_IN_+50%_(>=90M_LEFT)"
-                )
-                if (submitted) {
-                    positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_60" }?.apply {
-                        auditStage1Text = "PYRAMID SCALE-IN (+50% PROFIT · ${remainingSeconds / 60L}M TO EXPIRY)"
-                        auditStage2Text = position.auditStage1Text
-                        auditStage3Text = position.auditStage3Text
-                        auditStage4Text = position.auditStage4Text
-                        auditStage5Text = position.auditStage5Text
-                    }
-                    savePositions()
+    private fun trailingActivationPercent(role: String): Double =
+        if (role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40") 10.0 else 20.0
+
+    private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL"): Double {
+        if (!peakPercent.isFinite()) return 0.0
+        val activation = trailingActivationPercent(role)
+        if (peakPercent < activation) return 0.0
+        if (role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40") {
+            val completedSteps = floor((peakPercent - 10.0) / 10.0).toInt().coerceAtLeast(0)
+            return completedSteps * 10.0
+        }
+        val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
+        return (completedSteps * 10.0) + 10.0
+    }
+
+    private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
+        if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
+        if (!canOpenNewTradeByPolicy()) return
+
+        val baseStake = roundStake(position.initialStake.takeIf { it > 0.0 } ?: position.stake)
+        if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake) return
+        val parentOriginalId = position.originalId.ifBlank { position.localId }
+
+        if (!position.scale20Triggered && currentPercent >= 20.0) {
+            position.scale20Triggered = true
+            savePositions()
+            val submitted = openPosition(
+                symbol = position.symbol,
+                direction = position.direction,
+                role = "SCALE_20",
+                stake = baseStake,
+                originalId = parentOriginalId,
+                entryMssDirection = position.entryMssDirection,
+                entryMssCloseEpoch = position.entryMssCloseEpoch,
+                entryChochDirection = position.entryChochDirection,
+                entryChochCloseEpoch = position.entryChochCloseEpoch,
+                entryMssPrice = position.entryMssPrice,
+                entryChochPrice = position.entryChochPrice,
+                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
+                entryLastCandleCloseEpoch = nowEpoch,
+                engineType = "SCALE_IN_+20%"
+            )
+            if (submitted) {
+                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_20" }?.apply {
+                    auditStage1Text = "PYRAMID SCALE-IN (+20% PROFIT TRIGGERED ON ORIGINAL)"
+                    auditStage2Text = position.auditStage1Text
+                    auditStage3Text = position.auditStage3Text
+                    auditStage4Text = position.auditStage4Text
+                    auditStage5Text = position.auditStage5Text
                 }
+                savePositions()
             }
         }
 
-    }     
+        if (!position.scale30Triggered && currentPercent >= 30.0) {
+            position.scale30Triggered = true
+            savePositions()
+            val submitted = openPosition(
+                symbol = position.symbol,
+                direction = position.direction,
+                role = "SCALE_30",
+                stake = baseStake,
+                originalId = parentOriginalId,
+                entryMssDirection = position.entryMssDirection,
+                entryMssCloseEpoch = position.entryMssCloseEpoch,
+                entryChochDirection = position.entryChochDirection,
+                entryChochCloseEpoch = position.entryChochCloseEpoch,
+                entryMssPrice = position.entryMssPrice,
+                entryChochPrice = position.entryChochPrice,
+                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
+                entryLastCandleCloseEpoch = nowEpoch,
+                engineType = "SCALE_IN_+30%"
+            )
+            if (submitted) {
+                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_30" }?.apply {
+                    auditStage1Text = "PYRAMID SCALE-IN (+30% PROFIT TRIGGERED ON ORIGINAL)"
+                    auditStage2Text = position.auditStage1Text
+                    auditStage3Text = position.auditStage3Text
+                    auditStage4Text = position.auditStage4Text
+                    auditStage5Text = position.auditStage5Text
+                }
+                savePositions()
+            }
+        }
+
+        if (!position.scale40Triggered && currentPercent >= 40.0) {
+            position.scale40Triggered = true
+            savePositions()
+            val submitted = openPosition(
+                symbol = position.symbol,
+                direction = position.direction,
+                role = "SCALE_40",
+                stake = baseStake,
+                originalId = parentOriginalId,
+                entryMssDirection = position.entryMssDirection,
+                entryMssCloseEpoch = position.entryMssCloseEpoch,
+                entryChochDirection = position.entryChochDirection,
+                entryChochCloseEpoch = position.entryChochCloseEpoch,
+                entryMssPrice = position.entryMssPrice,
+                entryChochPrice = position.entryChochPrice,
+                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
+                entryLastCandleCloseEpoch = nowEpoch,
+                engineType = "SCALE_IN_+40%"
+            )
+            if (submitted) {
+                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_40" }?.apply {
+                    auditStage1Text = "PYRAMID SCALE-IN (+40% PROFIT TRIGGERED ON ORIGINAL)"
+                    auditStage2Text = position.auditStage1Text
+                    auditStage3Text = position.auditStage3Text
+                    auditStage4Text = position.auditStage4Text
+                    auditStage5Text = position.auditStage5Text
+                }
+                savePositions()
+            }
+        }
+    }
+
     private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
@@ -1665,13 +1798,43 @@ return sent
         val st2Name = "$dirWord H1 CHoCH"
         val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
         fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
-        positions.values.firstOrNull { it.originalId == originalId }?.apply {
+                positions.values.firstOrNull { it.originalId == originalId && it.role == "ORIGINAL" }?.apply {
             initialStake = stake
             auditStage1Text = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
             auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
             auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
             auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
             auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
+        }
+
+        val endsOutsideStake = roundStake(dailyCapital * 0.03)
+        if (endsOutsideStake > 0.0 && availableBalance + 0.000001 >= (stake + endsOutsideStake)) {
+            val endsSubmitted = openPosition(
+                symbol = symbol,
+                direction = "ENDS OUTSIDE",
+                role = "ENDS_OUTSIDE",
+                stake = endsOutsideStake,
+                originalId = originalId,
+                entryMssDirection = ob.marketStructure,
+                entryMssCloseEpoch = ob.originEpoch,
+                entryChochDirection = ob.direction,
+                entryChochCloseEpoch = ob.chochEpoch,
+                entryMssPrice = ob.low,
+                entryChochPrice = ob.chochPrice,
+                entryLastCandleClosePrice = quote,
+                entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
+                engineType = "ENDS_OUTSIDE_3%_CAP_50%_PROFIT"
+            )
+            if (endsSubmitted) {
+                positions.values.firstOrNull { it.originalId == originalId && it.role == "ENDS_OUTSIDE" }?.apply {
+                    initialStake = endsOutsideStake
+                    auditStage1Text = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
+                    auditStage2Text = "2. $st2Name @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
+                    auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
+                    auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+                    auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +50% PROFIT AT EXPIRY)"
+                }
+            }
         }
         ob.consumed = true
 consumedEngineSignals.add(setupKey)
@@ -1728,7 +1891,11 @@ savePositions()
         }
         val req = ++requestCounter
         pendingRequests[req] = localId
-        val contractType = if (direction == "RISE") "CALL" else "PUT"
+        val contractType = when {
+            role == "ENDS_OUTSIDE" || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
+            direction == "RISE" -> "CALL"
+            else -> "PUT"
+        }
         val proposal = JSONObject()
             .put("proposal", 1)
             .put("amount", roundStake(roundedStake))
@@ -1739,6 +1906,23 @@ savePositions()
             .put("duration_unit", "h")
             .put("underlying_symbol", symbol)
             .put("req_id", req)
+        if (contractType == "EXPIRYMISS") {
+            val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
+            val defaultPct = when (symbol) {
+                "R_10" -> 0.0020
+                "R_25" -> 0.0045
+                "R_50" -> 0.0090
+                "R_75" -> 0.0140
+                else -> 0.0180
+            }
+            val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
+            p.trailingCloseFloorPrice = initialOffset
+            p.trailingCloseAttempts = 1
+            val dec = when (symbol) { "R_10", "R_25" -> 3; "R_50" -> 4; else -> 2 }
+            proposal.put("barrier", String.format(Locale.US, "+%.${dec}f", initialOffset))
+            proposal.put("barrier2", String.format(Locale.US, "-%.${dec}f", initialOffset))
+        }
+        
 
         if (!client.send(proposal)) {
             pendingRequests.remove(req)
@@ -1944,6 +2128,7 @@ savePositions()
                 .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice)
                 .put("trailingCloseAttempts", p.trailingCloseAttempts)
                 .put("scale20Triggered", p.scale20Triggered)
+                .put("scale30Triggered", p.scale30Triggered)
                 .put("scale40Triggered", p.scale40Triggered)
                 .put("scale60Triggered", p.scale60Triggered)
                 .put("initialStake", p.initialStake)
@@ -1996,6 +2181,7 @@ trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
 trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
 trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
+scale30Triggered = o.optBoolean("scale30Triggered", false)
 scale40Triggered = o.optBoolean("scale40Triggered", false)
 scale60Triggered = o.optBoolean("scale60Triggered", false)
 initialStake = o.optDouble("initialStake", o.getDouble("stake"))
