@@ -2016,7 +2016,8 @@ class MainActivity : Activity() {
             }
                         tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-                val triggerLabel = if (p.role == "SCALE_20" || p.role == "SCALE_40") "+10.0%" else "+20.0%"
+                val triggerLabel = if (p.role == "SCALE_20" || p.role == "SCALE_40" || p.role == "SCALE_60") "+10.0%" else "+20.0%"
+
                 if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
