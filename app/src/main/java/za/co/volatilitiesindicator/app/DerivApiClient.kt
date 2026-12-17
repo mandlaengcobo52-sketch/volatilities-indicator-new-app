@@ -124,7 +124,7 @@ class DerivApiClient(
     private var reconnectScheduled = false
     private var reconnectAttempt = 0
 // END DerivApiClient.kt — PART 2 OF 12
-    // START DerivApiClient.kt — PART 3 OF 12
+// START DerivApiClient.kt — PART 3 OF 12
     fun connectWithAccessToken(
         token: String,
         accountType: String,
@@ -175,18 +175,22 @@ class DerivApiClient(
                 callback.onError("Unable to load Deriv accounts: ${e.message ?: "network error"}")
                 scheduleReconnect()
             }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
+         override fun onResponse(call: okhttp3.Call, response: Response) {                       
                 response.use { res ->
                     if (manuallyDisconnected || accountManuallyDisconnected) return
                     val body = res.body?.string().orEmpty()
-                    if (!res.isSuccessful) {
+                     if (!res.isSuccessful) {
                         val message = formatApiError(res.code, body)
+                        if (res.code == 401 || res.code == 403) {
+                            openLegacyAuthorizeWebSocket(token)
+                            return
+                        }
                         callback.onError("Deriv account request failed: $message")
                         scheduleReconnect()
                         return
-                    }
-                    try {
+                                        }
+                                        
+                             try {
                         handleAccountsResponse(JSONObject(body))
                     } catch (e: Exception) {
                         callback.onError("Invalid Deriv accounts response: ${e.message ?: "invalid response"}")
@@ -397,6 +401,100 @@ class DerivApiClient(
                 callback.onError("Deriv WebSocket error: $message")
                 callback.onDisconnected()
                 if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
+            }
+        })
+    }
+    private fun openLegacyAuthorizeWebSocket(token: String) {
+        if (manuallyDisconnected || accountManuallyDisconnected) return
+        connecting = true
+        connectingStartedAt = System.currentTimeMillis()
+        connected = false
+        callback.onConnecting("Authorizing Deriv token on WebSocket...")
+
+        val wsUrl = "wss://" + listOf("ws", "derivws", "com").joinToString(".") + "/websockets/v3?app_id=1089"
+        val request = Request.Builder().url(wsUrl).build()
+        webSocket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(socket: WebSocket, response: Response) {
+                if (manuallyDisconnected || accountManuallyDisconnected) {
+                    socket.close(1000, "Manual disconnect")
+                    return
+                }
+                socket.send(JSONObject().put("authorize", token).toString())
+            }
+
+            override fun onMessage(socket: WebSocket, text: String) {
+                if (webSocket !== socket) return
+                lastAuthenticatedMessageAt = System.currentTimeMillis()
+                val json = try { JSONObject(text) } catch (_: Exception) { return }
+                if (json.has("error")) {
+                    val err = json.optJSONObject("error")?.optString("message", "Authorization failed") ?: "Authorization failed"
+                    accountManuallyDisconnected = true
+                    connecting = false
+                    connected = false
+                    callback.onError("Deriv token invalid or expired ($err). Please sign in again.")
+                    callback.onDisconnected()
+                    try { socket.close(1000, "Auth failed") } catch (_: Exception) {}
+                    return
+                }
+                if (json.optString("msg_type") == "authorize") {
+                    val auth = json.optJSONObject("authorize") ?: return
+                    val loginId = auth.optString("loginid", "").trim()
+                    val isVirtual = auth.optInt("is_virtual", 0) == 1
+                    accountType = if (isVirtual) "DEMO" else "REAL"
+                    accountId = loginId
+                    preferredAccountId = loginId
+
+                    val acctList = auth.optJSONArray("account_list")
+                    if (acctList != null) {
+                        val infos = mutableListOf<DerivAccountInfo>()
+                        for (i in 0 until acctList.length()) {
+                            val item = acctList.optJSONObject(i) ?: continue
+                            val id = item.optString("loginid", "").trim()
+                            val type = if (item.optInt("is_virtual", 0) == 1) "DEMO" else "REAL"
+                            val curr = item.optString("currency", "USD").trim().uppercase().ifBlank { "USD" }
+                            if (id.isNotEmpty()) infos.add(DerivAccountInfo(id, type, curr))
+                        }
+                        availableAccounts = infos
+                        callback.onAccountsLoaded(infos)
+                    }
+
+                    connecting = false
+                    connected = true
+                    reconnectScheduled = false
+                    reconnectAttempt = 0
+                    callback.onConnected(loginId, accountType)
+                    startHeartbeat()
+                    requestBalance(socket)
+                    requestHistoricalCandles()
+                    return
+                }
+                handleWebSocketMessage(text)
+            }
+
+            override fun onClosing(socket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
+            }
+
+            override fun onClosed(socket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
+                webSocket = null
+                callback.onDisconnected()
+            }
+
+            override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
+                webSocket = null
+                callback.onError("Deriv WebSocket error: ${t.message ?: "connection failed"}")
+                callback.onDisconnected()
             }
         })
     }
