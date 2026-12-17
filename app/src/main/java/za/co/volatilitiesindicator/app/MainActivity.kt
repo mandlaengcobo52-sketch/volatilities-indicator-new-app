@@ -386,9 +386,10 @@ class MainActivity : Activity() {
                 }
                 if (!wasAlreadyConnected) {
                     toast("Deriv $executionMode account connected.")
-                }
-                if (!inAccountSubPage) {
-                    render()
+                    if (!inAccountSubPage) {
+                        activeScrollView = null
+                        render()
+                    }
                 }
             }
                 }
@@ -414,34 +415,33 @@ class MainActivity : Activity() {
                 }
             }
                 }
-                override fun onTick(symbol: String, quote: Double, epoch: Long) {
+        override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
-                val wasFeedOffline = !marketFeedConnected
                 latestPrices[symbol] = quote
                 marketFeedConnected = true
                 connectionService?.orderBlocks?.get(symbol)?.let { orderBlocks[symbol] = it }
                 if (selectedTab == "Home") {
-                    if (wasFeedOffline) {
-                        render()
-                    } else {
-                        updateIndexCardLive(symbol)
-                    }
+                    updateIndexCardLive(symbol)
                 }
             }
         }
 
         override fun onCandles(symbol: String, candles: List<DerivApiClient.Candle>) {
             runOnUiThread {
-                val hadNoCandles = candlesByIndex[symbol].isNullOrEmpty()
                 candlesByIndex[symbol] = candles
-                marketFeedConnected = true
                 syncFromService()
                 if (selectedTab == "Home") {
-                    if (hadNoCandles) {
-                        render()
-                    } else {
-                        updateIndexCardLive(symbol)
-                    }
+                    updateIndexCardLive(symbol)
+                }
+            }
+        }
+
+        override fun onM15Candles(symbol: String, candles: List<DerivApiClient.Candle>) {
+            runOnUiThread {
+                m15CandlesByIndex[symbol] = candles
+                syncFromService()
+                if (selectedTab == "Home") {
+                    updateIndexCardLive(symbol)
                 }
             }
         }
@@ -450,21 +450,18 @@ class MainActivity : Activity() {
             runOnUiThread {
                 val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
                     message.contains("520") ||
-                    message.contains("timeout", ignoreCase = true) ||
-                    message.contains("timed out", ignoreCase = true) ||
-                    message.contains("invalid symbol", ignoreCase = true)
+                    message.contains("timeout", ignoreCase = true)
                 if (isActivityVisible && !isTransientRetry) {
                     toast("${displayIndexName(symbol)}: $message")
                 }
             }
-                }
+        }
+
         override fun onError(message: String) {
             runOnUiThread {
                 val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
                     message.contains("reconnect", ignoreCase = true) ||
-                    message.contains("520") ||
-                    message.contains("timeout", ignoreCase = true) ||
-                    message.contains("timed out", ignoreCase = true)
+                    message.contains("520")
                 if (isActivityVisible && !isTransientRetry) {
                     toast(message)
                 }
@@ -2017,14 +2014,13 @@ class MainActivity : Activity() {
                 text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
                 setTextColor(if (p.profit >= 0) green else red)
             }
-                tradeTrailViews[p.localId]?.apply {
+                    tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-                val triggerLabel = when {
-                    p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
-                    p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE" -> "+60.0%"
+                val triggerLabel = when (p.role) {
+                    "SCALE_20", "SCALE_30", "SCALE_40" -> "+10.0%"
+                    "ENDS_OUTSIDE" -> "+60.0%"
                     else -> "+20.0%"
                 }
-                
                 if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
