@@ -1193,12 +1193,12 @@ class DerivConnectionService : Service() {
     }
         private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
 
-    private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+        private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
         if ((System.currentTimeMillis() / 1000L) - serviceBootEpochSec < 20L) {
             obStatus[symbol] = "INVALIDATED · $reason"
             return
         }
-                val label = when (position.symbol) {
+        val indexLabel = when (symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
             "R_50" -> "VIX 50"
@@ -1214,8 +1214,8 @@ class DerivConnectionService : Service() {
             "JD50" -> "JUMP 50"
             "JD75" -> "JUMP 75"
             "JD100" -> "JUMP 100"
-            else -> position.symbol
-                }
+            else -> symbol
+        }
         val title = "⚠️ $indexLabel · SETUP INVALIDATED"
         val body = "[$stageLabel] $reason"
         obStatus[symbol] = "INVALIDATED · $reason"
