@@ -86,7 +86,7 @@ class MainActivity : Activity() {
     private var accountsBalanceView: TextView? = null
     private var lastRenderedRunningCount = -1
     private var lastRenderedClosedCount = -1
-        private var marketFeedConnected = false
+    private var marketFeedConnected = false
     private var accountConnected = false
     private var accountLabel = "Not connected"
     private var balanceLabel = "Balance unavailable"
@@ -1747,7 +1747,7 @@ render()
                 }
             }
 
-            // 3. Dual H1 CHoCH Lines — Blue
+                        // 3. Dual H1 CHoCH Lines — Blue
             listOf(bullChochLvl to bullChochEp, bearChochLvl to bearChochEp).forEach { (lvl, ep) ->
                 if (lvl > 0.0 && ep > 0L) {
                     val candleX = epochToX(ep)
@@ -1755,16 +1755,85 @@ render()
                     val cy = priceToY(lvl)
                     canvas.drawLine(startX, cy, padLeft + plotW, cy, chochPaint)
                     labelPaint.color = Color.rgb(33, 150, 243)
-                    livePriceBadgePaint.color = bgCol
-livePriceTextPaint.color = txtCol
-canvas.drawRoundRect(bRect, dp(4).toFloat(), dp(4).toFloat(), livePriceBadgePaint)
-val label = formatPrice(symbol, priceVal)
-val textBaseline = topY + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
-canvas.drawText(label, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
-}
-livePriceBadgePaint.color = Color.rgb(255, 214, 0)
-livePriceTextPaint.color = Color.BLACK
-}
+                    canvas.drawCircle(candleX, cy, dp(3).toFloat(), labelPaint)
+                }
+            }
+
+            // 4. 15M CHoCH Line & Entry Dot
+            activeObs.forEach { zone ->
+                if (zone.chochEpoch > 0L && zone.chochPrice > 0.0) {
+                    val candleX = epochToX(zone.chochEpoch)
+                    val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
+                    val m15Y = priceToY(zone.chochPrice)
+                    canvas.drawLine(startX, m15Y, padLeft + plotW, m15Y, m15ChochPaint)
+                    labelPaint.color = if (zone.direction == "RISE") Color.rgb(0, 200, 83) else Color.rgb(244, 67, 54)
+                    canvas.drawCircle(candleX, m15Y, dp(3).toFloat(), labelPaint)
+                }
+            }
+
+            // 5. Candlesticks
+            val bodyHalfW = (stepX * 0.34f).coerceAtLeast(1.5f)
+            candles.forEachIndexed { idx, c ->
+                val cx = padLeft + (idx + 0.5f) * stepX
+                val isBull = c.close >= c.open
+                val paint = if (isBull) bullPaint else bearPaint
+                val highY = priceToY(c.high)
+                val lowY = priceToY(c.low)
+                val openY = priceToY(c.open)
+                val closeY = priceToY(c.close)
+                canvas.drawLine(cx, highY, cx, lowY, paint)
+                val top = minOf(openY, closeY)
+                val bot = maxOf(openY, closeY).coerceAtLeast(top + 1.5f)
+                canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
+            }
+
+            // 6. Live Price Line + Right-Side Price Badges
+            val badgeLeft = padLeft + plotW + dp(4).toFloat()
+            val badgeRight = w - dp(6).toFloat()
+            val fm = livePriceTextPaint.fontMetrics
+            val badgeH = (fm.descent - fm.ascent) + dp(3).toFloat()
+
+            val rightTags = ArrayList<Triple<Double, Int, Int>>()
+            if (bullSweepLvl > 0.0 && bullSweepEp > 0L) rightTags.add(Triple(bullSweepLvl, Color.rgb(255, 152, 0), Color.BLACK))
+            if (bearSweepLvl > 0.0 && bearSweepEp > 0L) rightTags.add(Triple(bearSweepLvl, Color.rgb(255, 152, 0), Color.BLACK))
+            if (bullChochLvl > 0.0 && bullChochEp > 0L) rightTags.add(Triple(bullChochLvl, Color.rgb(33, 150, 243), Color.WHITE))
+            if (bearChochLvl > 0.0 && bearChochEp > 0L) rightTags.add(Triple(bearChochLvl, Color.rgb(33, 150, 243), Color.WHITE))
+            bullOb?.let {
+                rightTags.add(Triple(it.high, Color.rgb(0, 200, 83), Color.BLACK))
+                rightTags.add(Triple(it.low, Color.rgb(0, 200, 83), Color.BLACK))
+            }
+            bearOb?.let {
+                rightTags.add(Triple(it.high, Color.rgb(244, 67, 54), Color.WHITE))
+                rightTags.add(Triple(it.low, Color.rgb(244, 67, 54), Color.WHITE))
+            }
+            if (liveQuote > 0.0) {
+                val liveY = priceToY(liveQuote)
+                canvas.drawLine(padLeft, liveY, badgeLeft, liveY, livePricePaint)
+                rightTags.add(Triple(liveQuote, Color.rgb(255, 214, 0), Color.BLACK))
+            }
+
+            val placedRects = ArrayList<android.graphics.RectF>()
+            val sortedTags = rightTags.sortedBy { priceToY(it.first) }
+            for ((priceVal, bgCol, txtCol) in sortedTags) {
+                var topY = (priceToY(priceVal) - badgeH / 2f).coerceIn(padTop, padTop + plotH - badgeH)
+                for (prev in placedRects) {
+                    if (topY < prev.bottom + 2f && (topY + badgeH) > prev.top - 2f) {
+                        topY = (prev.bottom + 2f).coerceAtMost(padTop + plotH - badgeH)
+                    }
+                }
+                val bRect = android.graphics.RectF(badgeLeft, topY, badgeRight, topY + badgeH)
+                placedRects.add(bRect)
+
+                livePriceBadgePaint.color = bgCol
+                livePriceTextPaint.color = txtCol
+                canvas.drawRoundRect(bRect, dp(4).toFloat(), dp(4).toFloat(), livePriceBadgePaint)
+                val label = formatPrice(symbol, priceVal)
+                val textBaseline = topY + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
+                canvas.drawText(label, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
+            }
+            livePriceBadgePaint.color = Color.rgb(255, 214, 0)
+            livePriceTextPaint.color = Color.BLACK
+        }
         }
         private fun showTrade(body: LinearLayout) {
         body.addView(text("RUNNING TRADES", 16f, green, true))
@@ -2544,18 +2613,110 @@ body.addView(sCard)
                             showAdminUserProfile(user)
                         }
                     })
-                    item.addView(space(6))
+                                        item.addView(space(6))
                     item.addView(actionButton("REJECT WITHDRAWAL", false) {
-                        private fun decideInvestmentWithdrawal(inv: JSONObject, decision: String) {
-investmentRequest("admin_demo_withdrawal_decision", mapOf(
-"investment_id" to inv.optString("investment_id"),
-"decision" to decision
-)) {
-toast(it.optString("message", "Withdrawal decision saved."))
-loadAdminInvestments()
-}
+                        investmentRequest("admin_demo_withdrawal_decision", mapOf("investment_id" to inv.optString("investment_id"), "decision" to "reject")) {
+                            toast(it.optString("message", "Withdrawal rejected."))
+                            showAdminUserProfile(user)
                         }
-                        // =========================================================================
+                    })
+                }
+                userInvContainer.addView(item)
+                userInvContainer.addView(space(8))
+            }
+            if (count == 0) {
+                userInvContainer.addView(text("No investments recorded for this user yet.", 13f, muted))
+            }
+        }
+    }
+
+    private fun viewPaymentProof(userId: String, proofType: String) {
+        platformRequest("admin_get_payment_proof", mapOf("user_id" to userId, "proof_type" to proofType)) { res ->
+            if (!res.optBoolean("ok")) {
+                toast(res.optString("message", "No proof uploaded."))
+                return@platformRequest
+            }
+            val mime = res.optString("mime", "")
+            val b64 = res.optString("content", "")
+            val fileName = res.optString("file_name", "proof")
+            if (mime.startsWith("image/") && b64.isNotBlank()) {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val iv = ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(fileName)
+                    .setView(iv)
+                    .setPositiveButton("Close", null)
+                    .show()
+            } else {
+                toast("Proof file on server: $fileName ($mime)")
+            }
+        }
+    }
+
+    private fun loadAdminInvestments() {
+        investmentRequest("admin_investments") { result ->
+            showAdminInvestments(result.optJSONArray("investments") ?: JSONArray())
+        }
+    }
+
+    private fun showAdminInvestments(investments: JSONArray) {
+        val body = accountSubPage("INVESTMENT REQUESTS", "Administrator review of selected plans, growth and withdrawals.")
+        if (investments.length() == 0) body.addView(text("No investment requests found.", 14f, muted))
+        for (i in 0 until investments.length()) {
+            val inv = investments.optJSONObject(i) ?: continue
+            val item = card()
+            item.addView(text(inv.optString("plan_name"), 17f, green, true))
+            addProfileField(item, "User", inv.optString("user_email"))
+            addProfileField(item, "Invested amount", "R${moneyText(inv.optDouble("invested_amount"))}")
+            addProfileField(item, "Plan duration", "${inv.optInt("duration_days")} days (Elapsed: ${inv.optInt("elapsed_days")}d · Remaining: ${inv.optInt("remaining_days")}d)")
+            addProfileField(item, "Investment date", inv.optString("investment_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+            addProfileField(item, "Expiry date", inv.optString("expiry_date").takeUnless { it.isBlank() || it == "null" } ?: "Pending approval")
+            addProfileField(item, "Daily projected growth", "R${moneyText(inv.optDouble("daily_growth_amount"))}")
+            addProfileField(item, "Projected growth to date", "R${moneyText(inv.optDouble("accrued_projected_growth"))}")
+            addProfileField(item, "Current total value", "R${moneyText(inv.optDouble("current_total_value", inv.optDouble("potential_return")))}")
+            addProfileField(item, "Potential projected return", "R${moneyText(inv.optDouble("potential_return"))}")
+            addProfileField(item, "Status", friendlyInvestmentStatus(inv.optString("status")))
+            val wStatus = inv.optString("withdrawal_status").trim()
+            if (wStatus.isNotEmpty() && wStatus != "null") {
+                addProfileField(item, "Withdrawal status", friendlyInvestmentStatus(wStatus))
+                val wAmt = inv.optDouble("withdrawal_amount", 0.0)
+                if (wAmt > 0.0) addProfileField(item, "Requested withdrawal", "R${moneyText(wAmt)}")
+            }
+            if (inv.optString("status") in listOf("PENDING_DEPOSIT", "PENDING_DEMO_DEPOSIT")) {
+                item.addView(space(6))
+                item.addView(actionButton("APPROVE DEPOSIT", true) {
+                    investmentRequest("admin_demo_approve_deposit", mapOf("investment_id" to inv.optString("investment_id"))) {
+                        toast(it.optString("message", "Deposit approved."))
+                        loadAdminInvestments()
+                    }
+                })
+            }
+            if (wStatus in listOf("PENDING_WITHDRAWAL", "PENDING_DEMO_REVIEW")) {
+                item.addView(space(6))
+                item.addView(actionButton("APPROVE WITHDRAWAL", true) { decideInvestmentWithdrawal(inv, "approve") })
+                item.addView(space(6))
+                item.addView(actionButton("REJECT WITHDRAWAL", false) { decideInvestmentWithdrawal(inv, "reject") })
+            }
+            body.addView(item)
+            body.addView(space(10))
+        }
+    }
+
+    private fun decideInvestmentWithdrawal(inv: JSONObject, decision: String) {
+        investmentRequest("admin_demo_withdrawal_decision", mapOf(
+            "investment_id" to inv.optString("investment_id"),
+            "decision" to decision
+        )) {
+            toast(it.optString("message", "Withdrawal decision saved."))
+            loadAdminInvestments()
+        }
+    }
+                    
+    // =========================================================================
     // NOTIFICATIONS & HTTP RETRY HELPERS
     // =========================================================================
     private fun loadNotifications() {
@@ -2806,11 +2967,155 @@ loadAdminInvestments()
             }
         })
     }
-    setStroke(dp(1), stroke)
-cornerRadius = dp(radiusDp).toFloat()
-}
-}
-private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+        // =========================================================================
+    // UI & FORMATTING HELPERS
+    // =========================================================================
+    private fun accountSubPage(title: String, subtitle: String): LinearLayout {
+        inAccountSubPage = true
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pageColor)
+        }
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(24))
+        }
+        body.addView(text(title, 20f, cyan, true))
+        body.addView(text(subtitle, 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(space(10))
+        scroll.addView(body)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val backBar = LinearLayout(this).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+            setBackgroundColor(pageColor)
+        }
+        backBar.addView(actionButton("BACK TO ACCOUNTS", false) {
+            inAccountSubPage = false
+            selectedTab = "Accounts"
+            activeScrollView = null
+            render()
+        })
+        root.addView(backBar)
+        setContentView(root)
+        return body
+    }
+
+    private fun autoTradeButton(): Button {
+        return Button(this).apply {
+            text = if (autoTradingEnabled) "AUTO TRADING: ON" else "AUTO TRADING: OFF"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.BLACK)
+            background = rounded(if (autoTradingEnabled) green else red, if (autoTradingEnabled) green else red, 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener {
+                autoTradingEnabled = !autoTradingEnabled
+                connectionService?.setAutoTrading(autoTradingEnabled)
+                render()
+            }
+        }
+    }
+
+    private fun settingRow(label: String, value: String, onClick: () -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+            addView(text(label, 14f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(value, 13f, ink))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun addProfileField(parent: LinearLayout, label: String, value: String) {
+        parent.addView(text(label.uppercase(Locale.US), 10.5f, green, true))
+        parent.addView(text(value.ifBlank { "Not provided" }, 14f, ink))
+        parent.addView(space(6))
+    }
+
+    private fun authInput(hintText: String, type: Int): EditText {
+        return EditText(this).apply {
+            hint = hintText
+            inputType = type
+            textSize = 15f
+            setTextColor(if (darkInterface) Color.WHITE else Color.BLACK)
+            setHintTextColor(muted)
+            background = rounded(if (darkInterface) Color.rgb(2, 13, 8) else Color.WHITE, lineColor, 10)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+    }
+
+    private fun actionButton(label: String, primary: Boolean = true, action: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            setTextColor(if (primary) Color.WHITE else green)
+            background = rounded(
+                if (primary) green else if (darkInterface) Color.rgb(8, 42, 28) else Color.rgb(235, 247, 241),
+                if (primary) green else if (darkInterface) lineColor else Color.rgb(210, 235, 222),
+                10
+            )
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { action() }
+        }
+    }
+
+    private fun card(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(cardColor, lineColor, 14)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+    }
+
+    private fun pill(label: String, live: Boolean): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (live) Color.BLACK else cyan)
+            background = rounded(if (live) green else Color.WHITE, if (live) green else cyan, 18)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+        }
+    }
+
+    private fun text(value: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView {
+        return TextView(this).apply {
+            text = value
+            textSize = sizeSp
+            setTextColor(color)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+        }
+    }
+
+    private fun divider(): View = View(this).apply {
+        setBackgroundColor(lineColor)
+        layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
+            topMargin = dp(8); bottomMargin = dp(8)
+        }
+    }
+
+    private fun space(dpHeight: Int): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(-1, dp(dpHeight))
+    }
+
+    private fun spaceWidth(dpWidth: Int): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(dpWidth), 1)
+    }
+
+    private fun rounded(fill: Int, stroke: Int, radiusDp: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(fill)
+            setStroke(dp(1), stroke)
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    
 private fun toast(message: String) {
 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 }
