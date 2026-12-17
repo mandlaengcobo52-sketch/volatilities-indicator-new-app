@@ -194,15 +194,18 @@ class DerivApiClient(
                         scheduleReconnect()
                         return
                     }
-                    try {
+                             try {
                         handleAccountsResponse(JSONObject(body))
                     } catch (e: Exception) {
                         callback.onError("Invalid Deriv accounts response: ${e.message ?: "invalid response"}")
                         scheduleReconnect()
                     }
                 }
-                        }
+            }
+        })
+    }
 // END DerivApiClient.kt — PART 3 OF 12
+
 // START DerivApiClient.kt — PART 4 OF 12
     private fun handleAccountsResponse(json: JSONObject) {
         val accounts = mutableListOf<JSONObject>()
