@@ -2476,6 +2476,7 @@ Notification.Builder(this, CHANNEL_ID)
             .setOnlyAlertOnce(true)
             .build()
     }
+}
 
     companion object {
         const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
@@ -2485,4 +2486,5 @@ Notification.Builder(this, CHANNEL_ID)
         const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
         const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
     }
-            }
+        }
+        
