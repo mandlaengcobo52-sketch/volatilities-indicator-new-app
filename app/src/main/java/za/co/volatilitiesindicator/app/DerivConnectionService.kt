@@ -1222,103 +1222,8 @@ class DerivConnectionService : Service() {
             notifId = (System.currentTimeMillis() % 90000L).toInt() + 9000,
             vibrate = false
         )
-    }
-
-    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
-        synchronized(engineLock) {
-            if (candles.size < 10) return
-            val closed = candles.sortedBy { it.epoch }.dropLast(1)
-            if (closed.size < 8) return
-
-            val nowCheckSec = System.currentTimeMillis() / 1000L
-            val activeList = activeOrderBlocksByIndex.getOrPut(symbol) { mutableListOf() }
-            var listChanged = false
-
-            val iter = activeList.iterator()
-            while (iter.hasNext()) {
-                val existing = iter.next()
-                if (existing.consumed || existing.invalidated) {
-                    iter.remove()
-                    listChanged = true
-                    continue
-                }
-                val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
-
-                if ((nowCheckSec - existing.identifiedEpoch) > (72L * 3600L)) {
-                    existing.invalidated = true
-                    if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
-                    reportInvalidation(
-                        symbol,
-                        "$dirWord 1H OB ${existing.low}-${existing.high}",
-                        "Order Block expired (>3 days) without execution"
-                    )
-                    iter.remove()
-                    listChanged = true
-                    continue
-                }
-
-                val invalidatingCandle = closed.firstOrNull { c ->
-                    c.epoch > existing.identifiedEpoch &&
-                        if (existing.direction == "RISE") c.close < existing.low
-                        else c.close > existing.high
-                }
-                if (invalidatingCandle != null) {
-                    existing.invalidated = true
-                    if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
-                    val boundaryDesc = if (existing.direction == "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
-                    reportInvalidation(
-                        symbol,
-                        "$dirWord 1H OB ${existing.low}-${existing.high}",
-                        "H1 candle closed at ${invalidatingCandle.close} ($boundaryDesc)"
-                    )
-                    iter.remove()
-                    listChanged = true
-                }
-            }
-
-            if (listChanged) {
-                syncPrimaryOrderBlock(symbol)
-                saveOrderBlockState(symbol)
-            }
-
-            val (highs, lows) = structuralSwings(closed, radius = 2)
-            if (highs.size < 2 || lows.size < 2) return
-
-            val threeDaysSec = 72L * 3600L
-            val processedSweepKeys = HashSet<String>()
-            var unconfirmedBearLvl = 0.0; var unconfirmedBearEp = 0L
-            var unconfirmedBullLvl = 0.0; var unconfirmedBullEp = 0L
-            var newObAdded = false
-
-            for (i in closed.lastIndex downTo 6) {
-                val c = closed[i]
-                if ((closed.last().epoch - c.epoch) > threeDaysSec) break
-
-                val windowStartEpoch = c.epoch - threeDaysSec
-                val prior3DayCandles = closed.subList(0, i).filter { it.epoch >= windowStartEpoch }
-                if (prior3DayCandles.size < 6) continue
-
-                val threeDayHighCandle = prior3DayCandles.maxByOrNull { it.high }
-                val threeDayLowCandle = prior3DayCandles.minByOrNull { it.low }
-                val candidateSweeps = mutableListOf<Triple<String, Double, Pair<Int, Double>>>()
-
-                if (threeDayHighCandle != null) {
-                    val threeDayHigh = threeDayHighCandle.high
-                    val highIdx = closed.indexOf(threeDayHighCandle)
-                    val firstBreakIdx = (highIdx + 1..i).firstOrNull { idx -> closed[idx].high > threeDayHigh } ?: -1
-                    if (highIdx < i - 1 && firstBreakIdx != -1 && c.high > threeDayHigh) {
-                        val reclaimIdx = (firstBreakIdx..closed.lastIndex).firstOrNull { idx -> closed[idx].close < threeDayHigh }
-                        if (reclaimIdx != null) {
-                            val extremeHigh = (firstBreakIdx..reclaimIdx).maxOf { closed[it].high }
-                            if (closed.drop(reclaimIdx + 1).none { it.close > extremeHigh }) {
-                                candidateSweeps.add(Triple("FALL", threeDayHigh, firstBreakIdx to extremeHigh))
-                            }
-                        }
-                    }
-                }
-
-                
-                    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+    }         
+        private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) {
             if (candles.size < 10) return
             val closed = candles.sortedBy { it.epoch }.dropLast(1)
@@ -2476,7 +2381,6 @@ Notification.Builder(this, CHANNEL_ID)
             .setOnlyAlertOnce(true)
             .build()
     }
-}
 
     companion object {
         const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
