@@ -506,7 +506,6 @@ class DerivConnectionService : Service() {
                 if (!client.isConnecting() && !client.isManuallyDisconnected()) {
                     reconnectStoredSessionIfAllowed()
                 }
-                        }
             } else if (ticksStale && !client.isConnecting()) {
                 client.requestHistoricalCandles()
             } else {
