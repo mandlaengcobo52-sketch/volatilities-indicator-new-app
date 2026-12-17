@@ -176,12 +176,20 @@ class DerivApiClient(
                 scheduleReconnect()
             }
 
-            override fun onResponse(call: okhttp3.Call, response: Response) {
+                        override fun onResponse(call: Call, response: Response) {
                 response.use { res ->
                     if (manuallyDisconnected || accountManuallyDisconnected) return
                     val body = res.body?.string().orEmpty()
                     if (!res.isSuccessful) {
                         val message = formatApiError(res.code, body)
+                        if (res.code == 401 || res.code == 403) {
+                            accountManuallyDisconnected = true
+                            connecting = false
+                            connected = false
+                            callback.onError("Deriv session expired ($message). Tap 'Switch / Reconnect Deriv' to sign in again.")
+                            callback.onDisconnected()
+                            return
+                        }
                         callback.onError("Deriv account request failed: $message")
                         scheduleReconnect()
                         return
@@ -193,9 +201,7 @@ class DerivApiClient(
                         scheduleReconnect()
                     }
                 }
-            }
-        })
-    }
+                        }
 // END DerivApiClient.kt — PART 3 OF 12
 // START DerivApiClient.kt — PART 4 OF 12
     private fun handleAccountsResponse(json: JSONObject) {
