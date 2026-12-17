@@ -2033,10 +2033,10 @@ val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTI
 data = Uri.parse("package:$packageName")
 }
 startActivity(intent)
-} catch (: Throwable) {
-try {
-startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-} catch (: Throwable) { }
+                } catch (_: Throwable) {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (_: Throwable) { }
 }
 })
 }
