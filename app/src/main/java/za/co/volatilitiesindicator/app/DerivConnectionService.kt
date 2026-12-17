@@ -1317,20 +1317,7 @@ class DerivConnectionService : Service() {
                     }
                 }
 
-                if (threeDayLowCandle != null) {
-                    val threeDayLow = threeDayLowCandle.low
-                    val lowIdx = closed.indexOf(threeDayLowCandle)
-                    val firstBreakIdx = (lowIdx + 1..i).firstOrNull { idx -> closed[idx].low < threeDayLow } ?: -1
-                    if (lowIdx < i - 1 && firstBreakIdx != -1 && c.low < threeDayLow) {
-                        val reclaimIdx = (firstBreakIdx..closed.lastIndex).firstOrNull { idx -> closed[idx].close > threeDayLow }
-                        if (reclaimIdx != null) {
-                            val extremeLow = (firstBreakIdx..reclaimIdx).minOf { closed[it].low }
-                            if (closed.drop(reclaimIdx + 1).none { it.close < extremeLow }) {
-                                candidateSweeps.add(Triple("RISE", threeDayLow, firstBreakIdx to extremeLow))
-                            }
-                        }
-                    }
-                }
+                
                     private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) {
             if (candles.size < 10) return
