@@ -356,17 +356,22 @@ class DerivApiClient(
                     socket.close(1000, "Manual disconnect")
                     return
                 }
-                                    connecting = false
-                    connected = true
-                    reconnectScheduled = false
-                    reconnectAttempt = 0
-                    lastMarketDataMessageAt = System.currentTimeMillis()
-                    callback.onConnected(loginId, accountType)
-                    startHeartbeat()
-                    requestBalance(socket)
-                    requestHistoricalCandles()
-                    return
-                }
+                connecting = false
+                connected = true
+                lastAuthenticatedMessageAt = System.currentTimeMillis()
+                reconnectScheduled = false
+                reconnectAttempt = 0
+                lastMarketDataMessageAt = System.currentTimeMillis()
+
+                callback.onConnected(accountId ?: "", accountType)
+                startHeartbeat()
+                requestBalance(socket)
+                requestHistoricalCandles()
+            }
+
+            override fun onMessage(socket: WebSocket, text: String) {
+                if (webSocket !== socket) return
+                lastAuthenticatedMessageAt = System.currentTimeMillis()
                 handleWebSocketMessage(text)
             }
 
@@ -393,15 +398,13 @@ class DerivApiClient(
                 connecting = false
                 stopHeartbeat()
                 webSocket = null
-                callback.onError("Deriv WebSocket error: ${t.message ?: "connection failed"}")
+                val message = t.message?.takeIf { it.isNotBlank() } ?: "WebSocket connection failed"
+                callback.onError("Deriv WebSocket error: $message")
                 callback.onDisconnected()
-                if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
-            }
                 if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
             }
         })
     }
-
     private fun openLegacyAuthorizeWebSocket(token: String) {
         if (manuallyDisconnected || accountManuallyDisconnected) return
         connecting = true
