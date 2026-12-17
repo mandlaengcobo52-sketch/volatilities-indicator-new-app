@@ -836,10 +836,9 @@ class DerivConnectionService : Service() {
     }
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
-
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
         role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40" -> 10.0
-        isEndsOutside || role == "ENDS_OUTSIDE" -> 60.0
+        isEndsOutside || role == "ENDS_OUTSIDE" -> 45.0
         else -> 20.0
     }
 
@@ -852,8 +851,8 @@ class DerivConnectionService : Service() {
             return completedSteps * 10.0
         }
         if (isEndsOutside || role == "ENDS_OUTSIDE") {
-            val completedSteps = floor((peakPercent - 60.0) / 10.0).toInt().coerceAtLeast(0)
-            return (completedSteps * 10.0) + 50.0
+            val completedSteps = floor((peakPercent - 45.0) / 10.0).toInt().coerceAtLeast(0)
+            return (completedSteps * 10.0) + 35.0
         }
         val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
         return (completedSteps * 10.0) + 10.0
