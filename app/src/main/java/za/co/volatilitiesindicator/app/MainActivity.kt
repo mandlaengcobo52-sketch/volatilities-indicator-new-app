@@ -933,7 +933,6 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Select Deriv Account Mode")
             .setItems(options) { _, which ->
-                oauthPrefs.edit().remove("selected_deriv_account_id").apply()
                 startDerivOAuth(if (which == 0) "DEMO" else "REAL")
             }
             .setNegativeButton("Cancel", null)
