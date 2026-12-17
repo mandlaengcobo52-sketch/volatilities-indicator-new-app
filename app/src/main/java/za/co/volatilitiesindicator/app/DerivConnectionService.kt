@@ -307,15 +307,12 @@ class DerivConnectionService : Service() {
         m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
     }
-        fun switchExecutionMode(mode: String, forceReload: Boolean = false) {
+    fun switchExecutionMode(mode: String, forceReload: Boolean = false) {
         val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
         if (!forceReload && executionMode == normalized && tradingDayKey.isNotBlank()) return
         if (tradingDayKey.isNotBlank() && activeAccountId.isNotBlank()) savePositions()
-        if (executionMode != normalized) {
-            activeAccountId = ""
-            oauthPrefs.edit().remove("selected_deriv_account_id").apply()
-        }
         executionMode = normalized
+                
         pendingRequests.clear()
         subscribedContracts.clear()
         oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
