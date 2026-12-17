@@ -450,7 +450,8 @@ class MainActivity : Activity() {
             runOnUiThread {
                 val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
                     message.contains("520") ||
-                    message.contains("timeout", ignoreCase = true)
+                    message.contains("timeout", ignoreCase = true) ||
+                    message.contains("timed out", ignoreCase = true)
                 if (isActivityVisible && !isTransientRetry) {
                     toast("${displayIndexName(symbol)}: $message")
                 }
@@ -461,7 +462,9 @@ class MainActivity : Activity() {
             runOnUiThread {
                 val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
                     message.contains("reconnect", ignoreCase = true) ||
-                    message.contains("520")
+                    message.contains("520") ||
+                    message.contains("timeout", ignoreCase = true) ||
+                    message.contains("timed out", ignoreCase = true)
                 if (isActivityVisible && !isTransientRetry) {
                     toast(message)
                 }
