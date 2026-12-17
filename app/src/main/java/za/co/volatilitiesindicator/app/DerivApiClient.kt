@@ -584,13 +584,14 @@ class DerivApiClient(
                             put("req_id", m15ReqId)
                         }.toString())
 
-                        webSocket.send(JSONObject().apply {
+                                                webSocket.send(JSONObject().apply {
                             put("ticks", symbol)
                             put("subscribe", 1)
                             put("req_id", marketDataRequestId++)
                         }.toString())
                     }, delayMs, TimeUnit.MILLISECONDS)
                 }
+            }
 // END DerivApiClient.kt — PART 7 OF 12
 // START DerivApiClient.kt — PART 8 OF 12
             override fun onMessage(webSocket: WebSocket, text: String) {
