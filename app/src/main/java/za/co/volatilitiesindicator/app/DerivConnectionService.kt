@@ -54,10 +54,11 @@ class DerivConnectionService : Service() {
     private val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
     private val serviceHandler = Handler(Looper.getMainLooper())
     private val candleRefreshTask = object : Runnable {
-        override fun run() {
+                override fun run() {
             client.refreshHistoricalCandles()
-            if (!accountConnected && !client.isConnected() && !client.isConnecting()) {
+            if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
                 reconnectStoredSessionIfAllowed()
+                
             } else if (accountConnected) {
                 positions.values
                     .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
@@ -501,10 +502,11 @@ class DerivConnectionService : Service() {
             val nowSec = System.currentTimeMillis() / 1000L
             val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
             val ticksStale = newestTick > 0L && (nowSec - newestTick) > 120L
-            if (!accountConnected || !client.isConnected()) {
-                if (!client.isConnecting()) {
+                        if (!accountConnected || !client.isConnected()) {
+                if (!client.isConnecting() && !client.isManuallyDisconnected()) {
                     reconnectStoredSessionIfAllowed()
                 }
+                        }
             } else if (ticksStale && !client.isConnecting()) {
                 client.requestHistoricalCandles()
             } else {
