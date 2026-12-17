@@ -72,7 +72,11 @@ class DerivConnectionService : Service() {
         }
     }
    // --- THREAD-SAFE SHARED ENGINE STATE ---
-    val indexes = listOf("R_10", "R_25", "R_50", "R_75", "R_100")
+        val indexes = listOf(
+        "R_10", "R_25", "R_50", "R_75", "R_100",
+        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
+        "JD10", "JD25", "JD50", "JD75", "JD100"
+    )
     val latestPrices = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val latestTickEpochs = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val candlesByIndex = ConcurrentHashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
@@ -1194,14 +1198,24 @@ class DerivConnectionService : Service() {
             obStatus[symbol] = "INVALIDATED · $reason"
             return
         }
-        val indexLabel = when (symbol) {
+                val label = when (position.symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
             "R_50" -> "VIX 50"
             "R_75" -> "VIX 75"
             "R_100" -> "VIX 100"
-            else -> symbol
-        }
+            "1HZ10V" -> "VIX 10 (1s)"
+            "1HZ25V" -> "VIX 25 (1s)"
+            "1HZ50V" -> "VIX 50 (1s)"
+            "1HZ75V" -> "VIX 75 (1s)"
+            "1HZ100V" -> "VIX 100 (1s)"
+            "JD10" -> "JUMP 10"
+            "JD25" -> "JUMP 25"
+            "JD50" -> "JUMP 50"
+            "JD75" -> "JUMP 75"
+            "JD100" -> "JUMP 100"
+            else -> position.symbol
+                }
         val title = "⚠️ $indexLabel · SETUP INVALIDATED"
         val body = "[$stageLabel] $reason"
         obStatus[symbol] = "INVALIDATED · $reason"
@@ -1787,7 +1801,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             return
         }
                         }
-                            private fun openPosition(
+        private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
         originalId: String = "",
         entryMssDirection: String = "", entryMssCloseEpoch: Long = 0L,
@@ -1842,17 +1856,21 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             .put("req_id", req)
         if (contractType == "EXPIRYMISS") {
             val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
-            val defaultPct = when (symbol) {
-                "R_10" -> 0.0020
-                "R_25" -> 0.0045
-                "R_50" -> 0.0090
-                "R_75" -> 0.0140
+                        val defaultPct = when (symbol) {
+                "R_10", "1HZ10V", "JD10" -> 0.0020
+                "R_25", "1HZ25V", "JD25" -> 0.0045
+                "R_50", "1HZ50V", "JD50" -> 0.0090
+                "R_75", "1HZ75V", "JD75" -> 0.0140
                 else -> 0.0180
             }
             val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
             p.trailingCloseFloorPrice = initialOffset
             p.trailingCloseAttempts = 1
-            val dec = when (symbol) { "R_10", "R_25" -> 3; "R_50" -> 4; else -> 2 }
+            val dec = when (symbol) {
+                "R_10", "R_25" -> 3
+                "R_50" -> 4
+                else -> 2
+            }
             proposal.put("barrier", String.format(Locale.US, "+%.${dec}f", initialOffset))
             proposal.put("barrier2", String.format(Locale.US, "-%.${dec}f", initialOffset))
         }
