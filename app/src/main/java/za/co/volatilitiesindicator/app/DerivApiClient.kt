@@ -175,8 +175,7 @@ class DerivApiClient(
                 callback.onError("Unable to load Deriv accounts: ${e.message ?: "network error"}")
                 scheduleReconnect()
             }
-
-                        override fun onResponse(call: Call, response: Response) {
+         override fun onResponse(call: okhttp3.Call, response: Response) {                       
                 response.use { res ->
                     if (manuallyDisconnected || accountManuallyDisconnected) return
                     val body = res.body?.string().orEmpty()
