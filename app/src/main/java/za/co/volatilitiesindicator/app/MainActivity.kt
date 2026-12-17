@@ -56,7 +56,11 @@ class MainActivity : Activity() {
     private var connectionService: DerivConnectionService? = null
     private var isBound = false
 
-    private val indexes = listOf("R_10", "R_25", "R_50", "R_75", "R_100")
+        private val indexes = listOf(
+        "R_10", "R_25", "R_50", "R_75", "R_100",
+        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
+        "JD10", "JD25", "JD50", "JD75", "JD100"
+    )
     private val latestPrices = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
     private val candlesByIndex = HashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
     private val m15CandlesByIndex = HashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
@@ -3119,22 +3123,33 @@ body.addView(sCard)
 private fun toast(message: String) {
 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 }
-private fun displayIndexName(symbol: String): String = when (symbol) {
-"R_10" -> "VIX 10"
-"R_25" -> "VIX 25"
-"R_50" -> "VIX 50"
-"R_75" -> "VIX 75"
-"R_100" -> "VIX 100"
-else -> symbol
-}
-private fun indexColor(symbol: String): Int = when (symbol) {
-"R_10" -> blue
-"R_25" -> green
-"R_50" -> cyan
-"R_75" -> red
-"R_100" -> purple
-else -> yellow
-}
+    private fun displayIndexName(symbol: String): String = when (symbol) {
+        "R_10" -> "VIX 10"
+        "R_25" -> "VIX 25"
+        "R_50" -> "VIX 50"
+        "R_75" -> "VIX 75"
+        "R_100" -> "VIX 100"
+        "1HZ10V" -> "VIX 10 (1s)"
+        "1HZ25V" -> "VIX 25 (1s)"
+        "1HZ50V" -> "VIX 50 (1s)"
+        "1HZ75V" -> "VIX 75 (1s)"
+        "1HZ100V" -> "VIX 100 (1s)"
+        "JD10" -> "JUMP 10"
+        "JD25" -> "JUMP 25"
+        "JD50" -> "JUMP 50"
+        "JD75" -> "JUMP 75"
+        "JD100" -> "JUMP 100"
+        else -> symbol
+    }
+
+    private fun indexColor(symbol: String): Int = when (symbol) {
+        "R_10", "1HZ10V", "JD10" -> blue
+        "R_25", "1HZ25V", "JD25" -> green
+        "R_50", "1HZ50V", "JD50" -> cyan
+        "R_75", "1HZ75V", "JD75" -> red
+        "R_100", "1HZ100V", "JD100" -> purple
+        else -> yellow
+    }
 private fun formatPrice(symbol: String, value: Double): String {
 val decimals = when (symbol) {
 "R_10", "R_25" -> 3
