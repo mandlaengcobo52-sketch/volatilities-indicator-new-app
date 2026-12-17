@@ -50,13 +50,16 @@ class DerivConnectionService : Service() {
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
-    private val serviceHandler = Handler(Looper.getMainLooper())
+        private val serviceHandler = Handler(Looper.getMainLooper())
+    private var candleRefreshTickCount = 0
     private val candleRefreshTask = object : Runnable {
-    override fun run() {
-            client.refreshHistoricalCandles()
+        override fun run() {
+            if (candleRefreshTickCount % 4 == 0) {
+                client.refreshHistoricalCandles()
+            }
+            candleRefreshTickCount++
             if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
                 reconnectStoredSessionIfAllowed()
-                
             } else if (accountConnected) {
                 positions.values
                     .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
