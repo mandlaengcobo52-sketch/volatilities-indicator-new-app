@@ -1021,15 +1021,8 @@ savePositions()
             position.trailingCloseAttempts = 0
         }
         position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent, position.role, isEndsOutside)
-
-        if (currentPercent > position.trailingPeakPercent) {
-            position.trailingPeakPercent = currentPercent
-            position.trailingCloseRejected = false
-            position.trailingCloseAttempts = 0
-        }
-        position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent, position.role)
         savePositions()
-
+        
         if (currentPercent <= position.trailingStopPercent &&
             currentPercent < position.trailingPeakPercent) {
             position.trailingCloseAttempts += 1
@@ -1286,8 +1279,9 @@ return sent
                 saveOrderBlockState(symbol)
             }
 
-            val (highs, lows) = confirmedSwings(closed)
+            val (highs, lows) = structuralSwings(closed, radius = 2)
             if (highs.size < 2 || lows.size < 2) return
+            
 
             val threeDaysSec = 72L * 3600L
             val processedSweepEpochs = HashSet<Long>()
@@ -1406,23 +1400,24 @@ return sent
 
                     if (activeList.any { it.h1SweepEpoch == sweepEpoch || it.identifiedEpoch == breakEpoch }) continue
 
-                    val obSearchStart = (sweepCandleIdx - 4).coerceAtLeast(0)
-                    val obSearchFrom = (breakIndex - 1).coerceAtLeast(sweepCandleIdx)
+                                        val obSearchStart = (sweepCandleIdx - 2).coerceAtLeast(0)
+                    val obSearchEnd = (sweepCandleIdx + 2).coerceAtMost((breakIndex - 1).coerceAtLeast(sweepCandleIdx))
                     var foundOb: OrderBlockState? = null
-                    for (obIdx in obSearchFrom downTo obSearchStart) {
+
+                    // 1. Prefer the extreme sweep candle or immediate opposing liquidity-grab candle
+                    val extremeCandidateIndices = (obSearchStart..obSearchEnd).sortedBy { idx ->
+                        if (h1Direction == "FALL") -closed[idx].high else closed[idx].low
+                    }
+                    for (obIdx in extremeCandidateIndices) {
                         val obCandle = closed[obIdx]
-                        val isOpposing = if (h1Direction == "FALL") obCandle.close > obCandle.open else obCandle.close < obCandle.open
-                        if (!isOpposing) continue
-                        val candidateLow = obCandle.low
-                        val candidateHigh = obCandle.high
                         val closedThrough = closed.drop(breakIndex + 1).any { later ->
-                            if (h1Direction == "FALL") later.close > candidateHigh else later.close < candidateLow
+                            if (h1Direction == "FALL") later.close > obCandle.high else later.close < obCandle.low
                         }
                         if (closedThrough) continue
                         foundOb = OrderBlockState(
                             direction = h1Direction,
-                            low = candidateLow,
-                            high = candidateHigh,
+                            low = obCandle.low,
+                            high = obCandle.high,
                             identifiedEpoch = breakEpoch,
                             originEpoch = obCandle.epoch,
                             setupMode = "REVERSAL",
@@ -1437,18 +1432,23 @@ return sent
                         break
                     }
 
-                    if (foundOb == null && sweepCandleIdx in closed.indices) {
-                        val sweepCandle = closed[sweepCandleIdx]
-                        val closedThrough = closed.drop(breakIndex + 1).any { later ->
-                            if (h1Direction == "FALL") later.close > sweepCandle.high else later.close < sweepCandle.low
-                        }
-                        if (!closedThrough) {
+                    // 2. Fallback: last opposing candle prior to the H1 CHoCH break
+                    if (foundOb == null) {
+                        val fallbackFrom = (breakIndex - 1).coerceAtLeast(sweepCandleIdx)
+                        for (obIdx in fallbackFrom downTo obSearchStart) {
+                            val obCandle = closed[obIdx]
+                            val isOpposing = if (h1Direction == "FALL") obCandle.close > obCandle.open else obCandle.close < obCandle.open
+                            if (!isOpposing) continue
+                            val closedThrough = closed.drop(breakIndex + 1).any { later ->
+                                if (h1Direction == "FALL") later.close > obCandle.high else later.close < obCandle.low
+                            }
+                            if (closedThrough) continue
                             foundOb = OrderBlockState(
                                 direction = h1Direction,
-                                low = sweepCandle.low,
-                                high = sweepCandle.high,
+                                low = obCandle.low,
+                                high = obCandle.high,
                                 identifiedEpoch = breakEpoch,
-                                originEpoch = sweepCandle.epoch,
+                                originEpoch = obCandle.epoch,
                                 setupMode = "REVERSAL",
                                 marketStructure = structureLabel,
                                 h1SweepPrice = sweepLevel,
@@ -1458,9 +1458,9 @@ return sent
                                 h1BosPrice = breakLevel,
                                 h1BosEpoch = breakEpoch
                             )
+                            break
                         }
                     }
-
                     val created = foundOb ?: continue
                     val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
                     for (laterCandle in closed.drop(breakIndex + 1)) {
