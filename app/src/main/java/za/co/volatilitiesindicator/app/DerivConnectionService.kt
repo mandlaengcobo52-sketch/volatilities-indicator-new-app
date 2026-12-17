@@ -2466,22 +2466,23 @@ Notification.Builder(this, CHANNEL_ID)
 } else {
 @Suppress("DEPRECATION") Notification.Builder(this)
 }
-return builder
-.setSmallIcon(R.drawable.volatilities_indicator_logo)
-.setContentTitle("Volatilities Indicator")
-.setContentText(statusText)
-.setContentIntent(pendingIntent)
-.setCategory(Notification.CATEGORY_SERVICE)
-.setOngoing(true)
-.setOnlyAlertOnce(true)
-.build()
-}
-companion object {
-const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
-const val CHANNEL_ID = "deriv_connection_service_silent_v2"
-const val TRADE_CHANNEL_ID = "trade_execution_alerts"
-const val NOTIFICATION_ID = 7401
-const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
-const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
-}
+        return builder
+            .setSmallIcon(R.drawable.volatilities_indicator_logo)
+            .setContentTitle("Volatilities Indicator")
+            .setContentText(statusText)
+            .setContentIntent(pendingIntent)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    companion object {
+        const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
+        const val CHANNEL_ID = "deriv_connection_service_silent_v2"
+        const val TRADE_CHANNEL_ID = "trade_execution_alerts"
+        const val NOTIFICATION_ID = 7401
+        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+        const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
+    }
             }
