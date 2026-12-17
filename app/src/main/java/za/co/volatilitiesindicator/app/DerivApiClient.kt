@@ -551,48 +551,46 @@ class DerivApiClient(
                     }
                 }, 40, TimeUnit.SECONDS)
 
-                val forgetAll = JSONObject().apply {
+                                val forgetAll = JSONObject().apply {
                     put("forget_all", JSONArray(listOf("candles", "ticks")))
                 }
                 webSocket.send(forgetAll.toString())
 
-                for (symbol in candleIndexes) {
-                    val requestId = marketDataRequestId++
-                    candleRequestSymbols[requestId] = symbol
-                    val message = JSONObject().apply {
-                        put("ticks_history", symbol)
-                        put("count", 500)
-                        put("end", "latest")
-                        put("style", "candles")
-                        put("granularity", 3600)
-                        put("subscribe", 1)
-                        put("req_id", requestId)
-                    }
-                    webSocket.send(message.toString())
+                candleIndexes.forEachIndexed { index, symbol ->
+                    val delayMs = (index + 1) * 160L
+                    scheduler.schedule({
+                        if (marketDataSocket !== webSocket || manuallyDisconnected) return@schedule
+                        val h1ReqId = marketDataRequestId++
+                        candleRequestSymbols[h1ReqId] = symbol
+                        webSocket.send(JSONObject().apply {
+                            put("ticks_history", symbol)
+                            put("count", 500)
+                            put("end", "latest")
+                            put("style", "candles")
+                            put("granularity", 3600)
+                            put("subscribe", 1)
+                            put("req_id", h1ReqId)
+                        }.toString())
+
+                        val m15ReqId = marketDataRequestId++
+                        m15CandleRequestSymbols[m15ReqId] = symbol
+                        webSocket.send(JSONObject().apply {
+                            put("ticks_history", symbol)
+                            put("count", 500)
+                            put("end", "latest")
+                            put("style", "candles")
+                            put("granularity", 900)
+                            put("subscribe", 1)
+                            put("req_id", m15ReqId)
+                        }.toString())
+
+                        webSocket.send(JSONObject().apply {
+                            put("ticks", symbol)
+                            put("subscribe", 1)
+                            put("req_id", marketDataRequestId++)
+                        }.toString())
+                    }, delayMs, TimeUnit.MILLISECONDS)
                 }
-                for (symbol in candleIndexes) {
-                    val requestId = marketDataRequestId++
-                    m15CandleRequestSymbols[requestId] = symbol
-                    val message = JSONObject().apply {
-                        put("ticks_history", symbol)
-                        put("count", 500)
-                        put("end", "latest")
-                        put("style", "candles")
-                        put("granularity", 900)
-                        put("subscribe", 1)
-                        put("req_id", requestId)
-                    }
-                    webSocket.send(message.toString())
-                }
-                for (symbol in candleIndexes) {
-                    val tickRequest = JSONObject().apply {
-                        put("ticks", symbol)
-                        put("subscribe", 1)
-                        put("req_id", marketDataRequestId++)
-                    }
-                    webSocket.send(tickRequest.toString())
-                }
-            }
 // END DerivApiClient.kt — PART 7 OF 12
 // START DerivApiClient.kt — PART 8 OF 12
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -782,37 +780,54 @@ class DerivApiClient(
         refreshHistoricalCandles()
     }
 
+        @Volatile private var lastRefreshRequestedAt: Long = 0L
+
     fun refreshHistoricalCandles() {
         val socket = marketDataSocket
         if (socket == null) {
             requestHistoricalCandles()
             return
         }
-        for (symbol in candleIndexes) {
-            val requestId = marketDataRequestId++
-            candleRequestSymbols[requestId] = symbol
-            val message = JSONObject().apply {
-                put("ticks_history", symbol)
-                put("count", 1000)
-                put("end", "latest")
-                put("style", "candles")
-                put("granularity", 3600)
-                put("req_id", requestId)
-            }
-            socket.send(message.toString())
-        }
-        for (symbol in candleIndexes) {
-            val requestId = marketDataRequestId++
-            m15CandleRequestSymbols[requestId] = symbol
-            val message = JSONObject().apply {
-                put("ticks_history", symbol)
-                put("count", 1000)
-                put("end", "latest")
-                put("style", "candles")
-                put("granularity", 900)
-                put("req_id", requestId)
-            }
-            socket.send(message.toString())
+        val now = System.currentTimeMillis()
+        if (now - lastRefreshRequestedAt < 25_000L) return
+        lastRefreshRequestedAt = now
+
+        val activeH1 = candleSubscriptionSymbols.values.toSet()
+        val activeM15 = m15CandleSubscriptionSymbols.values.toSet()
+        val missingSymbols = candleIndexes.filter { it !in activeH1 || it !in activeM15 }
+        val targets = if (missingSymbols.isNotEmpty()) missingSymbols else candleIndexes
+
+        targets.forEachIndexed { index, symbol ->
+            val delayMs = index * 160L
+            scheduler.schedule({
+                if (marketDataSocket !== socket || manuallyDisconnected) return@schedule
+                if (symbol !in activeH1 || missingSymbols.isEmpty()) {
+                    val h1ReqId = marketDataRequestId++
+                    candleRequestSymbols[h1ReqId] = symbol
+                    socket.send(JSONObject().apply {
+                        put("ticks_history", symbol)
+                        put("count", 500)
+                        put("end", "latest")
+                        put("style", "candles")
+                        put("granularity", 3600)
+                        if (symbol !in activeH1) put("subscribe", 1)
+                        put("req_id", h1ReqId)
+                    }.toString())
+                }
+                if (symbol !in activeM15 || missingSymbols.isEmpty()) {
+                    val m15ReqId = marketDataRequestId++
+                    m15CandleRequestSymbols[m15ReqId] = symbol
+                    socket.send(JSONObject().apply {
+                        put("ticks_history", symbol)
+                        put("count", 500)
+                        put("end", "latest")
+                        put("style", "candles")
+                        put("granularity", 900)
+                        if (symbol !in activeM15) put("subscribe", 1)
+                        put("req_id", m15ReqId)
+                    }.toString())
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
         }
     }
 // END DerivApiClient.kt — PART 9 OF 12
