@@ -108,8 +108,11 @@ class DerivApiClient(
     private val m15CandleSubscriptionSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val cachedH1Candles = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Long, Candle>>()
     private val cachedM15Candles = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Long, Candle>>()
-
-    private val candleIndexes = listOf("R_10", "R_25", "R_50", "R_75", "R_100")
+    private val candleIndexes = listOf(
+        "R_10", "R_25", "R_50", "R_75", "R_100",
+        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
+        "JD10", "JD25", "JD50", "JD75", "JD100"
+    )
 
     private var accessToken: String? = null
     private var accountType: String = "DEMO"
@@ -500,7 +503,11 @@ class DerivApiClient(
     }
 // END DerivApiClient.kt — PART 6 OF 12
 // START DerivApiClient.kt — PART 7 OF 12
-    private val liveIndexes = listOf("R_10", "R_25", "R_50", "R_75", "R_100")
+        private val liveIndexes = listOf(
+        "R_10", "R_25", "R_50", "R_75", "R_100",
+        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
+        "JD10", "JD25", "JD50", "JD75", "JD100"
+    )
 
     fun subscribeToLiveTicks() {
         if (!connected) {
