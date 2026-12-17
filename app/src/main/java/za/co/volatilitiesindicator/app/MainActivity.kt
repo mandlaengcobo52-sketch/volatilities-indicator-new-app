@@ -355,12 +355,12 @@ class MainActivity : Activity() {
             balanceLabel = "Balance unavailable"
         }
     }
-        private val serviceCallback = object : DerivApiClient.Callback {
+            private val serviceCallback = object : DerivApiClient.Callback {
         override fun onConnecting(message: String) {
             runOnUiThread {
                 accountConnected = false
                 accountLabel = message
-                if (platformAuthenticated && !inAccountSubPage) {
+                if (platformAuthenticated && !inAccountSubPage && renderedTab != selectedTab) {
                     render()
                 }
             }
@@ -928,17 +928,18 @@ class MainActivity : Activity() {
         return list
     }
 
-    private fun showAccountModeDialog() {
+        private fun showAccountModeDialog() {
         val options = arrayOf("DEMO Account (Deriv OAuth)", "REAL Account (Deriv OAuth)")
         AlertDialog.Builder(this)
             .setTitle("Select Deriv Account Mode")
             .setItems(options) { _, which ->
+                oauthPrefs.edit().remove("selected_deriv_account_id").apply()
                 startDerivOAuth(if (which == 0) "DEMO" else "REAL")
             }
             .setNegativeButton("Cancel", null)
             .show()
-    }
-
+        }
+        
     private fun showAddAccountDialog() {
         val options = arrayOf(
             "Sign in to Another Deriv Account (REAL — BTC / ZAR / USD)",
