@@ -451,13 +451,13 @@ class MainActivity : Activity() {
                 val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
                     message.contains("520") ||
                     message.contains("timeout", ignoreCase = true) ||
-                    message.contains("timed out", ignoreCase = true)
+                    message.contains("timed out", ignoreCase = true) ||
+                    message.contains("invalid symbol", ignoreCase = true)
                 if (isActivityVisible && !isTransientRetry) {
                     toast("${displayIndexName(symbol)}: $message")
                 }
             }
-        }
-
+                }
         override fun onError(message: String) {
             runOnUiThread {
                 val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
