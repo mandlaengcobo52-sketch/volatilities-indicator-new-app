@@ -386,10 +386,9 @@ class MainActivity : Activity() {
                 }
                 if (!wasAlreadyConnected) {
                     toast("Deriv $executionMode account connected.")
-                    if (!inAccountSubPage) {
-                        activeScrollView = null
-                        render()
-                    }
+                }
+                if (!inAccountSubPage) {
+                    render()
                 }
             }
                 }
@@ -415,33 +414,34 @@ class MainActivity : Activity() {
                 }
             }
                 }
-        override fun onTick(symbol: String, quote: Double, epoch: Long) {
+                override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
+                val wasFeedOffline = !marketFeedConnected
                 latestPrices[symbol] = quote
                 marketFeedConnected = true
                 connectionService?.orderBlocks?.get(symbol)?.let { orderBlocks[symbol] = it }
                 if (selectedTab == "Home") {
-                    updateIndexCardLive(symbol)
+                    if (wasFeedOffline) {
+                        render()
+                    } else {
+                        updateIndexCardLive(symbol)
+                    }
                 }
             }
         }
 
         override fun onCandles(symbol: String, candles: List<DerivApiClient.Candle>) {
             runOnUiThread {
+                val hadNoCandles = candlesByIndex[symbol].isNullOrEmpty()
                 candlesByIndex[symbol] = candles
+                marketFeedConnected = true
                 syncFromService()
                 if (selectedTab == "Home") {
-                    updateIndexCardLive(symbol)
-                }
-            }
-        }
-
-        override fun onM15Candles(symbol: String, candles: List<DerivApiClient.Candle>) {
-            runOnUiThread {
-                m15CandlesByIndex[symbol] = candles
-                syncFromService()
-                if (selectedTab == "Home") {
-                    updateIndexCardLive(symbol)
+                    if (hadNoCandles) {
+                        render()
+                    } else {
+                        updateIndexCardLive(symbol)
+                    }
                 }
             }
         }
