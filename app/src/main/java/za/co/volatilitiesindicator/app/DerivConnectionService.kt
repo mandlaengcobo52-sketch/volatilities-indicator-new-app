@@ -1104,19 +1104,19 @@ class DerivConnectionService : Service() {
             }
             if (nowSec < (ob.identifiedEpoch + 3600L)) continue
 
-            if ((nowSec - ob.identifiedEpoch) > (72L * 3600L)) {
+                        if (ob.touched && ob.touchedEpoch > 0L && (nowSec - ob.touchedEpoch) > (72L * 3600L)) {
                 ob.invalidated = true
                 if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${ob.direction}"] = ob.h1SweepEpoch
                 val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                 reportInvalidation(
                     symbol,
                     "$dirWord 1H OB ${ob.low}-${ob.high}",
-                    "Order Block expired (>3 days) without execution"
+                    "Order Block expired (>3 days after touch) without execution"
                 )
                 iterator.remove()
                 stateChanged = true
                 continue
-            }
+                        }
 
             if (!ob.touched) {
                 val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
@@ -1250,18 +1250,18 @@ class DerivConnectionService : Service() {
                 }
                 val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
-                if ((nowCheckSec - existing.identifiedEpoch) > (72L * 3600L)) {
+                                if (existing.touched && existing.touchedEpoch > 0L && (nowCheckSec - existing.touchedEpoch) > (72L * 3600L)) {
                     existing.invalidated = true
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
                     reportInvalidation(
                         symbol,
                         "$dirWord 1H OB ${existing.low}-${existing.high}",
-                        "Order Block expired (>3 days) without execution"
+                        "Order Block expired (>3 days after touch) without execution"
                     )
                     iter.remove()
                     listChanged = true
                     continue
-                }
+                                }       
 
                 val invalidatingCandle = closed.firstOrNull { c ->
                     c.epoch > existing.identifiedEpoch &&
@@ -1338,7 +1338,7 @@ class DerivConnectionService : Service() {
                         }
                     }
                 }
-                                for ((h1Direction, sweepLevel, breakAndExtreme) in candidateSweeps) {
+                    for ((h1Direction, sweepLevel, breakAndExtreme) in candidateSweeps) {
                     val sweepCandleIdx = breakAndExtreme.first
                     val sweepExtreme = breakAndExtreme.second
                     val sweepEpoch = closed[sweepCandleIdx].epoch
@@ -1568,13 +1568,13 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 continue
             }
 
-            if ((nowCheckSec - ob.identifiedEpoch) > (72L * 3600L)) {
+                if (ob.touched && ob.touchedEpoch > 0L && (nowCheckSec - ob.touchedEpoch) > (72L * 3600L)) {
                 ob.invalidated = true
                 if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${ob.direction}"] = ob.h1SweepEpoch
                 iter.remove()
                 anyStateChanged = true
                 continue
-            }
+                        }   
 
             val lastDirTradeExit = positions.values
                 .filter { it.symbol == symbol && it.direction == ob.direction && it.status == "CLOSED" }
