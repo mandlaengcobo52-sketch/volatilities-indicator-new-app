@@ -839,12 +839,11 @@ class DerivConnectionService : Service() {
     }
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
-    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
+        private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
         role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40" -> 10.0
-        isEndsOutside || role == "ENDS_OUTSIDE" -> 45.0
+        isEndsOutside || role == "ENDS_OUTSIDE" -> 50.0
         else -> 20.0
     }
-
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         val activation = trailingActivationPercent(role, isEndsOutside)
@@ -854,13 +853,12 @@ class DerivConnectionService : Service() {
             return completedSteps * 10.0
         }
         if (isEndsOutside || role == "ENDS_OUTSIDE") {
-            val completedSteps = floor((peakPercent - 45.0) / 10.0).toInt().coerceAtLeast(0)
-            return (completedSteps * 10.0) + 35.0
+            val completedSteps = floor((peakPercent - 50.0) / 10.0).toInt().coerceAtLeast(0)
+            return (completedSteps * 10.0) + 50.0
         }
         val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
         return (completedSteps * 10.0) + 10.0
     }
-
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!canOpenNewTradeByPolicy()) return
@@ -1837,6 +1835,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                         auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +50% PROFIT AT EXPIRY)"
                     }
                 }
+            }
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
             activeList.remove(ob)
