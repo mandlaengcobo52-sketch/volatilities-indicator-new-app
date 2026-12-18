@@ -630,7 +630,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, dp(10))
         }
         panel.addView(status)
-                var firstInput: EditText? = null
+        var firstInput: EditText? = null
         var surnameInput: EditText? = null
         var phoneInput: EditText? = null
         var confirmInput: EditText? = null
@@ -1854,7 +1854,9 @@ render()
         } else {
             running.forEach { p ->
                 val pc = card()
-                pc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 15f, green, true))
+                val dirTitle = when (p.direction) { "RISE" -> "BULLISH TOUCH"; "FALL" -> "BEARISH TOUCH"; else -> p.direction }
+                pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 15f, green, true))
+                
                 pc.addView(text("Engine: ${p.engineType.ifBlank { "RISE_FALL_6_STAGE_REVERSAL" }}", 11f, cyan))
                 pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
 
@@ -1918,7 +1920,8 @@ render()
             closed.forEach { p ->
                 val hc = card()
                 val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
-                hc.addView(text("${displayIndexName(p.symbol)} · ${p.direction} (${p.status})", 14f, if (p.profit >= 0) green else red, true))
+                val dirTitle = when (p.direction) { "RISE" -> "BULLISH TOUCH"; "FALL" -> "BEARISH TOUCH"; else -> p.direction }
+                hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 14f, if (p.profit >= 0) green else red, true))
                 hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
                 hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                 hc.addView(text("Executed: ${formatDateTime(p.executionEpoch)}", 11f, cyan))
@@ -1988,13 +1991,9 @@ render()
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
             val triggerLabel = when {
-                    p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
-                    p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE" -> "+50.0%"
-                    else -> "+20.0%"
-                            }
-                            
-                                
-
+                p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
+                else -> "+20.0%"
+                        }
                 if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
@@ -2024,8 +2023,8 @@ render()
             connectionService?.setAutoTrading(autoTradingEnabled)
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish & Bearish · 1% Orig + 3% Ends Outside)") {})
-sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +50% · +10% Step)") {})            
+sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish/Bearish Touch +100% + Ends Outside +60%)") {})
+sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +10% Pyramid · +10% Step)") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
