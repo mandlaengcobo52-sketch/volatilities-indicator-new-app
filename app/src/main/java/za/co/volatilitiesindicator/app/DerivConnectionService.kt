@@ -1522,16 +1522,91 @@ class DerivConnectionService : Service() {
                 }
             }
 
+                        // Fallback: Detect major structural H1 CHoCH + unmitigated extreme 1H OB when no 24H external sweep occurred
+            val (majorHighs, majorLows) = structuralSwings(closed, radius = 3)
+            for (dir in listOf("RISE", "FALL")) {
+                if (activeList.any { it.direction == dir }) continue
+                val swPair = if (dir == "FALL") majorLows.lastOrNull { it.first >= 3 } else majorHighs.lastOrNull { it.first >= 3 }
+                if (swPair == null) continue
+                val swIdx = swPair.first
+                val swLvl = swPair.second
+                val brkIdx = (swIdx + 1..closed.lastIndex).firstOrNull { idx ->
+                    if (dir == "FALL") closed[idx].close < swLvl else closed[idx].close > swLvl
+                } ?: continue
+                val brkEp = closed[brkIdx].epoch
+                if ((closed.last().epoch - brkEp) > threeDaysSec) continue
+                if ((invalidatedSweepEpochs["$symbol|$dir"] ?: 0L) == brkEp) continue
+                val lastDirExit = positions.values
+                    .filter { it.symbol == symbol && it.direction == dir && !it.status.startsWith("ERROR") }
+                    .maxOfOrNull { maxOf(it.executionEpoch, it.closedAt) } ?: 0L
+                if (lastDirExit > 0L && brkEp <= lastDirExit) continue
+
+                val originSearchStart = (swIdx - 4).coerceAtLeast(0)
+                val originSearchEnd = (brkIdx - 1).coerceAtLeast(swIdx)
+                val originCandidates = (originSearchStart..originSearchEnd).sortedBy { idx ->
+                    if (dir == "FALL") -closed[idx].high else closed[idx].low
+                }
+                val originIdx = originCandidates.firstOrNull { idx ->
+                    val obC = closed[idx]
+                    closed.drop(brkIdx + 1).none { later ->
+                        if (dir == "FALL") later.close > obC.high else later.close < obC.low
+                    }
+                } ?: continue
+
+                val obCandle = closed[originIdx]
+                val structLbl = if (dir == "FALL") "BEARISH STRUCTURAL H1 CHoCH → 1H OB" else "BULLISH STRUCTURAL H1 CHoCH → 1H OB"
+                val created = OrderBlockState(
+                    direction = dir,
+                    low = obCandle.low,
+                    high = obCandle.high,
+                    identifiedEpoch = brkEp,
+                    originEpoch = obCandle.epoch,
+                    setupMode = "REVERSAL",
+                    marketStructure = structLbl,
+                    h1SweepPrice = if (dir == "FALL") obCandle.high else obCandle.low,
+                    h1SweepEpoch = obCandle.epoch,
+                    h1ChochPrice = swLvl,
+                    h1ChochEpoch = brkEp,
+                    h1BosPrice = swLvl,
+                    h1BosEpoch = brkEp
+                )
+                val buf = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
+                for (laterCandle in closed.drop(brkIdx + 1)) {
+                    if (laterCandle.high >= (created.low - buf) && laterCandle.low <= (created.high + buf)) {
+                        created.touched = true
+                        created.touchedEpoch = laterCandle.epoch
+                        created.touchedCandleHigh = laterCandle.high
+                        created.touchedCandleLow = laterCandle.low
+                        break
+                    }
+                }
+                if (dir == "FALL") {
+                    bearishSweepLevel[symbol] = created.h1SweepPrice
+                    bearishSweepTime[symbol] = created.h1SweepEpoch
+                    bearishChochLevel[symbol] = swLvl
+                    bearishChochTime[symbol] = brkEp
+                    bearishStructure[symbol] = structLbl
+                } else {
+                    bullishSweepLevel[symbol] = created.h1SweepPrice
+                    bullishSweepTime[symbol] = created.h1SweepEpoch
+                    bullishChochLevel[symbol] = swLvl
+                    bullishChochTime[symbol] = brkEp
+                    bullishStructure[symbol] = structLbl
+                }
+                activeList.add(created)
+                newObAdded = true
+            }
+
             if (activeList.none { it.direction == "RISE" } && unconfirmedBullEp > 0L) {
                 bullishSweepLevel[symbol] = unconfirmedBullLvl
                 bullishSweepTime[symbol] = unconfirmedBullEp
-                bullishStructure[symbol] = "BULLISH 3D SWEEP"
+                bullishStructure[symbol] = "BULLISH 24H SWEEP"
                 bullishChochLevel.remove(symbol); bullishChochTime.remove(symbol)
             }
             if (activeList.none { it.direction == "FALL" } && unconfirmedBearEp > 0L) {
                 bearishSweepLevel[symbol] = unconfirmedBearLvl
                 bearishSweepTime[symbol] = unconfirmedBearEp
-                bearishStructure[symbol] = "BEARISH 3D SWEEP"
+                bearishStructure[symbol] = "BEARISH 24H SWEEP"
                 bearishChochLevel.remove(symbol); bearishChochTime.remove(symbol)
             }
 
