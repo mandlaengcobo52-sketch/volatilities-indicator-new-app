@@ -469,7 +469,8 @@ class MainActivity : Activity() {
                     message.contains("520") ||
                     message.contains("timeout", ignoreCase = true) ||
                     message.contains("timed out", ignoreCase = true) ||
-                    message.contains("invalid symbol", ignoreCase = true)
+                    message.contains("invalid symbol", ignoreCase = true) ||
+                    message.contains("subscription limit", ignoreCase = true)
                 if (isActivityVisible && !isTransientRetry) {
                     toast("${displayIndexName(symbol)}: $message")
                 }
@@ -1238,7 +1239,7 @@ render()
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(text("VOLATILITIES", 19f, green, true))
         titleCol.addView(text("INDICATOR", 19f, green, true))
-        titleCol.addView(text("Dual-sided SMC market monitor", 13f, green))
+        titleCol.addView(text("SMC market monitor", 13f, green))
         brandRow.addView(titleCol)
         body.addView(brandRow)
 
@@ -1403,7 +1404,7 @@ render()
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, dp(6), 0, 0)
             }
-            legendRow.addView(text("${displayIndexName(symbol)} · DUAL STRUCTURE MARKINGS", 11f, cyan, true))
+            legendRow.addView(text("${displayIndexName(symbol)} · SMC STRUCTURE MARKINGS", 11f, cyan, true))
             val keysRow1 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
@@ -1502,10 +1503,10 @@ render()
             bullS4 && bearS4 -> "STAGE 4 BOTH 1H OBs TOUCHED · WAITING FOR 15M CHoCH"
             bullS4 -> "STAGE 4 BULLISH 1H OB TOUCHED · WAITING FOR 15M CHoCH"
             bearS4 -> "STAGE 4 BEARISH 1H OB TOUCHED · WAITING FOR 15M CHoCH"
-            bullOb != null && bearOb != null -> "DUAL STAGE 3 · BULL OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEAR OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)})"
+            bullOb != null && bearOb != null -> "SMC STAGE 3 · BULL OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEAR OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)})"
             bullOb != null -> "STAGE 3 BULLISH 1H OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) · WAITING FOR TOUCH"
             bearOb != null -> "STAGE 3 BEARISH 1H OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)}) · WAITING FOR TOUCH"
-            bullS1 || bearS1 -> "DUAL SCANNER · MONITORING H1 SWEEPS & CHoCH (BOTH SIDES)"
+            bullS1 || bearS1 -> "SMC SCANNER · MONITORING H1 SWEEPS & CHoCH"
             else -> "WAITING FOR STAGE 1 BULLISH / BEARISH H1 LIQUIDITY SWEEP"
         }
 
@@ -1517,7 +1518,7 @@ render()
             else -> green
         })
 
-      qualificationViews[symbol]?.text = "MODE: DUAL-SIDED REVERSAL · BULLISH TOUCH & BEARISH TOUCH"
+      qualificationViews[symbol]?.text = "MODE: SMC DIRECTIONAL · SINGLE LEG IN SETUP DIRECTION"
         
 
         val box = checklistContainers[symbol] ?: return
@@ -2010,10 +2011,13 @@ render()
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            val triggerLabel = when {
-                p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
-                else -> "+20.0%"
-                        }
+            val triggerLabel = when (p.role) {
+                "SCALE_20" -> "+40.0%"
+                "SCALE_40" -> "+50.0%"
+                "SCALE_60" -> "+60.0%"
+                "SCALE_80" -> "+70.0%"
+                else -> "+30.0%"
+            }
                 if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
@@ -2041,8 +2045,8 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish/Bearish Touch +100% + Ends Outside +60%)") {})
-sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +10% Pyramid · +10% Step)") {})
+sCard.addView(settingRow("Strategy Engine", "SMC 6-Stage H1/M15 · Single directional leg · 3h life") {})
+sCard.addView(settingRow("Trailing Stop", "ON · Staggered +30/+40/+50/+60/+70% · Protects 10% below trigger") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -3059,12 +3063,18 @@ body.addView(sCard)
     }
 
     private fun settingRow(label: String, value: String, onClick: () -> Unit): LinearLayout {
+        val longValue = value.length > 28
         return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = if (longValue) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (longValue) Gravity.START else Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(10))
-            addView(text(label, 14f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(text(value, 13f, ink))
+            addView(text(label, 14f, green, true),
+                if (longValue) LinearLayout.LayoutParams(-1, -2)
+                else LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(value, 13f, ink).apply {
+                gravity = if (longValue) Gravity.START else Gravity.END
+            }, if (longValue) LinearLayout.LayoutParams(-1, -2)
+               else LinearLayout.LayoutParams(0, -2, 1.4f))
             setOnClickListener { onClick() }
         }
     }
