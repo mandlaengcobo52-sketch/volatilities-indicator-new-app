@@ -1,4 +1,3 @@
-
 package za.co.volatilitiesindicator.app
 
 import android.app.Notification
@@ -222,6 +221,7 @@ class DerivConnectionService : Service() {
         var scale30Triggered: Boolean = false,
         var scale40Triggered: Boolean = false,
         var scale60Triggered: Boolean = false,
+        var scale80Triggered: Boolean = false,
         var initialStake: Double = stake,
         var exitPrice: Double = 0.0,
         var auditStage1Text: String = "",
@@ -930,112 +930,63 @@ class DerivConnectionService : Service() {
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
-            private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
-        role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40" -> 10.0
-        else -> 20.0
+    // Staggered trailing schedule per pyramid leg: trigger % -> protected %
+    private fun trailingSchedule(role: String): Pair<Double, Double> = when (role) {
+        "SCALE_20" -> 40.0 to 30.0
+        "SCALE_40" -> 50.0 to 40.0
+        "SCALE_60" -> 60.0 to 50.0
+        "SCALE_80" -> 70.0 to 60.0
+        else -> 30.0 to 20.0
     }
+
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
+        trailingSchedule(role).first
 
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
-        val activation = trailingActivationPercent(role, isEndsOutside)
-        if (peakPercent < activation) return 0.0
-        if (role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40") {
-            val completedSteps = floor((peakPercent - 10.0) / 10.0).toInt().coerceAtLeast(0)
-            return completedSteps * 10.0
-        }
-        val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
-        return (completedSteps * 10.0) + 10.0
+        val (trigger, protect) = trailingSchedule(role)
+        if (peakPercent < trigger) return 0.0
+        val completedSteps = floor((peakPercent - trigger) / 10.0).toInt().coerceAtLeast(0)
+        return protect + (completedSteps * 10.0)
     }
 
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!canOpenNewTradeByPolicy()) return
-
         val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake + reservedStake()) return
         val parentOriginalId = position.originalId.ifBlank { position.localId }
-
-        if (!position.scale20Triggered && currentPercent >= 20.0) {
+        // Legs 2-5: added only as leg 1 proves itself. Total reaches 5% only deep in profit.
+        val legs = listOf(
+            Triple(20.0, "SCALE_20", position.scale20Triggered),
+            Triple(40.0, "SCALE_40", position.scale40Triggered),
+            Triple(60.0, "SCALE_60", position.scale60Triggered),
+            Triple(80.0, "SCALE_80", position.scale80Triggered)
+        )
+        for ((triggerPct, role, alreadyTriggered) in legs) {
+            if (alreadyTriggered || currentPercent < triggerPct) continue
+            if (availableBalance + 0.000001 < baseStake + reservedStake()) return
             val submitted = openPosition(
-                symbol = position.symbol,
-                direction = position.direction,
-                role = "SCALE_20",
-                stake = baseStake,
-                originalId = parentOriginalId,
+                symbol = position.symbol, direction = position.direction, role = role,
+                stake = baseStake, originalId = parentOriginalId,
                 entryMssDirection = position.entryMssDirection,
                 entryMssCloseEpoch = position.entryMssCloseEpoch,
                 entryChochDirection = position.entryChochDirection,
                 entryChochCloseEpoch = position.entryChochCloseEpoch,
-                entryMssPrice = position.entryMssPrice,
-                entryChochPrice = position.entryChochPrice,
+                entryMssPrice = position.entryMssPrice, entryChochPrice = position.entryChochPrice,
                 entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
                 entryLastCandleCloseEpoch = nowEpoch,
-                engineType = "SCALE_IN_+20%"
+                engineType = "SCALE_IN_+${triggerPct.toInt()}%"
             )
             if (submitted) {
-                position.scale20Triggered = true
-                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_20" }?.apply {
-                    auditStage1Text = "PYRAMID SCALE-IN (+20% PROFIT TRIGGERED ON ORIGINAL)"
-                    auditStage2Text = position.auditStage1Text
-                    auditStage3Text = position.auditStage3Text
-                    auditStage4Text = position.auditStage4Text
-                    auditStage5Text = position.auditStage5Text
+                when (role) {
+                    "SCALE_20" -> position.scale20Triggered = true
+                    "SCALE_40" -> position.scale40Triggered = true
+                    "SCALE_60" -> position.scale60Triggered = true
+                    "SCALE_80" -> position.scale80Triggered = true
                 }
-                savePositions()
-            }
-        }
-
-        if (!position.scale30Triggered && currentPercent >= 30.0) {
-            val submitted = openPosition(
-                symbol = position.symbol,
-                direction = position.direction,
-                role = "SCALE_30",
-                stake = baseStake,
-                originalId = parentOriginalId,
-                entryMssDirection = position.entryMssDirection,
-                entryMssCloseEpoch = position.entryMssCloseEpoch,
-                entryChochDirection = position.entryChochDirection,
-                entryChochCloseEpoch = position.entryChochCloseEpoch,
-                entryMssPrice = position.entryMssPrice,
-                entryChochPrice = position.entryChochPrice,
-                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
-                entryLastCandleCloseEpoch = nowEpoch,
-                engineType = "SCALE_IN_+30%"
-            )
-            if (submitted) {
-                position.scale30Triggered = true
-                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_30" }?.apply {
-                    auditStage1Text = "PYRAMID SCALE-IN (+30% PROFIT TRIGGERED ON ORIGINAL)"
-                    auditStage2Text = position.auditStage1Text
-                    auditStage3Text = position.auditStage3Text
-                    auditStage4Text = position.auditStage4Text
-                    auditStage5Text = position.auditStage5Text
-                }
-                savePositions()
-            }
-        }
-
-        if (!position.scale40Triggered && currentPercent >= 40.0) {
-            val submitted = openPosition(
-                symbol = position.symbol,
-                direction = position.direction,
-                role = "SCALE_40",
-                stake = baseStake,
-                originalId = parentOriginalId,
-                entryMssDirection = position.entryMssDirection,
-                entryMssCloseEpoch = position.entryMssCloseEpoch,
-                entryChochDirection = position.entryChochDirection,
-                entryChochCloseEpoch = position.entryChochCloseEpoch,
-                entryMssPrice = position.entryMssPrice,
-                entryChochPrice = position.entryChochPrice,
-                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
-                entryLastCandleCloseEpoch = nowEpoch,
-                engineType = "SCALE_IN_+40%"
-            )
-            if (submitted) {
-                position.scale40Triggered = true
-                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == "SCALE_40" }?.apply {
-                    auditStage1Text = "PYRAMID SCALE-IN (+40% PROFIT TRIGGERED ON ORIGINAL)"
+                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == role }?.apply {
+                    auditStage1Text = "PYRAMID SCALE-IN (+${triggerPct.toInt()}% PROFIT TRIGGERED ON ORIGINAL)"
                     auditStage2Text = position.auditStage1Text
                     auditStage3Text = position.auditStage3Text
                     auditStage4Text = position.auditStage4Text
@@ -1396,7 +1347,7 @@ class DerivConnectionService : Service() {
                 val c = closed[i]
                 if ((closed.last().epoch - c.epoch) > threeDaysSec) break
 
-                val windowStartEpoch = c.epoch - threeDaysSec
+                val windowStartEpoch = c.epoch - (24L * 3600L)
                 val prior3DayCandles = closed.subList(0, i).filter { it.epoch >= windowStartEpoch }
                 if (prior3DayCandles.size < 6) continue
 
@@ -1473,9 +1424,9 @@ class DerivConnectionService : Service() {
                     val breakLevel = targetSwing.second
                     val breakEpoch = closed[breakIndex].epoch
                     val structureLabel = if (h1Direction == "FALL") {
-                        "BEARISH REVERSAL (3D HIGH SWEEP → BEARISH H1 CHoCH)"
+                        "BEARISH REVERSAL (24H HIGH SWEEP → BEARISH H1 CHoCH)"
                     } else {
-                        "BULLISH REVERSAL (3D LOW SWEEP → BULLISH H1 CHoCH)"
+                        "BULLISH REVERSAL (24H LOW SWEEP → BULLISH H1 CHoCH)"
                     }
 
                     if (h1Direction == "FALL") {
@@ -1597,13 +1548,13 @@ class DerivConnectionService : Service() {
             if (activeList.none { it.direction == "RISE" } && unconfirmedBullEp > 0L) {
                 bullishSweepLevel[symbol] = unconfirmedBullLvl
                 bullishSweepTime[symbol] = unconfirmedBullEp
-                bullishStructure[symbol] = "BULLISH 3D SWEEP"
+                bullishStructure[symbol] = "BULLISH 24H SWEEP"
                 bullishChochLevel.remove(symbol); bullishChochTime.remove(symbol)
             }
             if (activeList.none { it.direction == "FALL" } && unconfirmedBearEp > 0L) {
                 bearishSweepLevel[symbol] = unconfirmedBearLvl
                 bearishSweepTime[symbol] = unconfirmedBearEp
-                bearishStructure[symbol] = "BEARISH 3D SWEEP"
+                bearishStructure[symbol] = "BEARISH 24H SWEEP"
                 bearishChochLevel.remove(symbol); bearishChochTime.remove(symbol)
             }
 
@@ -1613,10 +1564,10 @@ class DerivConnectionService : Service() {
                 val hasBull = bullishOrderBlocks.containsKey(symbol)
                 val hasBear = bearishOrderBlocks.containsKey(symbol)
                 obStatus[symbol] = when {
-hasBull && hasBear -> "DUAL ACTIVE · BULLISH & BEARISH 1H OBs ARMED"
+hasBull && hasBear -> "SMC ACTIVE · BULLISH & BEARISH 1H OBs ARMED"
 hasBull -> "STAGE 1–3 CONFIRMED · BULLISH REVERSAL 1H OB ARMED"
 hasBear -> "STAGE 1–3 CONFIRMED · BEARISH REVERSAL 1H OB ARMED"
-else -> "SCANNING DUAL H1 STRUCTURE"
+else -> "SCANNING SMC H1 STRUCTURE"
 }
 freshChochDirection.remove(symbol)
 freshChochEpoch.remove(symbol)
@@ -1749,7 +1700,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
                 if (chochSwing != null && chochIdx >= 0) {
                     val breakCandle = recentM15[chochIdx]
-                    if (breakCandle.epoch >= latestClosedM15Epoch - 900L) {
+                    if (breakCandle.epoch >= latestClosedM15Epoch - 2700L) {
                         ob.m15SwingPrice = chochSwing.second
                         ob.m15SwingEpoch = breakCandle.epoch
                         ob.chochPrice = chochSwing.second
@@ -1832,132 +1783,36 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
             val today = utcDayKey(System.currentTimeMillis() / 1000L)
             val stake = roundStake(dailyCapital * 0.01)
-            val endsOutsideStake = roundStake(dailyCapital * 0.03)
-            val totalRequiredStake = roundStake((stake * 2.0) + endsOutsideStake)
-            if (stake <= 0.0 || availableBalance + 0.000001 < totalRequiredStake + reservedStake()) return
-
-            val originalId = "H1-M15-CHOCH-$today-$symbol-TRIPLE-${UUID.randomUUID()}"
+            if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
+            val originalId = "H1-M15-CHOCH-$today-$symbol-SMC-${UUID.randomUUID()}"
             val nowSec = System.currentTimeMillis() / 1000L
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
             fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
-
-            val stage1Audit = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
-            val stage2Audit = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
-            val stage3Audit = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
-            val stage4Audit = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
-            val stage5Audit = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
-
-            // 1. Submit RISE leg (with +20% stepped trailing stop & pyramiding)
-            val riseSubmitted = openPosition(
-                symbol = symbol,
-                direction = "RISE",
-                role = "ORIGINAL",
-                stake = stake,
-                originalId = originalId,
-                entryMssDirection = ob.marketStructure,
-                entryMssCloseEpoch = ob.originEpoch,
-                entryChochDirection = ob.direction,
-                entryChochCloseEpoch = ob.chochEpoch,
-                entryMssPrice = ob.low,
-                entryChochPrice = ob.chochPrice,
-                entryLastCandleClosePrice = quote,
-                entryLastCandleCloseEpoch = nowSec,
-                                engineType = "TOUCH_100%_CAP_BULLISH"
+            val submitted = openPosition(
+                symbol = symbol, direction = ob.direction, role = "ORIGINAL", stake = stake,
+                originalId = originalId, entryMssDirection = ob.marketStructure,
+                entryMssCloseEpoch = ob.originEpoch, entryChochDirection = ob.direction,
+                entryChochCloseEpoch = ob.chochEpoch, entryMssPrice = ob.low,
+                entryChochPrice = ob.chochPrice, entryLastCandleClosePrice = quote,
+                entryLastCandleCloseEpoch = nowSec, engineType = "SMC_DIRECTIONAL"
             )
-
-            // 2. Submit BEARISH TOUCH leg simultaneously (+100% cap, +20% trailing stop & pyramiding)
-            val fallSubmitted = openPosition(
-                symbol = symbol,
-                direction = "FALL",
-                role = "ORIGINAL",
-                stake = stake,
-                originalId = originalId,
-                entryMssDirection = ob.marketStructure,
-                entryMssCloseEpoch = ob.originEpoch,
-                entryChochDirection = ob.direction,
-                entryChochCloseEpoch = ob.chochEpoch,
-                entryMssPrice = ob.low,
-                entryChochPrice = ob.chochPrice,
-                entryLastCandleClosePrice = quote,
-                entryLastCandleCloseEpoch = nowSec,
-                engineType = "TOUCH_100%_CAP_BEARISH"
-            )
-
-            if (!riseSubmitted && !fallSubmitted) continue
-
-            if (riseSubmitted) {
-                positions.values.firstOrNull {
-                    it.originalId == originalId && it.role == "ORIGINAL" && it.direction == "RISE"
-                }?.apply {
-                    initialStake = stake
-                    originalSignalDirection = ob.direction
-                    auditStage1Text = stage1Audit
-                    auditStage2Text = stage2Audit
-                    auditStage3Text = stage3Audit
-                    auditStage4Text = stage4Audit
-                    auditStage5Text = stage5Audit
-                }
-            }
-
-            if (fallSubmitted) {
-                positions.values.firstOrNull {
-                    it.originalId == originalId && it.role == "ORIGINAL" && it.direction == "FALL"
-                }?.apply {
-                    initialStake = stake
-                    originalSignalDirection = ob.direction
-                    auditStage1Text = stage1Audit
-                    auditStage2Text = stage2Audit
-                    auditStage3Text = stage3Audit
-                    auditStage4Text = stage4Audit
-                    auditStage5Text = stage5Audit
-                }
-            }
-
-            // 3. Submit ENDS OUTSIDE leg simultaneously (with +45% stepped trailing stop & +80% target)
-            if (endsOutsideStake > 0.0) {
-                val endsSubmitted = openPosition(
-                    symbol = symbol,
-                    direction = "ENDS OUTSIDE",
-                    role = "ENDS_OUTSIDE",
-                    stake = endsOutsideStake,
-                    originalId = originalId,
-                    entryMssDirection = ob.marketStructure,
-                    entryMssCloseEpoch = ob.originEpoch,
-                    entryChochDirection = ob.direction,
-                    entryChochCloseEpoch = ob.chochEpoch,
-                    entryMssPrice = ob.low,
-                    entryChochPrice = ob.chochPrice,
-                    entryLastCandleClosePrice = quote,
-                    entryLastCandleCloseEpoch = nowSec,
-                                        engineType = "ENDS_OUTSIDE_3%_CAP_60%_PROFIT"
-                )
-                if (endsSubmitted) {
-                    positions.values.firstOrNull {
-                        it.originalId == originalId && it.role == "ENDS_OUTSIDE"
-                    }?.apply {
-                        initialStake = endsOutsideStake
-                        originalSignalDirection = ob.direction
-                        auditStage1Text = stage1Audit
-                        auditStage2Text = stage2Audit
-                        auditStage3Text = stage3Audit
-                        auditStage4Text = stage4Audit
-                        auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +60% PROFIT AT EXPIRY)"
-                    }
-                }
+            if (!submitted) continue
+            positions.values.firstOrNull { it.originalId == originalId }?.apply {
+                initialStake = stake
+                originalSignalDirection = ob.direction
+                auditStage1Text = "1. $dirWord 24H LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
+                auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
+                auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
+                auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+                auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
             }
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
             activeList.remove(ob)
-            freshChochDirection.remove(symbol)
-            freshChochEpoch.remove(symbol)
-            freshChochPrice.remove(symbol)
+            freshChochDirection.remove(symbol); freshChochEpoch.remove(symbol); freshChochPrice.remove(symbol)
             syncPrimaryOrderBlock(symbol)
-            obStatus[symbol] = if (activeList.isNotEmpty()) {
-                "STAGE 6 $dirWord TRIPLE EXECUTED (RISE+FALL+ENDS) · OPPOSING 1H OB ARMED"
-            } else {
-                "STAGE 6 $dirWord TRIPLE EXECUTED (RISE+FALL+ENDS) · SCANNING NEXT SETUP"
-            }
+            obStatus[symbol] = "STAGE 6 $dirWord SMC EXECUTED (${ob.direction}) · SCANNING NEXT SETUP"
             saveOrderBlockState(symbol)
             savePositions()
             return
@@ -2250,6 +2105,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 .put("scale30Triggered", p.scale30Triggered)
                 .put("scale40Triggered", p.scale40Triggered)
                 .put("scale60Triggered", p.scale60Triggered)
+                .put("scale80Triggered", p.scale80Triggered)
                 .put("initialStake", p.initialStake)
                 .put("exitPrice", p.exitPrice)
                 .put("auditStage1Text", p.auditStage1Text)
@@ -2304,7 +2160,8 @@ trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
 scale30Triggered = o.optBoolean("scale30Triggered", false)
 scale40Triggered = o.optBoolean("scale40Triggered", false)
-scale60Triggered = o.optBoolean("scale60Triggered", false)
+scale60Triggered = o.optBoolean("scale60Triggered", false),
+                scale80Triggered = o.optBoolean("scale80Triggered", false)
 initialStake = o.optDouble("initialStake", o.getDouble("stake"))
 exitPrice = o.optDouble("exitPrice", 0.0)
 auditStage1Text = o.optString("auditStage1Text", "")
