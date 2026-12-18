@@ -263,6 +263,15 @@ class DerivConnectionService : Service() {
         }
     }
     fun canOpenNewTradeByPolicy(): Boolean {
+        // Directional test safety: stop new entries after -3% on the day, all roles.
+        val todayAll = utcDayKey(System.currentTimeMillis() / 1000L)
+        val openBalAll = tradePrefs.getFloat("cycle_open_$todayAll", dailyCapital.toFloat()).toDouble().takeIf { it > 0.0 } ?: dailyCapital
+        if (openBalAll > 0.0) {
+            val dayPl = positions.values
+                .filter { !it.status.startsWith("ERROR") && (it.status != "CLOSED" || (it.closedAt > 0L && utcDayKey(it.closedAt) == todayAll)) }
+                .sumOf { it.profit }
+            if ((dayPl / openBalAll) * 100.0 <= -3.0) return false
+        }
         val isCappedRole = platformUserRole == "user" || platformUserRole == "investor"
         if (!isCappedRole) return true
 
@@ -706,22 +715,21 @@ class DerivConnectionService : Service() {
                     if (id <= 0L) continue
                     val symbol = c.optString("underlying_symbol", c.optString("symbol", ""))
                     if (symbol !in indexes) continue
-                                        val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
+                    val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
                     val scUpper = c.optString("shortcode", "").uppercase(Locale.US)
-                    val barrierStr = c.optString("barrier", "")
-                    val existing = positions.values.firstOrNull { it.contractId == id }
-                    val direction = existing?.direction ?: when {
+                    val direction = when {
                         ctUpper == "CALL" -> "RISE"
                         ctUpper == "PUT" -> "FALL"
-                        ctUpper == "ONETOUCH" -> if (barrierStr.startsWith("-") || scUpper.contains("_-")) "FALL" else "RISE"
+                        ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
                         ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                         else -> continue
                     }
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
+                    val existing = positions.values.firstOrNull { it.contractId == id }
                     val portfolioExpiry = c.optLong("date_expiry", 0L)
                     val portfolioPurchase = c.optLong("purchase_time", 0L)
                     if (existing != null) {
-                        
+                        existing.direction = direction
                         existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
                         if (portfolioPurchase > 0L) {
                             existing.openedAtEpoch = portfolioPurchase
@@ -778,15 +786,10 @@ class DerivConnectionService : Service() {
             if (symbol !in indexes) return
             val ctUpper = contract.optString("contract_type", "").uppercase(Locale.US)
             val scUpper = contract.optString("shortcode", "").uppercase(Locale.US)
-            val barrierVal = contract.optDouble("barrier", Double.NaN)
-            val entryVal = contract.optDouble("entry_spot", contract.optDouble("entry_tick", Double.NaN))
-            val isBearishTouch = contract.optString("barrier", "").startsWith("-") ||
-                scUpper.contains("_-") ||
-                (barrierVal.isFinite() && entryVal.isFinite() && barrierVal < entryVal)
             val direction = when {
                 ctUpper == "CALL" -> "RISE"
                 ctUpper == "PUT" -> "FALL"
-                ctUpper == "ONETOUCH" -> if (isBearishTouch) "FALL" else "RISE"
+                ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
                 ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                 else -> return
             }
@@ -881,6 +884,7 @@ class DerivConnectionService : Service() {
     }
 
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
+        return // Disabled in directional test: prove the base entry first.
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!canOpenNewTradeByPolicy()) return
 
@@ -1123,10 +1127,9 @@ class DerivConnectionService : Service() {
                 stateChanged = true
                 continue
             }
-             if (nowSec <= ob.identifiedEpoch) continue
-            
+            if (nowSec < (ob.identifiedEpoch + 3600L)) continue
 
-                if (ob.touched && ob.touchedEpoch > 0L && (nowSec - ob.touchedEpoch) > (72L * 3600L)) {
+                        if (ob.touched && ob.touchedEpoch > 0L && (nowSec - ob.touchedEpoch) > (72L * 3600L)) {
                 ob.invalidated = true
                 if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${ob.direction}"] = ob.h1SweepEpoch
                 val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
@@ -1312,8 +1315,7 @@ class DerivConnectionService : Service() {
             val (highs, lows) = structuralSwings(closed, radius = 2)
             if (highs.size < 2 || lows.size < 2) return
 
-                        val threeDaysSec = 72L * 3600L
-            val sweepLookbackSec = 24L * 3600L
+            val threeDaysSec = 72L * 3600L
             val processedSweepKeys = HashSet<String>()
 
             var unconfirmedBearLvl = 0.0; var unconfirmedBearEp = 0L
@@ -1324,7 +1326,7 @@ class DerivConnectionService : Service() {
                 val c = closed[i]
                 if ((closed.last().epoch - c.epoch) > threeDaysSec) break
 
-                val windowStartEpoch = c.epoch - sweepLookbackSec
+                val windowStartEpoch = c.epoch - threeDaysSec
                 val prior3DayCandles = closed.subList(0, i).filter { it.epoch >= windowStartEpoch }
                 if (prior3DayCandles.size < 6) continue
 
@@ -1522,91 +1524,16 @@ class DerivConnectionService : Service() {
                 }
             }
 
-                        // Fallback: Detect major structural H1 CHoCH + unmitigated extreme 1H OB when no 24H external sweep occurred
-            val (majorHighs, majorLows) = structuralSwings(closed, radius = 3)
-            for (dir in listOf("RISE", "FALL")) {
-                if (activeList.any { it.direction == dir }) continue
-                val swPair = if (dir == "FALL") majorLows.lastOrNull { it.first >= 3 } else majorHighs.lastOrNull { it.first >= 3 }
-                if (swPair == null) continue
-                val swIdx = swPair.first
-                val swLvl = swPair.second
-                val brkIdx = (swIdx + 1..closed.lastIndex).firstOrNull { idx ->
-                    if (dir == "FALL") closed[idx].close < swLvl else closed[idx].close > swLvl
-                } ?: continue
-                val brkEp = closed[brkIdx].epoch
-                if ((closed.last().epoch - brkEp) > threeDaysSec) continue
-                if ((invalidatedSweepEpochs["$symbol|$dir"] ?: 0L) == brkEp) continue
-                val lastDirExit = positions.values
-                    .filter { it.symbol == symbol && it.direction == dir && !it.status.startsWith("ERROR") }
-                    .maxOfOrNull { maxOf(it.executionEpoch, it.closedAt) } ?: 0L
-                if (lastDirExit > 0L && brkEp <= lastDirExit) continue
-
-                val originSearchStart = (swIdx - 4).coerceAtLeast(0)
-                val originSearchEnd = (brkIdx - 1).coerceAtLeast(swIdx)
-                val originCandidates = (originSearchStart..originSearchEnd).sortedBy { idx ->
-                    if (dir == "FALL") -closed[idx].high else closed[idx].low
-                }
-                val originIdx = originCandidates.firstOrNull { idx ->
-                    val obC = closed[idx]
-                    closed.drop(brkIdx + 1).none { later ->
-                        if (dir == "FALL") later.close > obC.high else later.close < obC.low
-                    }
-                } ?: continue
-
-                val obCandle = closed[originIdx]
-                val structLbl = if (dir == "FALL") "BEARISH STRUCTURAL H1 CHoCH → 1H OB" else "BULLISH STRUCTURAL H1 CHoCH → 1H OB"
-                val created = OrderBlockState(
-                    direction = dir,
-                    low = obCandle.low,
-                    high = obCandle.high,
-                    identifiedEpoch = brkEp,
-                    originEpoch = obCandle.epoch,
-                    setupMode = "REVERSAL",
-                    marketStructure = structLbl,
-                    h1SweepPrice = if (dir == "FALL") obCandle.high else obCandle.low,
-                    h1SweepEpoch = obCandle.epoch,
-                    h1ChochPrice = swLvl,
-                    h1ChochEpoch = brkEp,
-                    h1BosPrice = swLvl,
-                    h1BosEpoch = brkEp
-                )
-                val buf = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
-                for (laterCandle in closed.drop(brkIdx + 1)) {
-                    if (laterCandle.high >= (created.low - buf) && laterCandle.low <= (created.high + buf)) {
-                        created.touched = true
-                        created.touchedEpoch = laterCandle.epoch
-                        created.touchedCandleHigh = laterCandle.high
-                        created.touchedCandleLow = laterCandle.low
-                        break
-                    }
-                }
-                if (dir == "FALL") {
-                    bearishSweepLevel[symbol] = created.h1SweepPrice
-                    bearishSweepTime[symbol] = created.h1SweepEpoch
-                    bearishChochLevel[symbol] = swLvl
-                    bearishChochTime[symbol] = brkEp
-                    bearishStructure[symbol] = structLbl
-                } else {
-                    bullishSweepLevel[symbol] = created.h1SweepPrice
-                    bullishSweepTime[symbol] = created.h1SweepEpoch
-                    bullishChochLevel[symbol] = swLvl
-                    bullishChochTime[symbol] = brkEp
-                    bullishStructure[symbol] = structLbl
-                }
-                activeList.add(created)
-                newObAdded = true
-            }
-
             if (activeList.none { it.direction == "RISE" } && unconfirmedBullEp > 0L) {
                 bullishSweepLevel[symbol] = unconfirmedBullLvl
                 bullishSweepTime[symbol] = unconfirmedBullEp
-                bullishStructure[symbol] = "BULLISH 24H SWEEP"
+                bullishStructure[symbol] = "BULLISH 3D SWEEP"
                 bullishChochLevel.remove(symbol); bullishChochTime.remove(symbol)
             }
             if (activeList.none { it.direction == "FALL" } && unconfirmedBearEp > 0L) {
                 bearishSweepLevel[symbol] = unconfirmedBearLvl
                 bearishSweepTime[symbol] = unconfirmedBearEp
-                bearishStructure[symbol] = "BEARISH 24H SWEEP"
+                bearishStructure[symbol] = "BEARISH 3D SWEEP"
                 bearishChochLevel.remove(symbol); bearishChochTime.remove(symbol)
             }
 
@@ -1701,7 +1628,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             }
             if (!ob.touched) {
                 val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
-                val minTouchEpoch = maxOf(ob.identifiedEpoch, lastDirTradeExit)                
+                val minTouchEpoch = maxOf(ob.identifiedEpoch + 3600L, lastDirTradeExit)
                 val m15Touch = closed.firstOrNull {
                     it.epoch >= minTouchEpoch &&
                         it.high >= (ob.low - touchBuffer) &&
@@ -1813,18 +1740,20 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     !it.status.startsWith("ERROR") && !it.trailingCloseRejected
             }) return
 
+            if (positions.values.count { it.status != "CLOSED" && !it.status.startsWith("ERROR") } >= 2) return
+
             if (!canOpenNewTradeByPolicy()) {
                 obStatus[symbol] = "TARGET REACHED (3% DAILY OR PLAN CAP) · TRADING PAUSED"
                 return
             }
 
             val today = utcDayKey(System.currentTimeMillis() / 1000L)
+            // Directional SMC test: one leg only, in the order block direction.
+            // No opposing hedge leg and no ENDS OUTSIDE leg.
             val stake = roundStake(dailyCapital * 0.01)
-            val endsOutsideStake = roundStake(dailyCapital * 0.03)
-            val totalRequiredStake = roundStake((stake * 2.0) + endsOutsideStake)
-            if (stake <= 0.0 || availableBalance + 0.000001 < totalRequiredStake) return
+            if (stake <= 0.0 || availableBalance + 0.000001 < stake) return
 
-            val originalId = "H1-M15-CHOCH-$today-$symbol-TRIPLE-${UUID.randomUUID()}"
+            val originalId = "H1-M15-CHOCH-$today-$symbol-DIRECTIONAL-${UUID.randomUUID()}"
             val nowSec = System.currentTimeMillis() / 1000L
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
@@ -1836,10 +1765,9 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             val stage4Audit = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
             val stage5Audit = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
 
-            // 1. Submit RISE leg (with +20% stepped trailing stop & pyramiding)
-            val riseSubmitted = openPosition(
+            val submitted = openPosition(
                 symbol = symbol,
-                direction = "RISE",
+                direction = ob.direction,
                 role = "ORIGINAL",
                 stake = stake,
                 originalId = originalId,
@@ -1851,89 +1779,23 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 entryChochPrice = ob.chochPrice,
                 entryLastCandleClosePrice = quote,
                 entryLastCandleCloseEpoch = nowSec,
-                engineType = "TOUCH_100%_CAP_BULLISH"
+                engineType = if (ob.direction == "RISE") "TOUCH_100%_CAP_BULLISH" else "TOUCH_100%_CAP_BEARISH"
             )
 
-            // 2. Submit BEARISH TOUCH leg simultaneously (+100% cap, +20% trailing stop & pyramiding)
-            val fallSubmitted = openPosition(
-                symbol = symbol,
-                direction = "FALL",
-                role = "ORIGINAL",
-                stake = stake,
-                originalId = originalId,
-                entryMssDirection = ob.marketStructure,
-                entryMssCloseEpoch = ob.originEpoch,
-                entryChochDirection = ob.direction,
-                entryChochCloseEpoch = ob.chochEpoch,
-                entryMssPrice = ob.low,
-                entryChochPrice = ob.chochPrice,
-                entryLastCandleClosePrice = quote,
-                entryLastCandleCloseEpoch = nowSec,
-                engineType = "TOUCH_100%_CAP_BEARISH"
-                )
+            if (!submitted) continue
 
-            if (!riseSubmitted && !fallSubmitted) continue
-
-            if (riseSubmitted) {
-                positions.values.firstOrNull {
-                    it.originalId == originalId && it.role == "ORIGINAL" && it.direction == "RISE"
-                }?.apply {
-                    initialStake = stake
-                    originalSignalDirection = ob.direction
-                    auditStage1Text = stage1Audit
-                    auditStage2Text = stage2Audit
-                    auditStage3Text = stage3Audit
-                    auditStage4Text = stage4Audit
-                    auditStage5Text = stage5Audit
-                }
+            positions.values.firstOrNull {
+                it.originalId == originalId && it.role == "ORIGINAL" && it.direction == ob.direction
+            }?.apply {
+                initialStake = stake
+                originalSignalDirection = ob.direction
+                auditStage1Text = stage1Audit
+                auditStage2Text = stage2Audit
+                auditStage3Text = stage3Audit
+                auditStage4Text = stage4Audit
+                auditStage5Text = stage5Audit
             }
 
-            if (fallSubmitted) {
-                positions.values.firstOrNull {
-                    it.originalId == originalId && it.role == "ORIGINAL" && it.direction == "FALL"
-                }?.apply {
-                    initialStake = stake
-                    originalSignalDirection = ob.direction
-                    auditStage1Text = stage1Audit
-                    auditStage2Text = stage2Audit
-                    auditStage3Text = stage3Audit
-                    auditStage4Text = stage4Audit
-                    auditStage5Text = stage5Audit
-                }
-            }
-
-            // 3. Submit ENDS OUTSIDE leg simultaneously (with +45% stepped trailing stop & +80% target)
-            if (endsOutsideStake > 0.0) {
-                val endsSubmitted = openPosition(
-                    symbol = symbol,
-                    direction = "ENDS OUTSIDE",
-                    role = "ENDS_OUTSIDE",
-                    stake = endsOutsideStake,
-                    originalId = originalId,
-                    entryMssDirection = ob.marketStructure,
-                    entryMssCloseEpoch = ob.originEpoch,
-                    entryChochDirection = ob.direction,
-                    entryChochCloseEpoch = ob.chochEpoch,
-                    entryMssPrice = ob.low,
-                    entryChochPrice = ob.chochPrice,
-                    entryLastCandleClosePrice = quote,
-                    entryLastCandleCloseEpoch = nowSec,
-                    engineType = "ENDS_OUTSIDE_3%_CAP_60%_PROFIT"
-                )
-                if (endsSubmitted) {
-                    positions.values.firstOrNull {
-                        it.originalId == originalId && it.role == "ENDS_OUTSIDE"
-                    }?.apply {
-                        initialStake = endsOutsideStake
-                        originalSignalDirection = ob.direction
-                        auditStage1Text = stage1Audit
-                        auditStage2Text = stage2Audit
-                        auditStage3Text = stage3Audit
-                        auditStage4Text = stage4Audit
-                        auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +60% PROFIT AT EXPIRY)"
-                    }
-                }
-            }
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
             activeList.remove(ob)
@@ -1942,9 +1804,9 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             freshChochPrice.remove(symbol)
             syncPrimaryOrderBlock(symbol)
             obStatus[symbol] = if (activeList.isNotEmpty()) {
-                "STAGE 6 $dirWord TRIPLE EXECUTED (RISE+FALL+ENDS) · OPPOSING 1H OB ARMED"
+                "STAGE 6 $dirWord DIRECTIONAL EXECUTED (${ob.direction} TOUCH) · OPPOSING 1H OB ARMED"
             } else {
-                "STAGE 6 $dirWord TRIPLE EXECUTED (RISE+FALL+ENDS) · SCANNING NEXT SETUP"
+                "STAGE 6 $dirWord DIRECTIONAL EXECUTED (${ob.direction} TOUCH) · SCANNING NEXT SETUP"
             }
             saveOrderBlockState(symbol)
             savePositions()
