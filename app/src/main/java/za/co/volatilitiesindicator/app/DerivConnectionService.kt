@@ -601,10 +601,8 @@ class DerivConnectionService : Service() {
                     val profitPct = if (position.stake > 0.0) ((payout - position.stake) / position.stake) * 100.0 else 0.0
                     val attempt = position.trailingCloseAttempts
                     val currentOffset = position.trailingCloseFloorPrice
-                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 150.0) > 4.0) {
-                        val ratio = (150.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
-                    val currentOffset = position.trailingCloseFloorPrice
                     if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 80.0) > 4.0) {
+                        
                         val ratio = (80.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
                         val nextOffset = (currentOffset * ratio).coerceAtLeast(0.0001)
                         position.trailingCloseAttempts = attempt + 1
@@ -1808,7 +1806,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 }
             }
 
-            // 3. Submit ENDS OUTSIDE leg simultaneously (with +60% stepped trailing stop & +80% target)
+            // 3. Submit ENDS OUTSIDE leg simultaneously (with +45% stepped trailing stop & +80% target)
             if (endsOutsideStake > 0.0) {
                 val endsSubmitted = openPosition(
                     symbol = symbol,
