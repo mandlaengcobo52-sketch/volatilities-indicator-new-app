@@ -1123,9 +1123,10 @@ class DerivConnectionService : Service() {
                 stateChanged = true
                 continue
             }
-            if (nowSec < (ob.identifiedEpoch + 3600L)) continue
+             if (nowSec <= ob.identifiedEpoch) continue
+            
 
-                        if (ob.touched && ob.touchedEpoch > 0L && (nowSec - ob.touchedEpoch) > (72L * 3600L)) {
+                if (ob.touched && ob.touchedEpoch > 0L && (nowSec - ob.touchedEpoch) > (72L * 3600L)) {
                 ob.invalidated = true
                 if (ob.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${ob.direction}"] = ob.h1SweepEpoch
                 val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
@@ -1624,7 +1625,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             }
             if (!ob.touched) {
                 val touchBuffer = ((ob.high - ob.low) * 0.05).coerceAtLeast(0.0)
-                val minTouchEpoch = maxOf(ob.identifiedEpoch + 3600L, lastDirTradeExit)
+                val minTouchEpoch = maxOf(ob.identifiedEpoch, lastDirTradeExit)                
                 val m15Touch = closed.firstOrNull {
                     it.epoch >= minTouchEpoch &&
                         it.high >= (ob.low - touchBuffer) &&
