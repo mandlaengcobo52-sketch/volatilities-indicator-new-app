@@ -1987,11 +1987,12 @@ render()
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-                val triggerLabel = when {
+            val triggerLabel = when {
                     p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
-                    p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE" -> "+60.0%"
+                    p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE" -> "+45.0%"
                     else -> "+20.0%"
-                }
+                                }
+                                
 
                 if (p.trailingActivated) {
                     setTextColor(green)
@@ -2023,7 +2024,8 @@ render()
             render()
         })
         sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish & Bearish · 1% Orig + 3% Ends Outside)") {})
-        sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +60% · +10% Step)") {})
+        sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +45% · +10% Step)") {})
+                
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
