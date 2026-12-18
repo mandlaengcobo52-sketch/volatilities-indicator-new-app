@@ -1768,7 +1768,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 entryChochPrice = ob.chochPrice,
                 entryLastCandleClosePrice = quote,
                 entryLastCandleCloseEpoch = nowSec,
-                                engineType = "TOUCH_100%_CAP_BULLISH"
+                engineType = "TOUCH_100%_CAP_BULLISH"
             )
 
             // 2. Submit BEARISH TOUCH leg simultaneously (+100% cap, +20% trailing stop & pyramiding)
@@ -1787,6 +1787,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 entryLastCandleClosePrice = quote,
                 entryLastCandleCloseEpoch = nowSec,
                 engineType = "TOUCH_100%_CAP_BEARISH"
+                )
 
             if (!riseSubmitted && !fallSubmitted) continue
 
@@ -1834,7 +1835,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     entryChochPrice = ob.chochPrice,
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
-                                        engineType = "ENDS_OUTSIDE_3%_CAP_60%_PROFIT"
+                    engineType = "ENDS_OUTSIDE_3%_CAP_60%_PROFIT"
                 )
                 if (endsSubmitted) {
                     positions.values.firstOrNull {
@@ -1849,6 +1850,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                         auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +60% PROFIT AT EXPIRY)"
                     }
                 }
+            }
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
             activeList.remove(ob)
