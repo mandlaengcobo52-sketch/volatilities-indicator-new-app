@@ -1312,7 +1312,8 @@ class DerivConnectionService : Service() {
             val (highs, lows) = structuralSwings(closed, radius = 2)
             if (highs.size < 2 || lows.size < 2) return
 
-            val threeDaysSec = 72L * 3600L
+                        val threeDaysSec = 72L * 3600L
+            val sweepLookbackSec = 24L * 3600L
             val processedSweepKeys = HashSet<String>()
 
             var unconfirmedBearLvl = 0.0; var unconfirmedBearEp = 0L
@@ -1323,7 +1324,7 @@ class DerivConnectionService : Service() {
                 val c = closed[i]
                 if ((closed.last().epoch - c.epoch) > threeDaysSec) break
 
-                val windowStartEpoch = c.epoch - threeDaysSec
+                val windowStartEpoch = c.epoch - sweepLookbackSec
                 val prior3DayCandles = closed.subList(0, i).filter { it.epoch >= windowStartEpoch }
                 if (prior3DayCandles.size < 6) continue
 
