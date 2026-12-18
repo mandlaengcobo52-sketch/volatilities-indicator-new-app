@@ -706,21 +706,22 @@ class DerivConnectionService : Service() {
                     if (id <= 0L) continue
                     val symbol = c.optString("underlying_symbol", c.optString("symbol", ""))
                     if (symbol !in indexes) continue
-                    val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
+                                        val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
                     val scUpper = c.optString("shortcode", "").uppercase(Locale.US)
-                    val direction = when {
+                    val barrierStr = c.optString("barrier", "")
+                    val existing = positions.values.firstOrNull { it.contractId == id }
+                    val direction = existing?.direction ?: when {
                         ctUpper == "CALL" -> "RISE"
                         ctUpper == "PUT" -> "FALL"
-                        ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
+                        ctUpper == "ONETOUCH" -> if (barrierStr.startsWith("-") || scUpper.contains("_-")) "FALL" else "RISE"
                         ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                         else -> continue
                     }
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
-                    val existing = positions.values.firstOrNull { it.contractId == id }
                     val portfolioExpiry = c.optLong("date_expiry", 0L)
                     val portfolioPurchase = c.optLong("purchase_time", 0L)
                     if (existing != null) {
-                        existing.direction = direction
+                        
                         existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
                         if (portfolioPurchase > 0L) {
                             existing.openedAtEpoch = portfolioPurchase
@@ -777,10 +778,15 @@ class DerivConnectionService : Service() {
             if (symbol !in indexes) return
             val ctUpper = contract.optString("contract_type", "").uppercase(Locale.US)
             val scUpper = contract.optString("shortcode", "").uppercase(Locale.US)
+            val barrierVal = contract.optDouble("barrier", Double.NaN)
+            val entryVal = contract.optDouble("entry_spot", contract.optDouble("entry_tick", Double.NaN))
+            val isBearishTouch = contract.optString("barrier", "").startsWith("-") ||
+                scUpper.contains("_-") ||
+                (barrierVal.isFinite() && entryVal.isFinite() && barrierVal < entryVal)
             val direction = when {
                 ctUpper == "CALL" -> "RISE"
                 ctUpper == "PUT" -> "FALL"
-                ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
+                ctUpper == "ONETOUCH" -> if (isBearishTouch) "FALL" else "RISE"
                 ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                 else -> return
             }
