@@ -1989,9 +1989,10 @@ render()
                 visibility = View.VISIBLE
             val triggerLabel = when {
                     p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
-                    p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE" -> "+45.0%"
+                    p.role == "ENDS_OUTSIDE" || p.direction == "ENDS OUTSIDE" -> "+50.0%"
                     else -> "+20.0%"
-                                }
+                            }
+                            
                                 
 
                 if (p.trailingActivated) {
@@ -2023,9 +2024,8 @@ render()
             connectionService?.setAutoTrading(autoTradingEnabled)
             render()
         })
-        sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish & Bearish · 1% Orig + 3% Ends Outside)") {})
-        sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +45% · +10% Step)") {})
-                
+sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish & Bearish · 1% Orig + 3% Ends Outside)") {})
+sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +50% · +10% Step)") {})            
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -2048,7 +2048,7 @@ startActivity(intent)
 }
 body.addView(sCard)
         }
-            private fun showAccounts(body: LinearLayout) {
+        private fun showAccounts(body: LinearLayout) {
         body.addView(text("ACCOUNTS", 21f, cyan, true))
         body.addView(text("Account access, currencies (USD, Bitcoin, ZAR) and connection settings.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(10))
