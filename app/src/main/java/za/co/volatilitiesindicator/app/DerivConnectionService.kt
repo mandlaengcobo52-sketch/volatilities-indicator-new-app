@@ -789,6 +789,8 @@ class DerivConnectionService : Service() {
                         else -> continue
                     }
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
+                    val portfolioExpiry = c.optLong("date_expiry", 0L)
+                    val portfolioPurchase = c.optLong("purchase_time", 0L)
                     val existing = positions.values.firstOrNull { it.contractId == id }
                         ?: positions.values.firstOrNull { cand ->
                             cand.contractId <= 0L && cand.symbol == symbol && cand.direction == direction &&
@@ -797,8 +799,6 @@ class DerivConnectionService : Service() {
                                 (portfolioPurchase <= 0L || cand.executionEpoch <= 0L ||
                                     kotlin.math.abs(portfolioPurchase - cand.executionEpoch) <= 900L)
                         }?.also { it.contractId = id }
-                    val portfolioExpiry = c.optLong("date_expiry", 0L)
-                    val portfolioPurchase = c.optLong("purchase_time", 0L)
                     if (existing != null) {
                         existing.direction = direction
                         existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
