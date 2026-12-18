@@ -601,16 +601,15 @@ class DerivConnectionService : Service() {
                     val profitPct = if (position.stake > 0.0) ((payout - position.stake) / position.stake) * 100.0 else 0.0
                     val attempt = position.trailingCloseAttempts
                     val currentOffset = position.trailingCloseFloorPrice
-                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 80.0) > 4.0) {
-                        
-                        val ratio = (80.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
+                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 50.0) > 4.0) {
+                        val ratio = (50.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
                         val nextOffset = (currentOffset * ratio).coerceAtLeast(0.0001)
                         position.trailingCloseAttempts = attempt + 1
                         position.trailingCloseFloorPrice = nextOffset
                         val dec = when (position.symbol) { "R_10", "R_25" -> 3; "R_50" -> 4; else -> 2 }
                         val bHigh = String.format(Locale.US, "+%.${dec}f", nextOffset)
                         val bLow = String.format(Locale.US, "-%.${dec}f", nextOffset)
-                        position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +80% PROFIT)"
+                        position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +50% PROFIT)"
                         val retryReq = ++requestCounter
                         pendingRequests[retryReq] = localId
                         val retryProposal = JSONObject()
@@ -973,9 +972,10 @@ class DerivConnectionService : Service() {
 
         val currentPercent = (position.profit / position.stake) * 100.0
         val isEndsOutside = isEndsOutsidePosition(position)
-        val maxAllowedPct = if (isEndsOutside) 85.0 else 97.5
-        val hardTpTriggerPct = if (isEndsOutside) 76.0 else 92.0
-        val hardTpFloorPct = if (isEndsOutside) 72.0 else 90.0
+        val maxAllowedPct = if (isEndsOutside) 55.0 else 97.5
+        val hardTpTriggerPct = if (isEndsOutside) 48.0 else 92.0
+        val hardTpFloorPct = if (isEndsOutside) 45.0 else 90.0
+            
             
         if (!currentPercent.isFinite() || currentPercent > maxAllowedPct) return
 
@@ -1822,7 +1822,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     entryChochPrice = ob.chochPrice,
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
-                    engineType = "ENDS_OUTSIDE_3%_CAP_80%_PROFIT"
+                    engineType = "ENDS_OUTSIDE_3%_CAP_50%_PROFIT"
                 )
                 if (endsSubmitted) {
                     positions.values.firstOrNull {
@@ -1834,11 +1834,9 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                         auditStage2Text = stage2Audit
                         auditStage3Text = stage3Audit
                         auditStage4Text = stage4Audit
-                        auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +80% PROFIT AT EXPIRY)"
+                        auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +50% PROFIT AT EXPIRY)"
                     }
                 }
-            }
-
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
             activeList.remove(ob)
@@ -1911,13 +1909,14 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             .put("req_id", req)
         if (contractType == "EXPIRYMISS") {
             val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
-                        val defaultPct = when (symbol) {
-                "R_10", "1HZ10V", "JD10" -> 0.0012
-                "R_25", "1HZ25V", "JD25" -> 0.0028
-                "R_50", "1HZ50V", "JD50" -> 0.0055
-                "R_75", "1HZ75V", "JD75" -> 0.0085
-                else -> 0.0110
+            val defaultPct = when (symbol) {
+                "R_10", "1HZ10V", "JD10" -> 0.0008
+                "R_25", "1HZ25V", "JD25" -> 0.0018
+                "R_50", "1HZ50V", "JD50" -> 0.0036
+                "R_75", "1HZ75V", "JD75" -> 0.0056
+                else -> 0.0072
                         }
+                        
             val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
             p.trailingCloseFloorPrice = initialOffset
             p.trailingCloseAttempts = 1
