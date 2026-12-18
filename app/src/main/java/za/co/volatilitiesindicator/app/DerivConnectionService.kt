@@ -790,6 +790,13 @@ class DerivConnectionService : Service() {
                     }
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
                     val existing = positions.values.firstOrNull { it.contractId == id }
+                        ?: positions.values.firstOrNull { cand ->
+                            cand.contractId <= 0L && cand.symbol == symbol && cand.direction == direction &&
+                                cand.status in setOf("RECONCILING", "REQUESTING PROPOSAL", "BUYING") &&
+                                kotlin.math.abs(cand.stake - stake) < 0.01 &&
+                                (portfolioPurchase <= 0L || cand.executionEpoch <= 0L ||
+                                    kotlin.math.abs(portfolioPurchase - cand.executionEpoch) <= 900L)
+                        }?.also { it.contractId = id }
                     val portfolioExpiry = c.optLong("date_expiry", 0L)
                     val portfolioPurchase = c.optLong("purchase_time", 0L)
                     if (existing != null) {
@@ -813,6 +820,11 @@ class DerivConnectionService : Service() {
                     }
                     subscribePosition(id)
                 }
+                val nowSec2 = System.currentTimeMillis() / 1000L
+                positions.values.filter {
+                    it.status == "RECONCILING" && it.contractId <= 0L &&
+                        it.executionEpoch > 0L && (nowSec2 - it.executionEpoch) > 180L
+                }.forEach { it.status = "ERROR: Buy never confirmed by Deriv" }
                 reconcileRestoredOriginalPairs(null)
                 savePositions()
             }
@@ -1668,7 +1680,20 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 }
             }
 
+            if (ob.touched && ob.touchedEpoch in 1 until ob.identifiedEpoch) {
+                // Touch predates the setup itself: stale state from an older OB.
+                ob.touched = false; ob.touchedEpoch = 0L; ob.chochEpoch = 0L
+                touchedOrderBlockEpochs.remove("$symbol|${ob.identifiedEpoch}")
+                anyStateChanged = true
+            }
             if (!ob.touched || ob.touchedEpoch <= 0L) continue
+            if (ob.chochEpoch == 0L && (nowCheckSec - ob.touchedEpoch) > (24L * 3600L)) {
+                // Touch older than 24h without M15 CHoCH: setup is stale, await a fresh touch.
+                ob.touched = false; ob.touchedEpoch = 0L
+                touchedOrderBlockEpochs.remove("$symbol|${ob.identifiedEpoch}")
+                anyStateChanged = true
+                continue
+            }
 
             if (ob.chochEpoch == 0L) {
                 val zoneHeight = (ob.high - ob.low).coerceAtLeast(0.0001)
@@ -1852,6 +1877,8 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             }
             if (alreadyOccupied) return false
             p.status = "REQUESTING PROPOSAL"
+            p.executionEpoch = System.currentTimeMillis() / 1000L
+            p.openedAtEpoch = p.executionEpoch
             positions[localId] = p
         }
         val req = ++requestCounter
@@ -2173,7 +2200,7 @@ auditStage5Text = o.optString("auditStage5Text", "")
 p.trailingClosePending = false
 if (p.status == "CLOSING") p.status = "OPEN"
 if (p.contractId <= 0L && p.status != "CLOSED" && !p.status.startsWith("ERROR")) {
-    p.status = "ERROR: Interrupted before Deriv confirmed the contract"
+    p.status = "RECONCILING"
 }
 positions[p.localId] = p
 if (p.contractId > 0 && p.status != "CLOSED" && accountConnected &&
