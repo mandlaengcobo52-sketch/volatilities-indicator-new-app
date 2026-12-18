@@ -1498,7 +1498,8 @@ render()
             else -> green
         })
 
-        qualificationViews[symbol]?.text = "MODE: DUAL-SIDED REVERSAL · BULLISH (RISE) & BEARISH (FALL)"
+      qualificationViews[symbol]?.text = "MODE: DUAL-SIDED REVERSAL · BULLISH TOUCH & BEARISH TOUCH"
+        
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1540,9 +1541,8 @@ render()
                 })
             }
         }
-
         addSideSection(
-            headerTitle = "▲ BULLISH PIPELINE (RISE)",
+            headerTitle = "▲ BULLISH PIPELINE (BULLISH TOUCH)",        
             accentColor = green,
             isRunningSide = bullRunning,
             s1 = bullS1, sweepLvl = bullSweepLvl, sweepEp = bullSweepEp,
@@ -1553,7 +1553,8 @@ render()
         )
 
         addSideSection(
-            headerTitle = "▼ BEARISH PIPELINE (FALL)",
+            headerTitle = "▼ BEARISH PIPELINE (BEARISH TOUCH)",
+                    
             accentColor = red,
             isRunningSide = bearRunning,
             s1 = bearS1, sweepLvl = bearSweepLvl, sweepEp = bearSweepEp,
