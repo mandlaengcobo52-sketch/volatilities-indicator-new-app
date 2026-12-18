@@ -1722,12 +1722,26 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
 
             val today = utcDayKey(System.currentTimeMillis() / 1000L)
             val stake = roundStake(dailyCapital * 0.01)
-            if (stake <= 0.0 || availableBalance + 0.000001 < stake) return
+            val endsOutsideStake = roundStake(dailyCapital * 0.03)
+            val totalRequiredStake = roundStake((stake * 2.0) + endsOutsideStake)
+            if (stake <= 0.0 || availableBalance + 0.000001 < totalRequiredStake) return
 
-            val originalId = "H1-M15-CHOCH-$today-$symbol-${ob.direction}-${UUID.randomUUID()}"
-            val submitted = openPosition(
+            val originalId = "H1-M15-CHOCH-$today-$symbol-TRIPLE-${UUID.randomUUID()}"
+            val nowSec = System.currentTimeMillis() / 1000L
+            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+            fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
+
+            val stage1Audit = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
+            val stage2Audit = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
+            val stage3Audit = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
+            val stage4Audit = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+            val stage5Audit = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
+
+            // 1. Submit RISE leg (with +20% stepped trailing stop & pyramiding)
+            val riseSubmitted = openPosition(
                 symbol = symbol,
-                direction = ob.direction,
+                direction = "RISE",
                 role = "ORIGINAL",
                 stake = stake,
                 originalId = originalId,
@@ -1738,26 +1752,60 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 entryMssPrice = ob.low,
                 entryChochPrice = ob.chochPrice,
                 entryLastCandleClosePrice = quote,
-                entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
-                engineType = "RISE_FALL_6_STAGE_DUAL_${ob.direction}"
+                entryLastCandleCloseEpoch = nowSec,
+                engineType = "RISE_FALL_6_STAGE_DUAL_RISE"
             )
-            if (!submitted) continue
 
-            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-            val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
-            fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
+            // 2. Submit FALL leg simultaneously (with +20% stepped trailing stop & pyramiding)
+            val fallSubmitted = openPosition(
+                symbol = symbol,
+                direction = "FALL",
+                role = "ORIGINAL",
+                stake = stake,
+                originalId = originalId,
+                entryMssDirection = ob.marketStructure,
+                entryMssCloseEpoch = ob.originEpoch,
+                entryChochDirection = ob.direction,
+                entryChochCloseEpoch = ob.chochEpoch,
+                entryMssPrice = ob.low,
+                entryChochPrice = ob.chochPrice,
+                entryLastCandleClosePrice = quote,
+                entryLastCandleCloseEpoch = nowSec,
+                engineType = "RISE_FALL_6_STAGE_DUAL_FALL"
+            )
 
-            positions.values.firstOrNull { it.originalId == originalId && it.role == "ORIGINAL" }?.apply {
-                initialStake = stake
-                auditStage1Text = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
-                auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
-                auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
-                auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
-                auditStage5Text = "5. $dirWord CHoCH ON 15M @ ${ob.chochPrice} (${ts(ob.chochEpoch)})"
+            if (!riseSubmitted && !fallSubmitted) continue
+
+            if (riseSubmitted) {
+                positions.values.firstOrNull {
+                    it.originalId == originalId && it.role == "ORIGINAL" && it.direction == "RISE"
+                }?.apply {
+                    initialStake = stake
+                    originalSignalDirection = ob.direction
+                    auditStage1Text = stage1Audit
+                    auditStage2Text = stage2Audit
+                    auditStage3Text = stage3Audit
+                    auditStage4Text = stage4Audit
+                    auditStage5Text = stage5Audit
+                }
             }
 
-            val endsOutsideStake = roundStake(dailyCapital * 0.03)
-            if (endsOutsideStake > 0.0 && availableBalance + 0.000001 >= (stake + endsOutsideStake)) {
+            if (fallSubmitted) {
+                positions.values.firstOrNull {
+                    it.originalId == originalId && it.role == "ORIGINAL" && it.direction == "FALL"
+                }?.apply {
+                    initialStake = stake
+                    originalSignalDirection = ob.direction
+                    auditStage1Text = stage1Audit
+                    auditStage2Text = stage2Audit
+                    auditStage3Text = stage3Audit
+                    auditStage4Text = stage4Audit
+                    auditStage5Text = stage5Audit
+                }
+            }
+
+            // 3. Submit ENDS OUTSIDE leg simultaneously (with +60% stepped trailing stop & +150% target)
+            if (endsOutsideStake > 0.0) {
                 val endsSubmitted = openPosition(
                     symbol = symbol,
                     direction = "ENDS OUTSIDE",
@@ -1771,16 +1819,19 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     entryMssPrice = ob.low,
                     entryChochPrice = ob.chochPrice,
                     entryLastCandleClosePrice = quote,
-                    entryLastCandleCloseEpoch = System.currentTimeMillis() / 1000L,
+                    entryLastCandleCloseEpoch = nowSec,
                     engineType = "ENDS_OUTSIDE_3%_CAP_150%_PROFIT"
                 )
                 if (endsSubmitted) {
-                    positions.values.firstOrNull { it.originalId == originalId && it.role == "ENDS_OUTSIDE" }?.apply {
+                    positions.values.firstOrNull {
+                        it.originalId == originalId && it.role == "ENDS_OUTSIDE"
+                    }?.apply {
                         initialStake = endsOutsideStake
-                        auditStage1Text = "1. $dirWord 3D LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
-                        auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
-                        auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
-                        auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+                        originalSignalDirection = ob.direction
+                        auditStage1Text = stage1Audit
+                        auditStage2Text = stage2Audit
+                        auditStage3Text = stage3Audit
+                        auditStage4Text = stage4Audit
                         auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +150% PROFIT AT EXPIRY)"
                     }
                 }
@@ -1794,17 +1845,16 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             freshChochPrice.remove(symbol)
             syncPrimaryOrderBlock(symbol)
             obStatus[symbol] = if (activeList.isNotEmpty()) {
-                "STAGE 6 $dirWord EXECUTED · OPPOSING 1H OB STILL ARMED"
+                "STAGE 6 $dirWord TRIPLE EXECUTED (RISE+FALL+ENDS) · OPPOSING 1H OB ARMED"
             } else {
-                "STAGE 6 $dirWord EXECUTED · SCANNING NEXT DUAL SETUP"
+                "STAGE 6 $dirWord TRIPLE EXECUTED (RISE+FALL+ENDS) · SCANNING NEXT SETUP"
             }
             saveOrderBlockState(symbol)
             savePositions()
             return
         }
-    }
-
-    private fun openPosition(
+        }
+            private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
         originalId: String = "",
         entryMssDirection: String = "", entryMssCloseEpoch: Long = 0L,
@@ -1834,7 +1884,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     it.status != "CLOSED" &&
                     !it.status.startsWith("ERROR") &&
                     it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") &&
-                    (role == "ORIGINAL" || it.role == role)
+                    (it.role == role && it.direction == direction)
             }
             if (alreadyOccupied) return false
             p.status = "REQUESTING PROPOSAL"
@@ -1885,7 +1935,8 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         }
         savePositions()
         return true
-    }
+            }
+
     private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         synchronized(orderBlocks) {
             val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
