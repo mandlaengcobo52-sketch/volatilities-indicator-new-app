@@ -596,34 +596,45 @@ class DerivConnectionService : Service() {
                     position.status = "PROPOSAL FAILED"
                     return
                 }
-                if (position.role == "ENDS_OUTSIDE") {
+                val isEndsOutside = position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
+                val isTouchContract = position.direction == "RISE" || position.direction == "FALL"
+                if (isEndsOutside || isTouchContract) {
+                    val targetCapPct = if (isEndsOutside) 60.0 else 100.0
                     val payout = proposalObj.optDouble("payout", 0.0)
                     val profitPct = if (position.stake > 0.0) ((payout - position.stake) / position.stake) * 100.0 else 0.0
                     val attempt = position.trailingCloseAttempts
                     val currentOffset = position.trailingCloseFloorPrice
-                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - 50.0) > 4.0) {
-                        val ratio = (50.0 / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
+                    if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - targetCapPct) > 4.0) {
+                        val ratio = (targetCapPct / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
                         val nextOffset = (currentOffset * ratio).coerceAtLeast(0.0001)
                         position.trailingCloseAttempts = attempt + 1
                         position.trailingCloseFloorPrice = nextOffset
                         val dec = when (position.symbol) { "R_10", "R_25" -> 3; "R_50" -> 4; else -> 2 }
                         val bHigh = String.format(Locale.US, "+%.${dec}f", nextOffset)
                         val bLow = String.format(Locale.US, "-%.${dec}f", nextOffset)
-                        position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +50% PROFIT)"
                         val retryReq = ++requestCounter
                         pendingRequests[retryReq] = localId
                         val retryProposal = JSONObject()
                             .put("proposal", 1)
                             .put("amount", roundStake(position.stake))
                             .put("basis", "stake")
-                            .put("contract_type", "EXPIRYMISS")
-                            .put("barrier", bHigh)
-                            .put("barrier2", bLow)
                             .put("currency", accountCurrency)
                             .put("duration", 3)
                             .put("duration_unit", "h")
                             .put("underlying_symbol", position.symbol)
                             .put("req_id", retryReq)
+                        if (isEndsOutside) {
+                            position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +60% PROFIT)"
+                            retryProposal.put("contract_type", "EXPIRYMISS")
+                                .put("barrier", bHigh)
+                                .put("barrier2", bLow)
+                        } else {
+                            val touchBarrier = if (position.direction == "RISE") bHigh else bLow
+                            val sideLbl = if (position.direction == "RISE") "BULLISH" else "BEARISH"
+                            position.auditStage5Text = "5. $sideLbl TOUCH BARRIER $touchBarrier (TARGET +100% PROFIT)"
+                            retryProposal.put("contract_type", "ONETOUCH")
+                                .put("barrier", touchBarrier)
+                        }
                         if (client.send(retryProposal)) return
                     }
                     position.trailingCloseAttempts = 0
@@ -695,10 +706,13 @@ class DerivConnectionService : Service() {
                     if (id <= 0L) continue
                     val symbol = c.optString("underlying_symbol", c.optString("symbol", ""))
                     if (symbol !in indexes) continue
-                    val direction = when (c.optString("contract_type", "").uppercase(Locale.US)) {
-                        "CALL" -> "RISE"
-                        "PUT" -> "FALL"
-                        "EXPIRYMISS", "EXPIRYMISSE" -> "ENDS OUTSIDE"
+                    val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
+                    val scUpper = c.optString("shortcode", "").uppercase(Locale.US)
+                    val direction = when {
+                        ctUpper == "CALL" -> "RISE"
+                        ctUpper == "PUT" -> "FALL"
+                        ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
+                        ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                         else -> continue
                     }
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
@@ -761,10 +775,13 @@ class DerivConnectionService : Service() {
         if (position == null) {
             val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
             if (symbol !in indexes) return
-            val direction = when (contract.optString("contract_type", "").uppercase(Locale.US)) {
-                "CALL" -> "RISE"
-                "PUT" -> "FALL"
-                "EXPIRYMISS", "EXPIRYMISSE" -> "ENDS OUTSIDE"
+            val ctUpper = contract.optString("contract_type", "").uppercase(Locale.US)
+            val scUpper = contract.optString("shortcode", "").uppercase(Locale.US)
+            val direction = when {
+                ctUpper == "CALL" -> "RISE"
+                ctUpper == "PUT" -> "FALL"
+                ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
+                ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                 else -> return
             }
             val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
@@ -839,11 +856,12 @@ class DerivConnectionService : Service() {
     }
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
-        private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
+    
+            private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
         role == "SCALE_20" || role == "SCALE_30" || role == "SCALE_40" -> 10.0
-        isEndsOutside || role == "ENDS_OUTSIDE" -> 50.0
         else -> 20.0
     }
+
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         val activation = trailingActivationPercent(role, isEndsOutside)
@@ -852,18 +870,15 @@ class DerivConnectionService : Service() {
             val completedSteps = floor((peakPercent - 10.0) / 10.0).toInt().coerceAtLeast(0)
             return completedSteps * 10.0
         }
-        if (isEndsOutside || role == "ENDS_OUTSIDE") {
-            val completedSteps = floor((peakPercent - 50.0) / 10.0).toInt().coerceAtLeast(0)
-            return (completedSteps * 10.0) + 50.0
-        }
         val completedSteps = floor((peakPercent - 20.0) / 10.0).toInt().coerceAtLeast(0)
         return (completedSteps * 10.0) + 10.0
     }
+
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!canOpenNewTradeByPolicy()) return
 
-        val baseStake = roundStake(position.initialStake.takeIf { it > 0.0 } ?: position.stake)
+        val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake) return
         val parentOriginalId = position.originalId.ifBlank { position.localId }
 
@@ -968,11 +983,11 @@ class DerivConnectionService : Service() {
         val nowEpoch = System.currentTimeMillis() / 1000L
         if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
 
-        val currentPercent = (position.profit / position.stake) * 100.0
+        val currentPercent = (position.profit / position.stake) * 100.0   
         val isEndsOutside = isEndsOutsidePosition(position)
-        val maxAllowedPct = if (isEndsOutside) 55.0 else 97.5
-        val hardTpTriggerPct = if (isEndsOutside) 48.0 else 92.0
-        val hardTpFloorPct = if (isEndsOutside) 45.0 else 90.0
+        val maxAllowedPct = if (isEndsOutside) 65.0 else 105.0
+        val hardTpTriggerPct = if (isEndsOutside) 57.0 else 94.0
+        val hardTpFloorPct = if (isEndsOutside) 54.0 else 90.0
             
             
         if (!currentPercent.isFinite() || currentPercent > maxAllowedPct) return
@@ -1753,10 +1768,10 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 entryChochPrice = ob.chochPrice,
                 entryLastCandleClosePrice = quote,
                 entryLastCandleCloseEpoch = nowSec,
-                engineType = "RISE_FALL_6_STAGE_DUAL_RISE"
+                                engineType = "TOUCH_100%_CAP_BULLISH"
             )
 
-            // 2. Submit FALL leg simultaneously (with +20% stepped trailing stop & pyramiding)
+            // 2. Submit BEARISH TOUCH leg simultaneously (+100% cap, +20% trailing stop & pyramiding)
             val fallSubmitted = openPosition(
                 symbol = symbol,
                 direction = "FALL",
@@ -1771,8 +1786,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 entryChochPrice = ob.chochPrice,
                 entryLastCandleClosePrice = quote,
                 entryLastCandleCloseEpoch = nowSec,
-                engineType = "RISE_FALL_6_STAGE_DUAL_FALL"
-            )
+                engineType = "TOUCH_100%_CAP_BEARISH"
 
             if (!riseSubmitted && !fallSubmitted) continue
 
@@ -1820,7 +1834,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                     entryChochPrice = ob.chochPrice,
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
-                    engineType = "ENDS_OUTSIDE_3%_CAP_50%_PROFIT"
+                                        engineType = "ENDS_OUTSIDE_3%_CAP_60%_PROFIT"
                 )
                 if (endsSubmitted) {
                     positions.values.firstOrNull {
@@ -1832,10 +1846,9 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                         auditStage2Text = stage2Audit
                         auditStage3Text = stage3Audit
                         auditStage4Text = stage4Audit
-                        auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +50% PROFIT AT EXPIRY)"
+                        auditStage5Text = "5. ENDS OUTSIDE BARRIERS (TARGET +60% PROFIT AT EXPIRY)"
                     }
                 }
-            }
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
             activeList.remove(ob)
@@ -1891,10 +1904,9 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         }
         val req = ++requestCounter
         pendingRequests[req] = localId
-        val contractType = when {
+                    val contractType = when {
             role == "ENDS_OUTSIDE" || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
-            direction == "RISE" -> "CALL"
-            else -> "PUT"
+            else -> "ONETOUCH"
         }
         val proposal = JSONObject()
             .put("proposal", 1)
@@ -1906,26 +1918,28 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             .put("duration_unit", "h")
             .put("underlying_symbol", symbol)
             .put("req_id", req)
+        val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
+        val defaultPct = when (symbol) {
+            "R_10", "1HZ10V", "JD10" -> if (contractType == "EXPIRYMISS") 0.0010 else 0.0025
+            "R_25", "1HZ25V", "JD25" -> if (contractType == "EXPIRYMISS") 0.0022 else 0.0055
+            "R_50", "1HZ50V", "JD50" -> if (contractType == "EXPIRYMISS") 0.0044 else 0.0110
+            "R_75", "1HZ75V", "JD75" -> if (contractType == "EXPIRYMISS") 0.0068 else 0.0170
+            else -> if (contractType == "EXPIRYMISS") 0.0090 else 0.0220
+        }
+        val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
+        p.trailingCloseFloorPrice = initialOffset
+        p.trailingCloseAttempts = 1
+        val dec = when (symbol) {
+            "R_10", "R_25" -> 3
+            "R_50" -> 4
+            else -> 2
+        }
         if (contractType == "EXPIRYMISS") {
-            val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
-            val defaultPct = when (symbol) {
-                "R_10", "1HZ10V", "JD10" -> 0.0008
-                "R_25", "1HZ25V", "JD25" -> 0.0018
-                "R_50", "1HZ50V", "JD50" -> 0.0036
-                "R_75", "1HZ75V", "JD75" -> 0.0056
-                else -> 0.0072
-                        }
-                        
-            val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
-            p.trailingCloseFloorPrice = initialOffset
-            p.trailingCloseAttempts = 1
-            val dec = when (symbol) {
-                "R_10", "R_25" -> 3
-                "R_50" -> 4
-                else -> 2
-            }
             proposal.put("barrier", String.format(Locale.US, "+%.${dec}f", initialOffset))
             proposal.put("barrier2", String.format(Locale.US, "-%.${dec}f", initialOffset))
+        } else {
+            val sign = if (direction == "RISE") "+" else "-"
+            proposal.put("barrier", String.format(Locale.US, "$sign%.${dec}f", initialOffset))
         }
 
         if (!client.send(proposal)) {
