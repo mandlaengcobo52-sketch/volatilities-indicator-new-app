@@ -30,6 +30,113 @@ import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+ANDROID ENGINE STATUS PUBLISH PATCH
+File: DerivConnectionService.kt
+
+STEP 1: Add these imports after: import java.util.UUID
+
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+STEP 2: Add this field after: private var candleRefreshTickCount = 0
+
+    @Volatile private var enginePublishInFlight = false
+
+STEP 3: In candleRefreshTask, add publishEngineStatus() immediately before:
+            serviceHandler.postDelayed(this, 15_000L)
+
+It must look like this:
+
+            publishEngineStatus()
+            serviceHandler.postDelayed(this, 15_000L)
+
+STEP 4: Paste this whole function immediately before:
+    private fun reconnectStoredSessionIfAllowed() {
+
+    private fun publishEngineStatus() {
+        if (enginePublishInFlight) return
+        val token = platformPrefs.getString("token", "").orEmpty()
+        if (token.isBlank()) return
+        enginePublishInFlight = true
+        Thread {
+            try {
+                val open = JSONArray()
+                val closed = JSONArray()
+                var openPl = 0.0
+                var closedPl = 0.0
+                positions.values
+                    .sortedByDescending { maxOf(it.executionEpoch, it.closedAt) }
+                    .forEach { p ->
+                        val obj = JSONObject()
+                            .put("local_id", p.localId)
+                            .put("symbol", p.symbol)
+                            .put("direction", p.direction)
+                            .put("role", p.role)
+                            .put("stake", p.stake)
+                            .put("profit", p.profit)
+                            .put("status", p.status)
+                            .put("contract_id", p.contractId)
+                            .put("opened_at", p.openedAtEpoch)
+                            .put("execution_epoch", p.executionEpoch)
+                            .put("closed_at", p.closedAt)
+                            .put("expiry_epoch", p.expiryEpoch)
+                        when {
+                            p.status == "CLOSED" -> {
+                                closedPl += p.profit
+                                if (closed.length() < 50) closed.put(obj)
+                            }
+                            p.status == "OPEN" || p.status == "CLOSING" -> {
+                                openPl += p.profit
+                                open.put(obj)
+                            }
+                            !p.status.startsWith("ERROR") -> open.put(obj)
+                        }
+                    }
+                val accounts = JSONArray()
+                availableDerivAccounts.forEach { a ->
+                    accounts.put(
+                        JSONObject()
+                            .put("account_id", a.accountId)
+                            .put("account_type", a.accountType)
+                            .put("currency", a.currency)
+                    )
+                }
+                val status = JSONObject()
+                    .put("mode", executionMode)
+                    .put("account_id", activeAccountId)
+                    .put("account_connected", accountConnected)
+                    .put("market_feed_connected", marketFeedConnected)
+                    .put("auto_enabled", autoTradingEnabled)
+                    .put("balance", availableBalance)
+                    .put("currency", accountCurrency)
+                    .put("open_pl", openPl)
+                    .put("closed_pl", closedPl)
+                    .put("total_pl", openPl + closedPl)
+                    .put("open_positions", open)
+                    .put("closed_positions", closed)
+                    .put("accounts", accounts)
+                    .put("published_at", System.currentTimeMillis() / 1000L)
+                val body = "action=publish&status_json=" +
+                    URLEncoder.encode(status.toString(), "UTF-8")
+                val conn = URL("https://volatilitiesindicator.org.za/engine-api.php")
+                    .openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                conn.setRequestProperty("Authorization", "Bearer $token")
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                conn.inputStream.use { it.readBytes() }
+                conn.disconnect()
+            } catch (_: Throwable) {
+            } finally {
+                enginePublishInFlight = false
+            }
+        }.start()
+    }
+        
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 
