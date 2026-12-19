@@ -856,7 +856,7 @@ class MainActivity : Activity() {
             setTextColor(green)
         })
         panel.addView(TextView(this).apply {
-            text = "Connect your Deriv DEMO or REAL account to monitor live ticks, dual 6-stage setups, and automated trades."
+            text = "Connect your Deriv DEMO or REAL account to monitor live ticks, 6-stage SMC setups, and automated trades."
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(ink)
@@ -1147,7 +1147,7 @@ render()
                 indexes.forEach { sym -> connectionService?.onManualRefreshM15(sym) }
                 syncFromService()
                 render()
-                toast("Market candles & dual setups refreshed.")
+                toast("Market candles & SMC setups refreshed.")
             }
         }
         topBar.addView(refreshBtn)
@@ -1238,7 +1238,7 @@ render()
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(text("VOLATILITIES", 19f, green, true))
         titleCol.addView(text("INDICATOR", 19f, green, true))
-        titleCol.addView(text("Dual-sided SMC market monitor", 13f, green))
+        titleCol.addView(text("SMC market monitor", 13f, green))
         brandRow.addView(titleCol)
         body.addView(brandRow)
 
@@ -1280,7 +1280,7 @@ render()
 
         body.addView(space(12))
         body.addView(text("INDEX MONITOR", 16f, green, true))
-        body.addView(text("Live Deriv prices & dual Bullish/Bearish SMC pipelines.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Live Deriv prices & Bullish/Bearish SMC pipelines.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(8))
 
         livePriceViews.clear()
@@ -1403,7 +1403,7 @@ render()
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, dp(6), 0, 0)
             }
-            legendRow.addView(text("${displayIndexName(symbol)} · DUAL STRUCTURE MARKINGS", 11f, cyan, true))
+            legendRow.addView(text("${displayIndexName(symbol)} · SMC STRUCTURE MARKINGS", 11f, cyan, true))
             val keysRow1 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
@@ -1502,10 +1502,10 @@ render()
             bullS4 && bearS4 -> "STAGE 4 BOTH 1H OBs TOUCHED · WAITING FOR 15M CHoCH"
             bullS4 -> "STAGE 4 BULLISH 1H OB TOUCHED · WAITING FOR 15M CHoCH"
             bearS4 -> "STAGE 4 BEARISH 1H OB TOUCHED · WAITING FOR 15M CHoCH"
-            bullOb != null && bearOb != null -> "DUAL STAGE 3 · BULL OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEAR OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)})"
+            bullOb != null && bearOb != null -> "STAGE 3 · BULL OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEAR OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)})"
             bullOb != null -> "STAGE 3 BULLISH 1H OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) · WAITING FOR TOUCH"
             bearOb != null -> "STAGE 3 BEARISH 1H OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)}) · WAITING FOR TOUCH"
-            bullS1 || bearS1 -> "DUAL SCANNER · MONITORING H1 SWEEPS & CHoCH (BOTH SIDES)"
+            bullS1 || bearS1 -> "SMC SCANNER · MONITORING H1 SWEEPS & CHoCH (BOTH SIDES)"
             else -> "WAITING FOR STAGE 1 BULLISH / BEARISH H1 LIQUIDITY SWEEP"
         }
 
@@ -1517,7 +1517,7 @@ render()
             else -> green
         })
 
-      qualificationViews[symbol]?.text = "MODE: DUAL-SIDED REVERSAL · BULLISH TOUCH & BEARISH TOUCH"
+      qualificationViews[symbol]?.text = "MODE: SMC SINGLE DIRECTIONAL LEG · FIRST QUALIFIED SETUP EXECUTES"
         
 
         val box = checklistContainers[symbol] ?: return
@@ -1561,7 +1561,7 @@ render()
             }
         }
         addSideSection(
-            headerTitle = "▲ BULLISH PIPELINE (BULLISH TOUCH)",        
+            headerTitle = "▲ BULLISH PIPELINE (RISE)",        
             accentColor = green,
             isRunningSide = bullRunning,
             s1 = bullS1, sweepLvl = bullSweepLvl, sweepEp = bullSweepEp,
@@ -1572,7 +1572,7 @@ render()
         )
 
         addSideSection(
-            headerTitle = "▼ BEARISH PIPELINE (BEARISH TOUCH)",
+            headerTitle = "▼ BEARISH PIPELINE (FALL)",
                     
             accentColor = red,
             isRunningSide = bearRunning,
@@ -1746,7 +1746,7 @@ render()
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
             }
 
-            // 1. Dual Order Block Zones — Green for Bullish (RISE), Red for Bearish (FALL)
+            // 1. Order Block Zones — Green for Bullish (RISE), Red for Bearish (FALL)
             activeObs.forEach { zone ->
                 val obStartX = epochToX(zone.originEpoch)
                 val obTopY = priceToY(zone.high)
@@ -1759,7 +1759,7 @@ render()
 
             val minLineStartX = padLeft + plotW - (stepX * 10f)
 
-            // 2. Dual H1 Liquidity Sweep Lines — Orange
+            // 2. H1 Liquidity Sweep Lines — Orange
             listOf(bullSweepLvl to bullSweepEp, bearSweepLvl to bearSweepEp).forEach { (lvl, ep) ->
                 if (lvl > 0.0 && ep > 0L) {
                     val candleX = epochToX(ep)
@@ -1771,7 +1771,7 @@ render()
                 }
             }
 
-                        // 3. Dual H1 CHoCH Lines — Blue
+                        // 3. H1 CHoCH Lines — Blue
             listOf(bullChochLvl to bullChochEp, bearChochLvl to bearChochEp).forEach { (lvl, ep) ->
                 if (lvl > 0.0 && ep > 0L) {
                     val candleX = epochToX(ep)
@@ -1874,10 +1874,10 @@ render()
         } else {
             running.forEach { p ->
                 val pc = card()
-                val dirTitle = when (p.direction) { "RISE" -> "BULLISH TOUCH"; "FALL" -> "BEARISH TOUCH"; else -> p.direction }
+                val dirTitle = when (p.direction) { "RISE" -> "BULLISH RISE"; "FALL" -> "BEARISH FALL"; else -> p.direction }
                 pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 15f, green, true))
                 
-                pc.addView(text("Engine: ${p.engineType.ifBlank { "RISE_FALL_6_STAGE_REVERSAL" }}", 11f, cyan))
+                pc.addView(text("Engine: ${p.engineType.ifBlank { "SMC_DIRECTIONAL" }}", 11f, cyan))
                 pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
 
                 val timeView = text("", 12f, cyan, true)
@@ -1940,7 +1940,7 @@ render()
             closed.forEach { p ->
                 val hc = card()
                 val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
-                val dirTitle = when (p.direction) { "RISE" -> "BULLISH TOUCH"; "FALL" -> "BEARISH TOUCH"; else -> p.direction }
+                val dirTitle = when (p.direction) { "RISE" -> "BULLISH RISE"; "FALL" -> "BEARISH FALL"; else -> p.direction }
                 hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 14f, if (p.profit >= 0) green else red, true))
                 hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
                 hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
