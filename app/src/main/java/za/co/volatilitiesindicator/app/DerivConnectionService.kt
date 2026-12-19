@@ -407,7 +407,20 @@ class DerivConnectionService : Service() {
                 client.requestBalance()
                 client.requestOpenTrades()
                 m15CandlesByIndex.forEach { (symbol, candles) -> evaluateFreshM15Choch(symbol, candles) }
-                if (!wasAlreadyConnected) {
+                val connectedNotifyKey = "$accountId|$connectedMode"
+                if (oauthPrefs.getString("last_connected_notification_key", "") != connectedNotifyKey &&
+                    existingConnectedNotificationShown(accountId, connectedMode)
+                ) {
+                    oauthPrefs.edit()
+                        .putString("last_connected_notification_key", connectedNotifyKey)
+                        .apply()
+                }
+                if (!wasAlreadyConnected &&
+                    oauthPrefs.getString("last_connected_notification_key", "") != connectedNotifyKey
+                ) {
+                    oauthPrefs.edit()
+                        .putString("last_connected_notification_key", connectedNotifyKey)
+                        .apply()
                     postSystemNotification(
                         page = "Accounts",
                         title = "Deriv account connected",
@@ -645,6 +658,7 @@ class DerivConnectionService : Service() {
                             .put("engine_type", p.engineType)
                             .put("initial_stake", p.initialStake)
                             .put("exit_price", p.exitPrice)
+                            .put("can_sell", p.canSell)
                             .put("trailing_activated", p.trailingActivated)
                             .put("trailing_peak_percent", p.trailingPeakPercent)
                             .put("trailing_stop_percent", p.trailingStopPercent)
@@ -710,6 +724,10 @@ class DerivConnectionService : Service() {
                     .put("closed_positions", closed)
                     .put("accounts", accounts)
                     .put("daily_capital", dailyCapital)
+                    .put("can_open_new_trade", canOpenNewTradeByPolicy())
+                    .put("platform_role", platformUserRole)
+                    .put("investor_plan_code", investorPlanCode)
+                    .put("investor_plan_status", investorPlanStatus)
                     .put("notifications", notifications)
                     .put("unread_notifications", unreadNotifications)
                     .put("published_at", System.currentTimeMillis() / 1000L)
@@ -848,6 +866,76 @@ class DerivConnectionService : Service() {
                                 }
                                 success = true
                                 message = "Android switching to $target from website. Auto trading switched OFF for safety."
+                            }
+                        }
+                    }
+                    "CLOSE_POSITION" -> {
+                        val localId = command.optString("local_id", "")
+                        val pos = positions[localId]
+                        when {
+                            pos == null -> {
+                                success = false
+                                message = "Close failed: position not found on Android."
+                            }
+                            pos.status != "OPEN" || pos.contractId <= 0L || !pos.canSell -> {
+                                success = false
+                                message = "Close failed: position is not sellable right now (status ${pos.status})."
+                            }
+                            else -> {
+                                serviceHandler.post { closeRunningPosition(localId) }
+                                success = true
+                                message = "Close command sent to Android for ${pos.symbol} ${pos.direction}."
+                            }
+                        }
+                    }
+                    "SELECT_ACCOUNT" -> {
+                        val targetAccount = command.optString("account_id", "").trim()
+                        val known = availableDerivAccounts.firstOrNull {
+                            it.accountId.equals(targetAccount, ignoreCase = true)
+                        }
+                        val hasOpen = positions.values.any {
+                            it.status == "OPEN" || it.status == "CLOSING" ||
+                                it.status == "BUYING" || it.status == "REQUESTING PROPOSAL"
+                        }
+                        val derivToken = oauthPrefs.getString(
+                            if (executionMode == "REAL") "real_token" else "demo_token", ""
+                        ).orEmpty()
+                        when {
+                            targetAccount.isBlank() || known == null -> {
+                                success = false
+                                message = "Account switch failed: account not in Android Deriv account list."
+                            }
+                            known.accountType.isNotBlank() &&
+                                !known.accountType.equals(executionMode, ignoreCase = true) -> {
+                                success = false
+                                message = "Account switch failed: $targetAccount is ${known.accountType}, Android is in $executionMode. Switch mode first."
+                            }
+                            targetAccount.equals(activeAccountId, ignoreCase = true) -> {
+                                success = true
+                                message = "Android is already on account $targetAccount."
+                            }
+                            hasOpen -> {
+                                success = false
+                                message = "Account switch blocked: open or pending trades exist. Wait for them to close first."
+                            }
+                            derivToken.isBlank() -> {
+                                success = false
+                                message = "Account switch failed: no saved Deriv $executionMode token on Android."
+                            }
+                            else -> {
+                                val modeNow = executionMode
+                                serviceHandler.post {
+                                    setAutoTrading(false)
+                                    oauthPrefs.edit()
+                                        .putString("selected_deriv_account_id", targetAccount)
+                                        .putBoolean("deriv_manual_disconnect", false)
+                                        .apply()
+                                    accountConnected = false
+                                    switchExecutionMode(modeNow, forceReload = true, targetAccountId = targetAccount)
+                                    client.connectWithAccessToken(derivToken, modeNow, targetAccount)
+                                }
+                                success = true
+                                message = "Android switching to Deriv account $targetAccount. Auto trading switched OFF for safety."
                             }
                         }
                     }
@@ -1623,11 +1711,79 @@ class DerivConnectionService : Service() {
     }
         private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
 
+        private fun notificationItems(): JSONArray =
+        try {
+            JSONArray(
+                getSharedPreferences("vi_notifications", MODE_PRIVATE)
+                    .getString("items", "[]") ?: "[]"
+            )
+        } catch (_: Exception) {
+            JSONArray()
+        }
+
+        private fun existingConnectedNotificationShown(accountId: String, mode: String): Boolean {
+        val arr = notificationItems()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("title") == "Deriv account connected" &&
+                item.optString("message") == "$accountId ($mode) is connected."
+            ) return true
+        }
+        return false
+        }
+
+        private fun existingInvalidationNotificationShown(stageLabel: String): Boolean {
+        val arr = notificationItems()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("title").contains("SETUP INVALIDATED") &&
+                item.optString("message").startsWith("[$stageLabel]")
+            ) return true
+        }
+        return false
+        }
+
+        private fun invalidatedNotificationKeys(): JSONArray =
+        try {
+            JSONArray(obPrefs.getString("invalidated_notification_keys", "[]") ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+
+        private fun wasInvalidationNotified(key: String): Boolean {
+        val arr = invalidatedNotificationKeys()
+        for (i in 0 until arr.length()) {
+            if (arr.optString(i) == key) return true
+        }
+        return false
+        }
+
+        private fun rememberInvalidationNotification(key: String) {
+        val old = invalidatedNotificationKeys()
+        val next = JSONArray().put(key)
+        for (i in 0 until minOf(old.length(), 299)) {
+            val value = old.optString(i)
+            if (value.isNotBlank() && value != key) next.put(value)
+        }
+        obPrefs.edit()
+            .putString("invalidated_notification_keys", next.toString())
+            .commit()
+        }
+
         private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+        val notifyKey = "$symbol|$stageLabel"
+        if (wasInvalidationNotified(notifyKey) ||
+            existingInvalidationNotificationShown(stageLabel)
+        ) {
+            rememberInvalidationNotification(notifyKey)
+            obStatus[symbol] = "INVALIDATED · $reason"
+            return
+        }
         if ((System.currentTimeMillis() / 1000L) - serviceBootEpochSec < 20L) {
             obStatus[symbol] = "INVALIDATED · $reason"
             return
         }
+        rememberInvalidationNotification(notifyKey)
         val indexLabel = when (symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
@@ -1936,6 +2092,14 @@ class DerivConnectionService : Service() {
                     }
 
                     val created = foundOb ?: continue
+                    val createdDirWord = if (created.direction == "RISE") "BULLISH" else "BEARISH"
+                    val createdStageLabel =
+                        "$createdDirWord 1H OB ${created.low}-${created.high}"
+                    if (wasInvalidationNotified("$symbol|$createdStageLabel")) continue
+                    if (existingInvalidationNotificationShown(createdStageLabel)) {
+                        rememberInvalidationNotification("$symbol|$createdStageLabel")
+                        continue
+                    }
                     val createdBuffer = ((created.high - created.low) * 0.05).coerceAtLeast(0.0)
                     for (laterCandle in closed.drop(breakIndex + 1)) {
                         if (laterCandle.high >= (created.low - createdBuffer) && laterCandle.low <= (created.high + createdBuffer)) {
@@ -2446,6 +2610,14 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             .putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
             .putLong("choch_epoch_$symbol", freshChochEpoch[symbol] ?: 0L)
             .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
+            .putLong(
+                "invalidated_sweep_rise_$symbol",
+                invalidatedSweepEpochs["$symbol|RISE"] ?: 0L
+            )
+            .putLong(
+                "invalidated_sweep_fall_$symbol",
+                invalidatedSweepEpochs["$symbol|FALL"] ?: 0L
+            )
             .commit()
     }
 
@@ -2489,6 +2661,12 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
             obPrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
             obPrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
             obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
+            obPrefs.getLong("invalidated_sweep_rise_$symbol", 0L)
+                .takeIf { it > 0L }
+                ?.let { invalidatedSweepEpochs["$symbol|RISE"] = it }
+            obPrefs.getLong("invalidated_sweep_fall_$symbol", 0L)
+                .takeIf { it > 0L }
+                ?.let { invalidatedSweepEpochs["$symbol|FALL"] = it }
         }
     }
 
