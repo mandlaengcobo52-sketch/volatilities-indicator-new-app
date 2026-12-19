@@ -629,6 +629,26 @@ class DerivConnectionService : Service() {
         // =========================================================================
     // TRADE DATA & STEPPED TRAILING STOP (+20% / +60% / +10%, NO STOP LOSS)
     // =========================================================================
+    private fun appendBarrierAudit(existing: String, barrierText: String): String {
+        val base = existing.substringBefore(" · BARRIER:").trim()
+        return if (base.isBlank()) "5. $barrierText (TARGET +100% PROFIT)"
+        else "$base · BARRIER: $barrierText"
+    }
+
+    private fun inferTouchDirection(contract: JSONObject): String {
+        val barrier = contract.optDouble("barrier", Double.NaN)
+        val entry = listOf("entry_spot", "entry_tick", "current_spot")
+            .firstNotNullOfOrNull { k ->
+                contract.optDouble(k, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+            } ?: Double.NaN
+        if (barrier.isFinite() && barrier > 0.0 && entry.isFinite()) {
+            return if (barrier < entry) "FALL" else "RISE"
+        }
+        val sc = contract.optString("shortcode", "")
+        if (sc.contains("_-")) return "FALL"
+        return "RISE"
+    }
+
     private fun handleServiceTradeData(json: JSONObject) {
         val reqId = json.optInt("req_id", -1)
         val localId = pendingRequests[reqId]
@@ -690,14 +710,14 @@ class DerivConnectionService : Service() {
                             .put("underlying_symbol", position.symbol)
                             .put("req_id", retryReq)
                         if (isEndsOutside) {
-                            position.auditStage5Text = "5. ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +60% PROFIT)"
+                            position.auditStage5Text = appendBarrierAudit(position.auditStage5Text, "ENDS OUTSIDE BARRIERS $bHigh / $bLow")
                             retryProposal.put("contract_type", "EXPIRYMISS")
                                 .put("barrier", bHigh)
                                 .put("barrier2", bLow)
                         } else {
                             val touchBarrier = if (position.direction == "RISE") bHigh else bLow
                             val sideLbl = if (position.direction == "RISE") "BULLISH" else "BEARISH"
-                            position.auditStage5Text = "5. $sideLbl TOUCH BARRIER $touchBarrier (TARGET +100% PROFIT)"
+                            position.auditStage5Text = appendBarrierAudit(position.auditStage5Text, "$sideLbl TOUCH BARRIER $touchBarrier")
                             retryProposal.put("contract_type", "ONETOUCH")
                                 .put("barrier", touchBarrier)
                         }
@@ -784,7 +804,7 @@ class DerivConnectionService : Service() {
                     val direction = when {
                         ctUpper == "CALL" -> "RISE"
                         ctUpper == "PUT" -> "FALL"
-                        ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
+                        ctUpper == "ONETOUCH" -> inferTouchDirection(c)
                         ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                         else -> continue
                     }
@@ -800,7 +820,9 @@ class DerivConnectionService : Service() {
                                     kotlin.math.abs(portfolioPurchase - cand.executionEpoch) <= 900L)
                         }?.also { it.contractId = id }
                     if (existing != null) {
-                        existing.direction = direction
+                        // Never overwrite the direction we executed. Portfolio
+                        // inference is only for restored unknown contracts.
+                        if (existing.role == "EXISTING") existing.direction = direction
                         existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
                         if (portfolioPurchase > 0L) {
                             existing.openedAtEpoch = portfolioPurchase
@@ -865,7 +887,7 @@ class DerivConnectionService : Service() {
             val direction = when {
                 ctUpper == "CALL" -> "RISE"
                 ctUpper == "PUT" -> "FALL"
-                ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
+                ctUpper == "ONETOUCH" -> inferTouchDirection(contract)
                 ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
                 else -> return
             }
