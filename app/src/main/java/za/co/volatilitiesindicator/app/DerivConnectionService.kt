@@ -638,6 +638,19 @@ class DerivConnectionService : Service() {
                             .put("execution_epoch", p.executionEpoch)
                             .put("closed_at", p.closedAt)
                             .put("expiry_epoch", p.expiryEpoch)
+                            .put("original_id", p.originalId)
+                            .put("original_signal_direction", p.originalSignalDirection)
+                            .put("engine_type", p.engineType)
+                            .put("initial_stake", p.initialStake)
+                            .put("exit_price", p.exitPrice)
+                            .put("trailing_activated", p.trailingActivated)
+                            .put("trailing_peak_percent", p.trailingPeakPercent)
+                            .put("trailing_stop_percent", p.trailingStopPercent)
+                            .put("audit_stage1", p.auditStage1Text)
+                            .put("audit_stage2", p.auditStage2Text)
+                            .put("audit_stage3", p.auditStage3Text)
+                            .put("audit_stage4", p.auditStage4Text)
+                            .put("audit_stage5", p.auditStage5Text)
                         when {
                             p.status == "CLOSED" -> {
                                 closedPl += p.profit
@@ -650,6 +663,26 @@ class DerivConnectionService : Service() {
                             !p.status.startsWith("ERROR") -> open.put(obj)
                         }
                     }
+                val notifications = JSONArray()
+                var unreadNotifications = 0
+                try {
+                    val saved = JSONArray(
+                        getSharedPreferences("vi_notifications", MODE_PRIVATE)
+                            .getString("items", "[]") ?: "[]"
+                    )
+                    for (i in 0 until minOf(saved.length(), 50)) {
+                        val item = saved.optJSONObject(i) ?: continue
+                        if (!item.optBoolean("read", false)) unreadNotifications++
+                        notifications.put(
+                            JSONObject()
+                                .put("page", item.optString("page", "Trade"))
+                                .put("title", item.optString("title", ""))
+                                .put("message", item.optString("message", ""))
+                                .put("time", item.optLong("time", 0L))
+                                .put("read", item.optBoolean("read", false))
+                        )
+                    }
+                } catch (_: Throwable) { }
                 val accounts = JSONArray()
                 availableDerivAccounts.forEach { a ->
                     accounts.put(
@@ -660,6 +693,7 @@ class DerivConnectionService : Service() {
                     )
                 }
                 val status = JSONObject()
+                    .put("executor", "ANDROID")
                     .put("mode", executionMode)
                     .put("account_id", activeAccountId)
                     .put("account_connected", accountConnected)
@@ -673,6 +707,9 @@ class DerivConnectionService : Service() {
                     .put("open_positions", open)
                     .put("closed_positions", closed)
                     .put("accounts", accounts)
+                    .put("daily_capital", dailyCapital)
+                    .put("notifications", notifications)
+                    .put("unread_notifications", unreadNotifications)
                     .put("published_at", System.currentTimeMillis() / 1000L)
                 val body = "action=publish&status_json=" +
                     URLEncoder.encode(status.toString(), "UTF-8")
@@ -685,8 +722,26 @@ class DerivConnectionService : Service() {
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 conn.setRequestProperty("Authorization", "Bearer $token")
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                conn.inputStream.use { it.readBytes() }
+                val responseCode = conn.responseCode
+                val responseText = try {
+                    val stream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
+                    stream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+                } catch (_: Throwable) { "" }
                 conn.disconnect()
+                if (responseCode == 409 && responseText.contains("executor_conflict")) {
+                    // Another executor owns the cutover lock. Stop phone execution
+                    // immediately so Android and server can never trade together.
+                    if (autoTradingEnabled) {
+                        setAutoTrading(false)
+                        postSystemNotification(
+                            page = "Trade",
+                            title = "EXECUTOR LOCK CONFLICT",
+                            body = "Another executor owns the trading lock. Android auto trading has been switched OFF.",
+                            notifId = 9901,
+                            vibrate = true
+                        )
+                    }
+                }
             } catch (_: Throwable) {
             } finally {
                 enginePublishInFlight = false
