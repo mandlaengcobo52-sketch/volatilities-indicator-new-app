@@ -1306,9 +1306,28 @@ class DerivConnectionService : Service() {
                     listChanged = true
                     continue
                 }
-                val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
+                                val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
-                                if (existing.touched && existing.touchedEpoch > 0L && (nowCheckSec - existing.touchedEpoch) > (72L * 3600L)) {
+                val oppositeConfirmed = activeList.any {
+                    it.direction != existing.direction && !it.consumed && !it.invalidated &&
+                        existing.h1ChochEpoch > 0L &&
+                        it.h1ChochEpoch > existing.h1ChochEpoch &&
+                        it.identifiedEpoch > existing.identifiedEpoch
+                }
+                if (oppositeConfirmed) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "Cancelled: newer opposite H1 CHoCH confirmed"
+                    )
+                    iter.remove()
+                    listChanged = true
+                    continue
+                }
+
+                    if (existing.touched && existing.touchedEpoch > 0L && (nowCheckSec - existing.touchedEpoch) > (72L * 3600L)) {
                     existing.invalidated = true
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
                     reportInvalidation(
