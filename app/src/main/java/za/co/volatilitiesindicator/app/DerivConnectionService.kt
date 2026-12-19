@@ -1308,13 +1308,19 @@ class DerivConnectionService : Service() {
                 }
                 val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
+                                val oppositeDirection = if (existing.direction == "RISE") "FALL" else "RISE"
+                val oppositeSweepEpoch = if (oppositeDirection == "FALL") bearishSweepTime[symbol] ?: 0L else bullishSweepTime[symbol] ?: 0L
+                val oppositeChochEpoch = if (oppositeDirection == "FALL") bearishChochTime[symbol] ?: 0L else bullishChochTime[symbol] ?: 0L
+                if (!existing.touched && oppositeSweepEpoch > existing.h1SweepEpoch && oppositeChochEpoch > existing.h1ChochEpoch) {
+                    invalidatedSweepEpochs.remove("$symbol|$oppositeDirection")
+                }
                 val oppositeConfirmed = activeList.any {
                     it.direction != existing.direction && !it.consumed && !it.invalidated &&
                         existing.h1ChochEpoch > 0L &&
                         it.h1ChochEpoch > existing.h1ChochEpoch &&
                         it.h1SweepEpoch > existing.h1SweepEpoch &&
                         (!existing.touched || it.touched)
-                                }
+                } || (!existing.touched && oppositeSweepEpoch > existing.h1SweepEpoch && oppositeChochEpoch > existing.h1ChochEpoch)
                 if (oppositeConfirmed) {
                     existing.invalidated = true
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
