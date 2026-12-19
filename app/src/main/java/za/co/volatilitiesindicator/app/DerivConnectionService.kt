@@ -1306,14 +1306,15 @@ class DerivConnectionService : Service() {
                     listChanged = true
                     continue
                 }
-                                val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
+                val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
 
                 val oppositeConfirmed = activeList.any {
                     it.direction != existing.direction && !it.consumed && !it.invalidated &&
                         existing.h1ChochEpoch > 0L &&
                         it.h1ChochEpoch > existing.h1ChochEpoch &&
-                        it.identifiedEpoch > existing.identifiedEpoch
-                }
+                        it.h1SweepEpoch > existing.h1SweepEpoch &&
+                        (!existing.touched || it.touched)
+                                }
                 if (oppositeConfirmed) {
                     existing.invalidated = true
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
