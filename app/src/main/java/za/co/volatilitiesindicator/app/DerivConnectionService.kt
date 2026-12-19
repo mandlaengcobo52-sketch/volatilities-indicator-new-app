@@ -57,6 +57,7 @@ class DerivConnectionService : Service() {
         private val serviceHandler = Handler(Looper.getMainLooper())
     private var candleRefreshTickCount = 0
     @Volatile private var enginePublishInFlight = false
+    @Volatile private var engineCommandInFlight = false
     private val candleRefreshTask = object : Runnable {
         override fun run() {
             if (candleRefreshTickCount % 4 == 0) {
@@ -77,6 +78,7 @@ class DerivConnectionService : Service() {
                     }
             }
             publishEngineStatus()
+            pollEngineCommand()
             serviceHandler.postDelayed(this, 15_000L)
         }
     }
@@ -745,6 +747,133 @@ class DerivConnectionService : Service() {
             } catch (_: Throwable) {
             } finally {
                 enginePublishInFlight = false
+            }
+        }.start()
+    }
+
+    private fun engineApiPost(action: String, fields: Map<String, String>): Pair<Int, String> {
+        val token = platformPrefs.getString("token", "").orEmpty()
+        if (token.isBlank()) return 401 to ""
+        val body = buildString {
+            append("action=").append(URLEncoder.encode(action, "UTF-8"))
+            fields.forEach { (k, v) ->
+                append("&").append(URLEncoder.encode(k, "UTF-8"))
+                    .append("=").append(URLEncoder.encode(v, "UTF-8"))
+            }
+        }
+        val conn = URL("https://volatilitiesindicator.org.za/engine-api.php")
+            .openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 15000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val text = try {
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+            } catch (_: Throwable) { "" }
+            code to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun pollEngineCommand() {
+        if (engineCommandInFlight) return
+        val token = platformPrefs.getString("token", "").orEmpty()
+        if (token.isBlank()) return
+        engineCommandInFlight = true
+        Thread {
+            try {
+                val (code, text) = engineApiPost("get_command", emptyMap())
+                if (code !in 200..299 || text.isBlank()) return@Thread
+                val command = JSONObject(text).optJSONObject("command") ?: return@Thread
+                val id = command.optString("id", "")
+                if (id.isBlank()) return@Thread
+                if (settingsPrefs.getString("last_engine_command_id", "") == id) {
+                    engineApiPost(
+                        "ack_command",
+                        mapOf("id" to id, "success" to "1", "message" to "Command already applied on Android.")
+                    )
+                    return@Thread
+                }
+                val type = command.optString("command", "").uppercase(Locale.US)
+                var success = false
+                var message = "Unknown command."
+                when (type) {
+                    "SET_AUTO" -> {
+                        val enabled = command.optBoolean("enabled", false)
+                        serviceHandler.post { setAutoTrading(enabled) }
+                        success = true
+                        message = if (enabled) "Android auto trading switched ON from website."
+                        else "Android auto trading switched OFF from website."
+                    }
+                    "SET_MODE" -> {
+                        val target = if (command.optString("mode", "").equals("REAL", true)) "REAL" else "DEMO"
+                        val hasOpen = positions.values.any {
+                            it.status == "OPEN" || it.status == "CLOSING" ||
+                                it.status == "BUYING" || it.status == "REQUESTING PROPOSAL"
+                        }
+                        val derivToken = oauthPrefs.getString(
+                            if (target == "REAL") "real_token" else "demo_token", ""
+                        ).orEmpty()
+                        when {
+                            target == executionMode -> {
+                                success = true
+                                message = "Android is already on $target."
+                            }
+                            hasOpen -> {
+                                success = false
+                                message = "Mode switch blocked: open or pending trades exist in $executionMode. Wait for them to close first."
+                            }
+                            derivToken.isBlank() -> {
+                                success = false
+                                message = "Mode switch failed: no saved Deriv $target token on Android. Connect $target in the app first."
+                            }
+                            else -> {
+                                serviceHandler.post {
+                                    setAutoTrading(false)
+                                    oauthPrefs.edit()
+                                        .putString("oauth_mode", target)
+                                        .remove("selected_deriv_account_id")
+                                        .putBoolean("deriv_manual_disconnect", false)
+                                        .apply()
+                                    accountConnected = false
+                                    switchExecutionMode(target, forceReload = true)
+                                    client.connectWithAccessToken(derivToken, target, null)
+                                }
+                                success = true
+                                message = "Android switching to $target from website. Auto trading switched OFF for safety."
+                            }
+                        }
+                    }
+                }
+                if (success) {
+                    settingsPrefs.edit().putString("last_engine_command_id", id).apply()
+                }
+                engineApiPost(
+                    "ack_command",
+                    mapOf(
+                        "id" to id,
+                        "success" to if (success) "1" else "0",
+                        "message" to message
+                    )
+                )
+                postSystemNotification(
+                    page = "Trade",
+                    title = if (success) "Website command applied" else "Website command failed",
+                    body = message,
+                    notifId = 9902,
+                    vibrate = false
+                )
+                serviceHandler.postDelayed({ publishEngineStatus() }, 1500L)
+            } catch (_: Throwable) {
+            } finally {
+                engineCommandInFlight = false
             }
         }.start()
     }
