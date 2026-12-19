@@ -226,6 +226,7 @@ class DerivConnectionService : Service() {
         var scale20Triggered: Boolean = false,
         var scale30Triggered: Boolean = false,
         var scale40Triggered: Boolean = false,
+        var scale50Triggered: Boolean = false,
         var scale60Triggered: Boolean = false,
         var scale80Triggered: Boolean = false,
         var initialStake: Double = stake,
@@ -718,6 +719,44 @@ class DerivConnectionService : Service() {
         // =========================================================================
     // TRADE DATA & STEPPED TRAILING STOP (+20% / +60% / +10%, NO STOP LOSS)
     // =========================================================================
+    private fun deriveContractDirection(contract: JSONObject): String? {
+        val contractType = contract.optString("contract_type", "").uppercase(Locale.US)
+        val shortcode = contract.optString("shortcode", "").uppercase(Locale.US)
+        return when {
+            contractType == "CALL" || contractType == "HIGHER" -> "RISE"
+            contractType == "PUT" || contractType == "LOWER" -> "FALL"
+            contractType.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
+            contractType == "ONETOUCH" -> {
+                val barrierRaw = contract.optString("barrier", "").trim()
+                val barrier = barrierRaw.toDoubleOrNull()
+                val entrySpot = contract.optString("entry_spot", "").toDoubleOrNull()
+                    ?: contract.optString("entry_tick", "").toDoubleOrNull()
+                when {
+                    barrierRaw.startsWith("+") -> "RISE"
+                    barrierRaw.startsWith("-") -> "FALL"
+                    barrier != null && entrySpot != null && barrier > entrySpot -> "RISE"
+                    barrier != null && entrySpot != null && barrier < entrySpot -> "FALL"
+                    else -> Regex("""_S(-?[0-9]+(?:\.[0-9]+)?)P(?:_|$)""")
+                        .find(shortcode)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.let { offset ->
+                            when {
+                                offset.startsWith("-") -> "FALL"
+                                (offset.toDoubleOrNull() ?: 0.0) > 0.0 -> "RISE"
+                                else -> null
+                            }
+                        }
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun lockedSetupDirection(position: Position): String? =
+        listOf(position.originalSignalDirection, position.entryChochDirection, position.direction)
+            .firstOrNull { it == "RISE" || it == "FALL" }
+
     private fun handleServiceTradeData(json: JSONObject) {
         val reqId = json.optInt("req_id", -1)
         val localId = pendingRequests[reqId]
@@ -869,27 +908,32 @@ class DerivConnectionService : Service() {
                     val symbol = c.optString("underlying_symbol", c.optString("symbol", ""))
                     if (symbol !in indexes) continue
                     val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
-                    val scUpper = c.optString("shortcode", "").uppercase(Locale.US)
-                    val direction = when {
-                        ctUpper == "CALL" -> "RISE"
-                        ctUpper == "PUT" -> "FALL"
-                        ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
-                        ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
-                        else -> continue
-                    }
+                    if (ctUpper !in setOf("CALL", "HIGHER", "PUT", "LOWER", "ONETOUCH") &&
+                        !ctUpper.startsWith("EXPIRYMISS")) continue
+                    val direction = deriveContractDirection(c)
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
                     val portfolioExpiry = c.optLong("date_expiry", 0L)
                     val portfolioPurchase = c.optLong("purchase_time", 0L)
                     val existing = positions.values.firstOrNull { it.contractId == id }
-                        ?: positions.values.firstOrNull { cand ->
-                            cand.contractId <= 0L && cand.symbol == symbol && cand.direction == direction &&
+                        ?: positions.values.filter { cand ->
+                            cand.contractId <= 0L && cand.symbol == symbol &&
                                 cand.status in setOf("RECONCILING", "REQUESTING PROPOSAL", "BUYING") &&
                                 kotlin.math.abs(cand.stake - stake) < 0.01 &&
                                 (portfolioPurchase <= 0L || cand.executionEpoch <= 0L ||
                                     kotlin.math.abs(portfolioPurchase - cand.executionEpoch) <= 900L)
+                        }.minByOrNull { cand ->
+                            val timeDiff = if (portfolioPurchase > 0L && cand.executionEpoch > 0L)
+                                kotlin.math.abs(portfolioPurchase - cand.executionEpoch) else 0L
+                            timeDiff + if (direction != null && cand.direction != direction) 100000L else 0L
                         }?.also { it.contractId = id }
                     if (existing != null) {
-                        existing.direction = direction
+                        if (direction != null) existing.direction = direction
+                        if (existing.originalSignalDirection.isBlank()) {
+                            existing.originalSignalDirection =
+                                existing.entryChochDirection.takeIf { it == "RISE" || it == "FALL" }
+                                    ?: direction?.takeIf { existing.role == "ORIGINAL" && (it == "RISE" || it == "FALL") }
+                                    ?: ""
+                        }
                         existing.expiryEpoch = portfolioExpiry.takeIf { it > 0L } ?: existing.expiryEpoch
                         if (portfolioPurchase > 0L) {
                             existing.openedAtEpoch = portfolioPurchase
@@ -897,7 +941,8 @@ class DerivConnectionService : Service() {
                         }
                         if (existing.status != "CLOSING") existing.status = "OPEN"
                     } else {
-                        val restored = Position("DERIV-$id", symbol, direction, "EXISTING", stake).apply {
+                        val restored = Position("DERIV-$id", symbol, direction ?: "UNKNOWN", "EXISTING", stake).apply {
+                            originalSignalDirection = direction?.takeIf { it == "RISE" || it == "FALL" } ?: ""
                             contractId = id
                             initialStake = stake
                             expiryEpoch = portfolioExpiry
@@ -950,14 +995,9 @@ class DerivConnectionService : Service() {
             val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
             if (symbol !in indexes) return
             val ctUpper = contract.optString("contract_type", "").uppercase(Locale.US)
-            val scUpper = contract.optString("shortcode", "").uppercase(Locale.US)
-            val direction = when {
-                ctUpper == "CALL" -> "RISE"
-                ctUpper == "PUT" -> "FALL"
-                ctUpper == "ONETOUCH" -> if (scUpper.contains("_-")) "FALL" else "RISE"
-                ctUpper.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
-                else -> return
-            }
+            if (ctUpper !in setOf("CALL", "HIGHER", "PUT", "LOWER", "ONETOUCH") &&
+                !ctUpper.startsWith("EXPIRYMISS")) return
+            val direction = deriveContractDirection(contract) ?: "UNKNOWN"
             val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
                 ?: contract.optLong("date_start", 0L).takeIf { it > 0L } ?: 0L
             val buyPrice = contract.optDouble("buy_price", 0.0)
@@ -970,6 +1010,16 @@ class DerivConnectionService : Service() {
                 status = "OPEN"
             }
             positions[position.localId] = position
+        }
+        val derivedDirection = deriveContractDirection(contract)
+        if (derivedDirection != null) position.direction = derivedDirection
+        if (position.originalSignalDirection.isBlank()) {
+            position.originalSignalDirection =
+                position.entryChochDirection.takeIf { it == "RISE" || it == "FALL" }
+                    ?: derivedDirection?.takeIf {
+                        position.role == "ORIGINAL" && (it == "RISE" || it == "FALL")
+                    }
+                    ?: ""
         }
         if (position.status == "CLOSED") return
         position.expiryEpoch = contract.optLong("date_expiry", position.expiryEpoch)
@@ -1031,11 +1081,18 @@ class DerivConnectionService : Service() {
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
-    // Staggered trailing schedule per pyramid leg: trigger % -> protected %
+    // Pyramid ladder:
+    // ORIGINAL trailing trigger +30% / protect +20%.
+    // Pyramid legs execute at ORIGINAL +30%, +40%, +50%, +60%.
+    // Each pyramid leg then trails from its own profit:
+    // SCALE_30 +40/+30, SCALE_40 +50/+40, SCALE_50 +60/+50, SCALE_60 +70/+60.
+    // Legacy SCALE_20 and SCALE_80 entries only protect already-open old legs.
     private fun trailingSchedule(role: String): Pair<Double, Double> = when (role) {
-        "SCALE_20" -> 40.0 to 30.0
+        "SCALE_30" -> 40.0 to 30.0
         "SCALE_40" -> 50.0 to 40.0
-        "SCALE_60" -> 60.0 to 50.0
+        "SCALE_50" -> 60.0 to 50.0
+        "SCALE_60" -> 70.0 to 60.0
+        "SCALE_20" -> 40.0 to 30.0
         "SCALE_80" -> 70.0 to 60.0
         else -> 30.0 to 20.0
     }
@@ -1056,19 +1113,57 @@ class DerivConnectionService : Service() {
         if (!canOpenNewTradeByPolicy()) return
         val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake + reservedStake()) return
+        val lockedDirection = lockedSetupDirection(position) ?: return
+        if (position.direction != lockedDirection) return
+        if (position.originalSignalDirection.isBlank()) {
+            position.originalSignalDirection = lockedDirection
+        }
         val parentOriginalId = position.originalId.ifBlank { position.localId }
-        // Legs 2-5: added only as leg 1 proves itself. Total reaches 5% only deep in profit.
+        val hasOppositeSibling = positions.values.any { sibling ->
+            sibling.originalId == parentOriginalId &&
+                sibling.localId != position.localId &&
+                sibling.status != "CLOSED" &&
+                !sibling.status.startsWith("ERROR") &&
+                (sibling.direction == "RISE" || sibling.direction == "FALL") &&
+                sibling.direction != lockedDirection
+        }
+        if (hasOppositeSibling) return
+        // Do not mix ladders inside a setup that already started under the old
+        // +20/+40/+60/+80 rule. The new ladder starts cleanly on the next setup.
+        val hasLegacyPyramidLeg = position.scale20Triggered || position.scale80Triggered ||
+            positions.values.any { sibling ->
+                sibling.originalId == parentOriginalId &&
+                    (sibling.role == "SCALE_20" || sibling.role == "SCALE_80") &&
+                    !sibling.status.startsWith("ERROR")
+            }
+        if (hasLegacyPyramidLeg) return
+        // Four pyramid legs, each 1%: execute at ORIGINAL +30%, +40%, +50%, +60%.
+        // Together with the 1% original, maximum planned exposure is 5%.
         val legs = listOf(
-            Triple(20.0, "SCALE_20", position.scale20Triggered),
+            Triple(30.0, "SCALE_30", position.scale30Triggered),
             Triple(40.0, "SCALE_40", position.scale40Triggered),
-            Triple(60.0, "SCALE_60", position.scale60Triggered),
-            Triple(80.0, "SCALE_80", position.scale80Triggered)
+            Triple(50.0, "SCALE_50", position.scale50Triggered),
+            Triple(60.0, "SCALE_60", position.scale60Triggered)
         )
         for ((triggerPct, role, alreadyTriggered) in legs) {
-            if (alreadyTriggered || currentPercent < triggerPct) continue
+            if (currentPercent < triggerPct) continue
+            val existingLeg = positions.values.any { sibling ->
+                sibling.originalId == parentOriginalId &&
+                    sibling.role == role &&
+                    !sibling.status.startsWith("ERROR")
+            }
+            if (alreadyTriggered || existingLeg) {
+                when (role) {
+                    "SCALE_30" -> position.scale30Triggered = true
+                    "SCALE_40" -> position.scale40Triggered = true
+                    "SCALE_50" -> position.scale50Triggered = true
+                    "SCALE_60" -> position.scale60Triggered = true
+                }
+                continue
+            }
             if (availableBalance + 0.000001 < baseStake + reservedStake()) return
             val submitted = openPosition(
-                symbol = position.symbol, direction = position.direction, role = role,
+                symbol = position.symbol, direction = lockedDirection, role = role,
                 stake = baseStake, originalId = parentOriginalId,
                 entryMssDirection = position.entryMssDirection,
                 entryMssCloseEpoch = position.entryMssCloseEpoch,
@@ -1081,12 +1176,14 @@ class DerivConnectionService : Service() {
             )
             if (submitted) {
                 when (role) {
-                    "SCALE_20" -> position.scale20Triggered = true
+                    "SCALE_30" -> position.scale30Triggered = true
                     "SCALE_40" -> position.scale40Triggered = true
+                    "SCALE_50" -> position.scale50Triggered = true
                     "SCALE_60" -> position.scale60Triggered = true
-                    "SCALE_80" -> position.scale80Triggered = true
                 }
                 positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == role }?.apply {
+                    direction = lockedDirection
+                    originalSignalDirection = lockedDirection
                     auditStage1Text = "PYRAMID SCALE-IN (+${triggerPct.toInt()}% PROFIT TRIGGERED ON ORIGINAL)"
                     auditStage2Text = position.auditStage1Text
                     auditStage3Text = position.auditStage3Text
@@ -1972,6 +2069,8 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         if (!accountConnected || !roundedStake.isFinite() || roundedStake <= 0.0) return false
         val localId = UUID.randomUUID().toString()
         val p = Position(localId, symbol, direction, role, roundedStake, originalId, engineType).apply {
+            this.originalSignalDirection =
+                if (direction == "RISE" || direction == "FALL") direction else ""
             this.initialStake = roundedStake
             this.entryMssDirection = entryMssDirection
             this.entryMssCloseEpoch = entryMssCloseEpoch
@@ -2246,6 +2345,7 @@ m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
                 .put("scale20Triggered", p.scale20Triggered)
                 .put("scale30Triggered", p.scale30Triggered)
                 .put("scale40Triggered", p.scale40Triggered)
+                .put("scale50Triggered", p.scale50Triggered)
                 .put("scale60Triggered", p.scale60Triggered)
                 .put("scale80Triggered", p.scale80Triggered)
                 .put("initialStake", p.initialStake)
@@ -2302,6 +2402,7 @@ trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
 scale30Triggered = o.optBoolean("scale30Triggered", false)
 scale40Triggered = o.optBoolean("scale40Triggered", false)
+scale50Triggered = o.optBoolean("scale50Triggered", false)
 scale60Triggered = o.optBoolean("scale60Triggered", false)
                 scale80Triggered = o.optBoolean("scale80Triggered", false)
 initialStake = o.optDouble("initialStake", o.getDouble("stake"))
@@ -2311,6 +2412,20 @@ auditStage2Text = o.optString("auditStage2Text", "")
 auditStage3Text = o.optString("auditStage3Text", "")
 auditStage4Text = o.optString("auditStage4Text", "")
 auditStage5Text = o.optString("auditStage5Text", "")
+}
+val auditDirection = when {
+    p.auditStage5Text.contains("BEARISH TOUCH BARRIER -") -> "FALL"
+    p.auditStage5Text.contains("BULLISH TOUCH BARRIER +") -> "RISE"
+    else -> null
+}
+if (auditDirection != null) p.direction = auditDirection
+if (p.originalSignalDirection.isBlank() &&
+    (p.entryChochDirection == "RISE" || p.entryChochDirection == "FALL")) {
+    p.originalSignalDirection = p.entryChochDirection
+}
+if (p.role == "ORIGINAL" &&
+    (p.originalSignalDirection == "RISE" || p.originalSignalDirection == "FALL")) {
+    p.direction = p.originalSignalDirection
 }
 p.trailingClosePending = false
 if (p.status == "CLOSING") p.status = "OPEN"
