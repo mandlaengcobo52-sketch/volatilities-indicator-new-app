@@ -2010,10 +2010,13 @@ render()
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            val triggerLabel = when {
-                p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
-                else -> "+20.0%"
-                        }
+            val triggerLabel = when (p.role) {
+                "SCALE_20" -> "+40.0%"
+                "SCALE_40" -> "+50.0%"
+                "SCALE_60" -> "+60.0%"
+                "SCALE_80" -> "+70.0%"
+                else -> "+30.0%"
+            }
                 if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
@@ -2041,8 +2044,8 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish/Bearish Touch +100% + Ends Outside +60%)") {})
-sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +10% Pyramid · +10% Step)") {})
+sCard.addView(settingRow("Strategy Engine", "SMC 6-Stage H1/M15 · Single directional leg · 3h life") {})
+sCard.addView(settingRow("Trailing Stop", "ON · Staggered +30/+40/+50/+60/+70% · Protects 10% below trigger") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -3059,12 +3062,18 @@ body.addView(sCard)
     }
 
     private fun settingRow(label: String, value: String, onClick: () -> Unit): LinearLayout {
+        val longValue = value.length > 28
         return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = if (longValue) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (longValue) Gravity.START else Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(10))
-            addView(text(label, 14f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(text(value, 13f, ink))
+            addView(text(label, 14f, green, true),
+                if (longValue) LinearLayout.LayoutParams(-1, -2)
+                else LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(value, 13f, ink).apply {
+                gravity = if (longValue) Gravity.START else Gravity.END
+            }, if (longValue) LinearLayout.LayoutParams(-1, -2)
+               else LinearLayout.LayoutParams(0, -2, 1.4f))
             setOnClickListener { onClick() }
         }
     }
