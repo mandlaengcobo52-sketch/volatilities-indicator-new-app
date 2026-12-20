@@ -1567,8 +1567,9 @@ render()
             } else {
                 ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
             }
-            return ob.m15ObTouched && ob.m15ConfirmationEpoch > 0L && closeBeyond &&
-                ob.m15ObTouchEpoch >= ob.entryObIdentifiedEpoch &&
+            return ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
+                closeBeyond &&
+                ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
                 ob.m15ConfirmationEpoch <= windowEnd &&
                 nowSec in ob.m15ConfirmationEpoch..windowEnd
@@ -1576,10 +1577,10 @@ render()
         fun stageText(ob: OrderBlockState): String {
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             return when {
-                executionReady(ob) -> "STAGE 6 $dirWord 15M CANDLE CONFIRMED · EXECUTION READY"
+                executionReady(ob) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY"
                 ob.h1ObRearmRequired -> "STAGE 4 $dirWord 1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-                hasM15Ob(ob) && ob.m15ObTouched -> "STAGE 6 $dirWord 15M OB TOUCHED · WAITING 15M CANDLE EXPIRY"
-                hasM15Ob(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M OB TOUCH WITHIN 3H"
+                hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION WINDOW EXPIRED"
+                hasM15Ob(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M CHoCH WITHIN 3H"
                 ob.touched && nowSec < h1TouchEnd(ob) -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 1H CANDLE EXPIRY"
                 ob.touched -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 15M OB IDENTIFICATION WITHIN 8H"
                 else -> "STAGE 3 $dirWord 1H OB IDENTIFIED · WAITING 1H OB TOUCH"
@@ -1676,8 +1677,8 @@ render()
 
         val masterDecision = when {
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
-            bullReady -> "STAGE 6 BULLISH 15M CANDLE CONFIRMED · EXECUTING RISE"
-            bearReady -> "STAGE 6 BEARISH 15M CANDLE CONFIRMED · EXECUTING FALL"
+            bullReady -> "STAGE 6 BULLISH 15M CHoCH CONFIRMED · EXECUTING RISE"
+            bearReady -> "STAGE 6 BEARISH 15M CHoCH CONFIRMED · EXECUTING FALL"
             bullOb != null && bearOb != null && (bullS4 || bearS4) ->
                 "DUAL PIPELINE · ${stageText(bullOb)} | ${stageText(bearOb)}"
             bullOb != null && bullS4 -> stageText(bullOb)
@@ -1727,11 +1728,11 @@ render()
 
             val executionText = when {
                 isRunningSide -> "RUNNING (${formatStake(runningPos!!.stake)})"
-                executionReady(ob) && !autoTradingEnabled -> "15M CANDLE CONFIRMED · READY · AUTO OFF"
-                executionReady(ob) -> "15M CANDLE CONFIRMED · READY TO EXECUTE"
+                executionReady(ob) && !autoTradingEnabled -> "15M CHoCH CONFIRMED · READY · AUTO OFF"
+                executionReady(ob) -> "15M CHoCH CONFIRMED · READY TO EXECUTE"
                 ob != null && ob.h1ObRearmRequired -> "1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-                hasM15Ob(ob) && ob?.m15ObTouched == true -> "WAITING 15M CANDLE EXPIRY"
-                hasM15Ob(ob) -> "WAITING 15M OB TOUCH WITHIN 3H"
+                hasM15Ob(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L -> "15M CHoCH CONFIRMED · EXECUTION WINDOW EXPIRED"
+                hasM15Ob(ob) -> "WAITING 15M CHoCH WITHIN 3H"
                 ob != null && ob.touched && nowSec < h1TouchEnd(ob) -> "WAITING 1H TOUCH CANDLE EXPIRY"
                 ob != null && ob.touched -> "WAITING 15M OB IDENTIFICATION WITHIN 8H"
                 else -> "WAITING"
@@ -1741,10 +1742,9 @@ render()
                 "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else "WAITING"}" to s2,
                 "3. 1H ORDER BLOCK IDENTIFIED [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (origin ${formatDateTime(ob.originEpoch)}, identified ${formatDateTime(ob.identifiedEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
                 "4. TOUCH 1H OB [${if (s4) "✓" else " "}] ${if (ob?.touched == true) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)} · H1 CANDLE ${if (nowSec < h1TouchEnd(ob)) "ENDS" else "ENDED"} ${formatDateTime(h1TouchEnd(ob))}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s4,
-                "5. 15M ORDER BLOCK IDENTIFIED [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}, 3H ends ${formatDateTime(ob.entryObIdentifiedEpoch + 3L * 3600L)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
-                "6. TOUCH 15M OB / EXECUTION [${if (s6) "✓" else " "}] ${when {
-                    ob != null && ob.m15ConfirmationEpoch > 0L -> "CONFIRMED @ ${formatDateTime(ob.m15ConfirmationEpoch)} · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · $executionText"
-                    ob?.m15ObTouched == true -> "TOUCH CANDLE @ ${formatDateTime(ob.m15ObTouchEpoch)} · EXPIRES ${formatDateTime(ob.m15ObTouchEpoch + 900L)} · $executionText"
+                "5. 15M ORDER BLOCK IDENTIFIED [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}, CHoCH by ${formatDateTime(ob.entryObIdentifiedEpoch + 3L * 3600L)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
+                "6. 15M CHoCH / EXECUTION [${if (s6) "✓" else " "}] ${when {
+                    ob != null && ob.m15ConfirmationEpoch > 0L -> "CHoCH CONFIRMED @ ${formatDateTime(ob.m15ConfirmationEpoch)} · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} 15M OB · $executionText"
                     else -> executionText
                 }}" to s6
             )
@@ -1808,9 +1808,8 @@ render()
                         val m15Text = if (hasM15Ob(ob)) {
                             "15M OB ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} identified ${formatDateTime(ob.entryObIdentifiedEpoch)}" +
                                 when {
-                                    ob.m15ConfirmationEpoch > 0L -> " · confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)}"
-                                    ob.m15ObTouched -> " · touch candle ${formatDateTime(ob.m15ObTouchEpoch)} · waiting expiry"
-                                    else -> " · waiting touch within 3H"
+                                    ob.m15ConfirmationEpoch > 0L -> " · CHoCH confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)}"
+                                    else -> " · waiting 15M CHoCH within 3H"
                                 }
                         } else {
                             "15M OB not identified yet"
@@ -2324,7 +2323,7 @@ render()
                 val auditLines = listOf(p.auditStage1Text, p.auditStage2Text, p.auditStage3Text, p.auditStage4Text, p.auditStage5Text, p.auditStage6Text).filter { it.isNotBlank() }
                 if (auditLines.isNotEmpty()) {
                     hc.addView(divider())
-                    val newAudit = p.auditStage6Text.contains("15M OB TOUCHED")
+                    val newAudit = p.auditStage6Text.contains("15M CHoCH") || p.auditStage6Text.contains("15M OB TOUCH")
                     hc.addView(text(if (newAudit) "6-STAGE EXECUTION AUDIT:" else "EXECUTION AUDIT:", 11f, green, true))
                     auditLines.forEach { line ->
                         hc.addView(text(line, 10.5f, muted))
