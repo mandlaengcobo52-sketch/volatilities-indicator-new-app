@@ -844,11 +844,14 @@ class DerivConnectionService : Service() {
                                 closedPl += p.profit
                                 if (closed.length() < 50) closed.put(obj)
                             }
+                            p.status.startsWith("ERROR") -> {
+                                if (closed.length() < 50) closed.put(obj)
+                            }
                             p.status == "OPEN" || p.status == "CLOSING" -> {
                                 openPl += p.profit
                                 open.put(obj)
                             }
-                            !p.status.startsWith("ERROR") -> open.put(obj)
+                            else -> open.put(obj)
                         }
                     }
                 val notifications = JSONArray()
@@ -1219,6 +1222,9 @@ class DerivConnectionService : Service() {
                 if (failedPosition != null) {
                     val wasTrailingClose = failedPosition.trailingClosePending
                     failedPosition.status = if (failedPosition.contractId > 0L) "OPEN" else "ERROR: ${error.optString("message", "Deriv request failed")}"
+                    if (failedPosition.contractId <= 0L && failedPosition.closedAt <= 0L) {
+                        failedPosition.closedAt = System.currentTimeMillis() / 1000L
+                    }
                     failedPosition.trailingClosePending = false
                     if (wasTrailingClose) {
                         failedPosition.trailingCloseRejected = true
@@ -1238,6 +1244,7 @@ class DerivConnectionService : Service() {
                 val position = positions[localId] ?: return
                 if (proposalId.isBlank() || proposalObj == null) {
                     position.status = "ERROR: Proposal failed"
+                    if (position.closedAt <= 0L) position.closedAt = System.currentTimeMillis() / 1000L
                     savePositions()
                     return
                 }
@@ -1301,6 +1308,7 @@ class DerivConnectionService : Service() {
                 if (!client.send(buy)) {
                     pendingRequests.remove(buyReq)
                     position.status = "ERROR: Buy request could not be sent"
+                    if (position.closedAt <= 0L) position.closedAt = System.currentTimeMillis() / 1000L
                     savePositions()
                 }
             }
@@ -1312,6 +1320,7 @@ class DerivConnectionService : Service() {
                 position.contractId = buy.optLong("contract_id", 0L)
                 if (position.contractId <= 0L) {
                     position.status = "ERROR: Buy failed"
+                    if (position.closedAt <= 0L) position.closedAt = System.currentTimeMillis() / 1000L
                     savePositions()
                     return
                 }
@@ -1415,7 +1424,10 @@ class DerivConnectionService : Service() {
                 positions.values.filter {
                     it.status == "RECONCILING" && it.contractId <= 0L &&
                         it.executionEpoch > 0L && (nowSec2 - it.executionEpoch) > 180L
-                }.forEach { it.status = "ERROR: Buy never confirmed by Deriv" }
+                }.forEach {
+                    it.status = "ERROR: Buy never confirmed by Deriv"
+                    if (it.closedAt <= 0L) it.closedAt = nowSec2
+                }
                 reconcileRestoredOriginalPairs(null)
                 savePositions()
             }
@@ -2943,6 +2955,9 @@ if (p.role == "ORIGINAL" &&
 }
 p.trailingClosePending = false
 if (p.status == "CLOSING") p.status = "OPEN"
+if (p.status.startsWith("ERROR") && p.closedAt <= 0L) {
+    p.closedAt = p.executionEpoch.takeIf { it > 0L } ?: p.openedAtEpoch
+}
 if (p.contractId <= 0L && p.status != "CLOSED" && !p.status.startsWith("ERROR")) {
     p.status = "RECONCILING"
 }
@@ -3210,4 +3225,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
