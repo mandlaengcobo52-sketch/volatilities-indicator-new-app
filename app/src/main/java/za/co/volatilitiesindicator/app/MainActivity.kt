@@ -1403,7 +1403,7 @@ render()
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, dp(6), 0, 0)
             }
-            legendRow.addView(text("${displayIndexName(symbol)} · DUAL STRUCTURE MARKINGS", 11f, cyan, true))
+            legendRow.addView(text("${displayIndexName(symbol)} · STRUCTURE MARKINGS", 11f, cyan, true))
             val keysRow1 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
@@ -1414,8 +1414,8 @@ render()
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
             }
-            keysRow2.addView(text("■ Green Zone: Bullish 1H OB", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow2.addView(text("■ Red Zone: Bearish 1H OB", 10.5f, Color.rgb(244, 67, 54), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow2.addView(text("■ Green Zone: Bullish H1 OB", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow2.addView(text("■ Red Zone: Bearish H1 OB", 10.5f, Color.rgb(244, 67, 54), true), LinearLayout.LayoutParams(0, -2, 1f))
             legendRow.addView(keysRow1)
             legendRow.addView(keysRow2)
             idxCard.addView(legendRow)
@@ -1470,15 +1470,15 @@ render()
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
 
-        val bullSweepLvl = svc?.bullishSweepLevel?.get(symbol) ?: 0.0
-        val bullSweepEp = svc?.bullishSweepTime?.get(symbol) ?: 0L
-        val bullChochLvl = svc?.bullishChochLevel?.get(symbol) ?: 0.0
-        val bullChochEp = svc?.bullishChochTime?.get(symbol) ?: 0L
+        val bullSweepLvl = bullOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: svc?.bullishSweepLevel?.get(symbol) ?: 0.0
+        val bullSweepEp = bullOb?.h1SweepEpoch?.takeIf { it > 0L } ?: svc?.bullishSweepTime?.get(symbol) ?: 0L
+        val bullChochLvl = bullOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: svc?.bullishChochLevel?.get(symbol) ?: 0.0
+        val bullChochEp = bullOb?.h1ChochEpoch?.takeIf { it > 0L } ?: svc?.bullishChochTime?.get(symbol) ?: 0L
 
-        val bearSweepLvl = svc?.bearishSweepLevel?.get(symbol) ?: 0.0
-        val bearSweepEp = svc?.bearishSweepTime?.get(symbol) ?: 0L
-        val bearChochLvl = svc?.bearishChochLevel?.get(symbol) ?: 0.0
-        val bearChochEp = svc?.bearishChochTime?.get(symbol) ?: 0L
+        val bearSweepLvl = bearOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: svc?.bearishSweepLevel?.get(symbol) ?: 0.0
+        val bearSweepEp = bearOb?.h1SweepEpoch?.takeIf { it > 0L } ?: svc?.bearishSweepTime?.get(symbol) ?: 0L
+        val bearChochLvl = bearOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: svc?.bearishChochLevel?.get(symbol) ?: 0.0
+        val bearChochEp = bearOb?.h1ChochEpoch?.takeIf { it > 0L } ?: svc?.bearishChochTime?.get(symbol) ?: 0L
 
         val bullRunning = runningPos?.direction == "RISE"
         val bearRunning = runningPos?.direction == "FALL"
@@ -1486,33 +1486,56 @@ render()
         val bullS1 = bullRunning || bullOb != null || (bullSweepLvl > 0.0 && bullSweepEp > 0L)
         val bullS2 = bullRunning || bullOb != null || (bullChochLvl > 0.0 && bullChochEp > 0L)
         val bullS3 = bullRunning || bullOb != null
-        val bullS4 = bullRunning || (bullOb != null && bullOb.touched)
+        val bullTouched = bullOb?.let { it.touched && it.touchedEpoch >= it.identifiedEpoch } == true
+        val bullS4 = bullRunning || bullTouched
         val bullS5 = bullRunning
-        val bullEntryDue = if (bullOb != null && bullOb.confirmationEpoch > 0L) bullOb.confirmationEpoch + 3600L else 0L
+        val bullEntryDue = if (bullOb != null && bullTouched && bullOb.confirmationEpoch > 0L) bullOb.confirmationEpoch + 3600L else 0L
 
         val bearS1 = bearRunning || bearOb != null || (bearSweepLvl > 0.0 && bearSweepEp > 0L)
         val bearS2 = bearRunning || bearOb != null || (bearChochLvl > 0.0 && bearChochEp > 0L)
         val bearS3 = bearRunning || bearOb != null
-        val bearS4 = bearRunning || (bearOb != null && bearOb.touched)
+        val bearTouched = bearOb?.let { it.touched && it.touchedEpoch >= it.identifiedEpoch } == true
+        val bearS4 = bearRunning || bearTouched
         val bearS5 = bearRunning
-        val bearEntryDue = if (bearOb != null && bearOb.confirmationEpoch > 0L) bearOb.confirmationEpoch + 3600L else 0L
+        val bearEntryDue = if (bearOb != null && bearTouched && bearOb.confirmationEpoch > 0L) bearOb.confirmationEpoch + 3600L else 0L
         val nowSec = System.currentTimeMillis() / 1000L
         val bullReady = bullEntryDue > 0L && nowSec >= bullEntryDue && nowSec <= bullEntryDue + 900L
         val bearReady = bearEntryDue > 0L && nowSec >= bearEntryDue && nowSec <= bearEntryDue + 900L
+        val bullMissed = bullTouched && bullOb?.confirmationMissed == true
+        val bearMissed = bearTouched && bearOb?.confirmationMissed == true
+        fun sideStateLabel(running: Boolean, ob: OrderBlockState?, touched: Boolean, missed: Boolean, s1: Boolean, s2: Boolean): String = when {
+            running -> "RUNNING"
+            missed -> "STAGE 5 EXECUTION MISSED"
+            touched -> "OB TOUCHED · WAITING H1 CLOSE"
+            ob != null -> "OB ARMED · WAITING TOUCH"
+            s2 -> "CHoCH CONFIRMED · WAITING OB"
+            s1 -> "SWEEP CONFIRMED · WAITING CHoCH"
+            else -> "WAITING SWEEP"
+        }
+        val bullState = sideStateLabel(bullRunning, bullOb, bullTouched, bullMissed, bullS1, bullS2)
+        val bearState = sideStateLabel(bearRunning, bearOb, bearTouched, bearMissed, bearS1, bearS2)
 
         val masterDecision = when {
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
             bullReady -> "STAGE 5 BULLISH H1 CLOSED ABOVE OB · EXECUTING RISE"
             bearReady -> "STAGE 5 BEARISH H1 CLOSED BELOW OB · EXECUTING FALL"
-            bullS4 && bearS4 -> "STAGE 4 BOTH 1H OBs TOUCHED · WAITING H1 CLOSE OUTSIDE OB"
-            bullS4 && bullOb?.confirmationMissed == true -> "STAGE 4 BULLISH CONFIRMATION MISSED · WAITING RETURN INSIDE OB"
-            bearS4 && bearOb?.confirmationMissed == true -> "STAGE 4 BEARISH CONFIRMATION MISSED · WAITING RETURN INSIDE OB"
-            bullS4 -> "STAGE 4 BULLISH 1H OB TOUCHED · WAITING H1 CLOSE ABOVE OB"
-            bearS4 -> "STAGE 4 BEARISH 1H OB TOUCHED · WAITING H1 CLOSE BELOW OB"
-            bullOb != null && bearOb != null -> "DUAL STAGE 3 · BULL OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEAR OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)})"
-            bullOb != null -> "STAGE 3 BULLISH 1H OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) · WAITING FOR TOUCH"
-            bearOb != null -> "STAGE 3 BEARISH 1H OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)}) · WAITING FOR TOUCH"
-            bullS1 || bearS1 -> "DUAL SCANNER · MONITORING H1 SWEEPS & CHoCH (BOTH SIDES)"
+            bullMissed && bearMissed -> "STAGE 5 BOTH EXECUTIONS MISSED · WAITING H1 CLOSE BACK INSIDE OB"
+            bullMissed && bearS4 -> "STAGE 5 BULLISH EXECUTION MISSED · BEARISH OB TOUCHED"
+            bearMissed && bullS4 -> "STAGE 5 BEARISH EXECUTION MISSED · BULLISH OB TOUCHED"
+            bullMissed -> "STAGE 5 BULLISH EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB"
+            bearMissed -> "STAGE 5 BEARISH EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB"
+            bullS4 && bearS4 -> "STAGE 4 BOTH H1 OBs TOUCHED · WAITING H1 CLOSE OUTSIDE OB"
+            bullS4 -> "STAGE 4 BULLISH H1 OB TOUCHED · WAITING H1 CLOSE ABOVE OB"
+            bearS4 -> "STAGE 4 BEARISH H1 OB TOUCHED · WAITING H1 CLOSE BELOW OB"
+            bullOb != null && bearOb != null -> "DUAL STAGE 3 · BULLISH OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEARISH OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)}) · WAITING TOUCH"
+            bullOb != null -> "STAGE 3 BULLISH H1 OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) · WAITING TOUCH"
+            bearOb != null -> "STAGE 3 BEARISH H1 OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)}) · WAITING TOUCH"
+            bullS2 && bearS2 -> "DUAL STAGE 2 · BULLISH & BEARISH H1 CHoCH CONFIRMED · WAITING H1 OBs"
+            bullS2 -> "STAGE 2 BULLISH H1 CHoCH CONFIRMED · WAITING H1 OB"
+            bearS2 -> "STAGE 2 BEARISH H1 CHoCH CONFIRMED · WAITING H1 OB"
+            bullS1 && bearS1 -> "DUAL STAGE 1 · BULLISH & BEARISH H1 LIQUIDITY SWEEPS · WAITING CHoCH"
+            bullS1 -> "STAGE 1 BULLISH H1 LIQUIDITY SWEEP · WAITING CHoCH"
+            bearS1 -> "STAGE 1 BEARISH H1 LIQUIDITY SWEEP · WAITING CHoCH"
             else -> "WAITING FOR STAGE 1 BULLISH / BEARISH H1 LIQUIDITY SWEEP"
         }
 
@@ -1520,11 +1543,11 @@ render()
         decView?.text = masterDecision
         decView?.setTextColor(when {
             runningPos != null -> blue
-            bearS4 && !bullS4 -> red
+            bearReady || bearMissed || (bearS4 && !bullS4 && !bullMissed) -> red
             else -> green
         })
 
-      qualificationViews[symbol]?.text = "MODE: DUAL-SIDED REVERSAL · BULLISH TOUCH & BEARISH TOUCH"
+      qualificationViews[symbol]?.text = "MODE: DUAL-SIDED REVERSAL · BULLISH $bullState · BEARISH $bearState"
         
 
         val box = checklistContainers[symbol] ?: return
@@ -1548,12 +1571,13 @@ render()
                 setPadding(0, dp(6), 0, dp(2))
             })
 
+            val effectiveTouched = ob?.let { it.touched && it.touchedEpoch >= it.identifiedEpoch } == true
             val stageLines = listOf(
-                "1. LIQUIDITY SWEEP H1 [${if (s1) "✓" else " "}] ${if (s1) "${formatPrice(symbol, sweepLvl)} @ ${formatDateTime(sweepEp)}" else "WAITING"}" to s1,
-                "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else "WAITING"}" to s2,
-                "3. 1H ORDER BLOCK [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (${formatDateTime(ob.originEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
-                "4. TOUCH 1H OB [${if (s4) "✓" else " "}] ${if (ob?.touched == true) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s4,
-                "5. EXECUTION [${if (isRunningSide) "✓" else " "}] ${if (isRunningSide) "RUNNING (${formatStake(runningPos!!.stake)})" else if (ob != null && ob.confirmationEpoch > 0L && !autoTradingEnabled) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · AUTO OFF" else if (ob != null && ob.confirmationEpoch > 0L) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY TO EXECUTE" else if (ob != null && ob.touched && ob.confirmationMissed) "MISSED · WAITING RETURN INSIDE OB" else if (ob != null && ob.touched) "WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB" else "WAITING"}" to isRunningSide
+                "1. H1 LIQUIDITY SWEEP [${if (s1) "✓" else " "}] ${if (s1 && sweepLvl > 0.0 && sweepEp > 0L) "${formatPrice(symbol, sweepLvl)} @ ${formatDateTime(sweepEp)}" else if (s1) "CONFIRMED" else "WAITING"}" to s1,
+                "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2 && chochLvl > 0.0 && chochEp > 0L) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else if (s2) "CONFIRMED" else "WAITING"}" to s2,
+                "3. H1 ORDER BLOCK [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (${formatDateTime(ob.originEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
+                "4. TOUCH H1 OB [${if (s4) "✓" else " "}] ${if (effectiveTouched && ob != null) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s4,
+                "5. EXECUTION [${if (isRunningSide) "✓" else " "}] ${if (isRunningSide) "RUNNING (${formatStake(runningPos!!.stake)})" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L && !autoTradingEnabled) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · AUTO OFF" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY TO EXECUTE" else if (effectiveTouched && ob?.confirmationMissed == true) "EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB" else if (effectiveTouched && ob != null) "WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB" else "WAITING"}" to isRunningSide
             )
 
             stageLines.forEach { (txt, done) ->
@@ -1567,7 +1591,7 @@ render()
             }
         }
         addSideSection(
-            headerTitle = "▲ BULLISH PIPELINE (BULLISH TOUCH)",        
+            headerTitle = "▲ BULLISH PIPELINE · $bullState",        
             accentColor = green,
             isRunningSide = bullRunning,
             s1 = bullS1, sweepLvl = bullSweepLvl, sweepEp = bullSweepEp,
@@ -1578,7 +1602,7 @@ render()
         )
 
         addSideSection(
-            headerTitle = "▼ BEARISH PIPELINE (BEARISH TOUCH)",
+            headerTitle = "▼ BEARISH PIPELINE · $bearState",
                     
             accentColor = red,
             isRunningSide = bearRunning,
@@ -1685,15 +1709,15 @@ render()
             val bearOb = svc?.bearishOrderBlocks?.get(symbol)?.takeIf { !it.invalidated && !it.consumed }
             val activeObs = listOfNotNull(bullOb, bearOb)
 
-            val bullSweepLvl = svc?.bullishSweepLevel?.get(symbol) ?: 0.0
-            val bullSweepEp = svc?.bullishSweepTime?.get(symbol) ?: 0L
-            val bearSweepLvl = svc?.bearishSweepLevel?.get(symbol) ?: 0.0
-            val bearSweepEp = svc?.bearishSweepTime?.get(symbol) ?: 0L
+            val bullSweepLvl = bullOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: svc?.bullishSweepLevel?.get(symbol) ?: 0.0
+            val bullSweepEp = bullOb?.h1SweepEpoch?.takeIf { it > 0L } ?: svc?.bullishSweepTime?.get(symbol) ?: 0L
+            val bearSweepLvl = bearOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: svc?.bearishSweepLevel?.get(symbol) ?: 0.0
+            val bearSweepEp = bearOb?.h1SweepEpoch?.takeIf { it > 0L } ?: svc?.bearishSweepTime?.get(symbol) ?: 0L
 
-            val bullChochLvl = svc?.bullishChochLevel?.get(symbol) ?: 0.0
-            val bullChochEp = svc?.bullishChochTime?.get(symbol) ?: 0L
-            val bearChochLvl = svc?.bearishChochLevel?.get(symbol) ?: 0.0
-            val bearChochEp = svc?.bearishChochTime?.get(symbol) ?: 0L
+            val bullChochLvl = bullOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: svc?.bullishChochLevel?.get(symbol) ?: 0.0
+            val bullChochEp = bullOb?.h1ChochEpoch?.takeIf { it > 0L } ?: svc?.bullishChochTime?.get(symbol) ?: 0L
+            val bearChochLvl = bearOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: svc?.bearishChochLevel?.get(symbol) ?: 0.0
+            val bearChochEp = bearOb?.h1ChochEpoch?.takeIf { it > 0L } ?: svc?.bearishChochTime?.get(symbol) ?: 0L
 
             val liveQuote = latestPrices[symbol] ?: candles.last().close
 
@@ -3212,4 +3236,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
