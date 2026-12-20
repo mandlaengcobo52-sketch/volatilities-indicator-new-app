@@ -1579,12 +1579,21 @@ render()
             })
 
             val effectiveTouched = ob?.let { it.touched && it.touchedEpoch >= it.identifiedEpoch } == true
+            val stage5Text = when {
+                isRunningSide -> "RUNNING (${formatStake(runningPos!!.stake)})"
+                effectiveTouched && ob != null && ob.confirmationEpoch > 0L && !autoTradingEnabled -> "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · AUTO OFF · EXECUTE BEFORE ${formatDateTime(ob.confirmationEpoch + 25200L)}"
+                effectiveTouched && ob != null && ob.confirmationEpoch > 0L -> "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · EXECUTE BEFORE ${formatDateTime(ob.confirmationEpoch + 25200L)}"
+                effectiveTouched && ob != null && ob.confirmationMissed && ob.confirmationMissedEpoch > 0L -> "EXECUTION EXPIRED AFTER 6H · ${formatDateTime(ob.confirmationMissedEpoch + 21600L)}"
+                effectiveTouched && ob?.confirmationMissed == true -> "EXECUTION EXPIRED AFTER 6H"
+                effectiveTouched && ob != null -> "WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB"
+                else -> "WAITING"
+            }
             val stageLines = listOf(
                 "1. H1 LIQUIDITY SWEEP [${if (s1) "✓" else " "}] ${if (s1 && sweepLvl > 0.0 && sweepEp > 0L) "${formatPrice(symbol, sweepLvl)} @ ${formatDateTime(sweepEp)}" else if (s1) "CONFIRMED" else "WAITING"}" to s1,
                 "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2 && chochLvl > 0.0 && chochEp > 0L) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else if (s2) "CONFIRMED" else "WAITING"}" to s2,
                 "3. H1 ORDER BLOCK [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (${formatDateTime(ob.originEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
                 "4. TOUCH H1 OB [${if (s4) "✓" else " "}] ${if (effectiveTouched && ob != null) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s4,
-                "5. EXECUTION [${if (isRunningSide) "✓" else " "}] ${if (isRunningSide) "RUNNING (${formatStake(runningPos!!.stake)})" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L && !autoTradingEnabled) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · AUTO OFF · EXECUTE BEFORE ${formatDateTime(ob.confirmationEpoch + 25200L)}" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · EXECUTE BEFORE ${formatDateTime(ob.confirmationEpoch + 25200L)}" else if (effectiveTouched && ob?.confirmationMissed == true) ${if (ob != null && ob.confirmationMissedEpoch > 0L) "EXECUTION EXPIRED AFTER 6H · ${formatDateTime(ob.confirmationMissedEpoch + 21600L)}" else "EXECUTION EXPIRED AFTER 6H"} else if (effectiveTouched && ob != null) "WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB" else "WAITING"}" to isRunningSide
+                "5. EXECUTION [${if (isRunningSide) "✓" else " "}] $stage5Text" to isRunningSide
             )
 
             stageLines.forEach { (txt, done) ->
@@ -3242,4 +3251,6 @@ val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
 return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
+                                 
+
                                  
