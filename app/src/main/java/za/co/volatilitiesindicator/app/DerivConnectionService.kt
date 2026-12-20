@@ -828,6 +828,41 @@ class DerivConnectionService : Service() {
             )
     }
 
+    private fun activeOrderBlocksJson(symbol: String): JSONArray {
+        val primaryBull = bullishOrderBlocks[symbol]?.takeIf { !it.invalidated && !it.consumed }
+        val primaryBear = bearishOrderBlocks[symbol]?.takeIf { !it.invalidated && !it.consumed }
+        val active = activeOrderBlocksByIndex[symbol]?.toList().orEmpty()
+            .filter { !it.invalidated && !it.consumed }
+            .sortedWith(compareBy<OrderBlockState> { it.originEpoch }.thenBy { it.direction })
+        val nowSec = System.currentTimeMillis() / 1000L
+        val out = JSONArray()
+        active.forEach { ob ->
+            val effectiveTouched = ob.touched && ob.touchedEpoch >= ob.identifiedEpoch
+            if (effectiveTouched) refreshObConfirmation(symbol, ob, nowSec)
+            out.put(
+                JSONObject()
+                    .put("direction", ob.direction)
+                    .put("primary", ob === primaryBull || ob === primaryBear)
+                    .put("ob_low", ob.low)
+                    .put("ob_high", ob.high)
+                    .put("origin_epoch", ob.originEpoch)
+                    .put("identified_epoch", ob.identifiedEpoch)
+                    .put("sweep_level", ob.h1SweepPrice)
+                    .put("sweep_epoch", ob.h1SweepEpoch)
+                    .put("choch_level", ob.h1ChochPrice)
+                    .put("choch_epoch", ob.h1ChochEpoch)
+                    .put("touched", effectiveTouched)
+                    .put("touched_epoch", if (effectiveTouched) ob.touchedEpoch else 0L)
+                    .put("confirmation_epoch", if (effectiveTouched) ob.confirmationEpoch else 0L)
+                    .put("confirmation_close", if (effectiveTouched) ob.confirmationClosePrice else 0.0)
+                    .put("confirmation_missed", effectiveTouched && ob.confirmationMissed)
+                    .put("confirmation_missed_epoch", if (effectiveTouched) ob.confirmationMissedEpoch else 0L)
+                    .put("execution_deadline_epoch", if (effectiveTouched) executionDeadlineEpoch(ob) else 0L)
+            )
+        }
+        return out
+    }
+
     private fun pipelinesJson(): JSONArray {
         val out = JSONArray()
         synchronized(engineLock) {
@@ -843,6 +878,11 @@ class DerivConnectionService : Service() {
                         .put("status", obStatus[symbol] ?: "")
                         .put("bullish", pipelineSideJson(symbol, "RISE"))
                         .put("bearish", pipelineSideJson(symbol, "FALL"))
+                        .put("active_order_blocks", activeOrderBlocksJson(symbol))
+                        .put(
+                            "active_order_block_count",
+                            activeOrderBlocksByIndex[symbol]?.count { !it.invalidated && !it.consumed } ?: 0
+                        )
                 )
             }
         }
@@ -1944,6 +1984,36 @@ class DerivConnectionService : Service() {
         }
     }
 
+    private fun hasNewerOppositeChoch(
+        symbol: String,
+        ob: OrderBlockState,
+        activeList: List<OrderBlockState>
+    ): Boolean {
+        val oppositeDirection = if (ob.direction == "RISE") "FALL" else "RISE"
+        val baselineSweepEpoch = ob.h1SweepEpoch
+        val baselineChochEpoch = if (ob.h1ChochEpoch > 0L) ob.h1ChochEpoch else ob.identifiedEpoch
+        val oppositeSweepEpoch = if (oppositeDirection == "RISE") {
+            bullishSweepTime[symbol] ?: 0L
+        } else {
+            bearishSweepTime[symbol] ?: 0L
+        }
+        val oppositeChochEpoch = if (oppositeDirection == "RISE") {
+            bullishChochTime[symbol] ?: 0L
+        } else {
+            bearishChochTime[symbol] ?: 0L
+        }
+        if (oppositeSweepEpoch > baselineSweepEpoch && oppositeChochEpoch > baselineChochEpoch) {
+            return true
+        }
+        return activeList.any {
+            it !== ob &&
+                it.direction == oppositeDirection &&
+                !it.consumed && !it.invalidated &&
+                it.h1SweepEpoch > baselineSweepEpoch &&
+                it.h1ChochEpoch > baselineChochEpoch
+        }
+    }
+
     private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
         val highs = ArrayList<Pair<Int, Double>>()
         val lows = ArrayList<Pair<Int, Double>>()
@@ -2101,6 +2171,21 @@ class DerivConnectionService : Service() {
                     continue
                 }
                 val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
+
+                if (hasNewerOppositeChoch(symbol, existing, activeList)) {
+                    existing.invalidated = true
+                    if (existing.h1SweepEpoch > 0L) {
+                        invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
+                    }
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord H1 OB ${existing.low}-${existing.high}",
+                        "Cancelled: newer opposite H1 sweep and CHoCH confirmed"
+                    )
+                    iter.remove()
+                    listChanged = true
+                    continue
+                }
 
                 if (existing.touched) refreshObConfirmation(symbol, existing, nowCheckSec)
                 if (isMissedExecutionExpired(existing, nowCheckSec)) {
@@ -2550,6 +2635,22 @@ saveOrderBlockState(symbol)
         if (readyCandidates.isEmpty()) return
 
         for (ob in readyCandidates) {
+            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            if (hasNewerOppositeChoch(symbol, ob, activeList)) {
+                ob.invalidated = true
+                if (ob.h1SweepEpoch > 0L) {
+                    invalidatedSweepEpochs["$symbol|${ob.direction}"] = ob.h1SweepEpoch
+                }
+                reportInvalidation(
+                    symbol,
+                    "$dirWord H1 OB ${ob.low}-${ob.high}",
+                    "Cancelled before execution: newer opposite H1 sweep and CHoCH confirmed"
+                )
+                activeList.remove(ob)
+                syncPrimaryOrderBlock(symbol)
+                saveOrderBlockState(symbol)
+                continue
+            }
             val confirmationEpoch = ob.confirmationEpoch
             val confirmationClose = ob.confirmationClosePrice
             val entryDueEpoch = confirmationEpoch + 3600L
@@ -2593,7 +2694,6 @@ saveOrderBlockState(symbol)
             val stake = roundStake(dailyCapital * 0.01)
             if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
             val originalId = "H1-OB-CLOSE-$today-$symbol-SMC-${UUID.randomUUID()}"
-            val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
             fun ts(ep: Long): String = if (ep > 0L) fmt.format(Date(ep * 1000L)) else "N/A"
             val submitted = openPosition(
@@ -3290,4 +3390,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
