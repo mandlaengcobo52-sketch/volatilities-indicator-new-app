@@ -1185,7 +1185,7 @@ render()
         topBar.addView(bellBtn)
         root.addView(topBar)
 
-        val prevScrollY = activeScrollView?.scrollY ?: 0
+        val prevScrollY = if (renderedTab == selectedTab) activeScrollView?.scrollY ?: 0 else 0
         val scroll = ScrollView(this).apply { isFillViewport = true }
         activeScrollView = scroll
         val body = LinearLayout(this).apply {
@@ -1208,7 +1208,16 @@ render()
         setContentView(root)
         renderedTab = selectedTab
         if (prevScrollY > 0) {
-            scroll.post { scroll.scrollTo(0, prevScrollY) }
+            scroll.viewTreeObserver.addOnGlobalLayoutListener(
+                object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+                    override fun onGlobalLayout() {
+                        if (scroll.viewTreeObserver.isAlive) {
+                            scroll.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                        }
+                        scroll.scrollTo(0, prevScrollY)
+                    }
+                }
+            )
         }
     }
 
@@ -1869,7 +1878,9 @@ render()
         tradeTrailViews.clear()
         tradeTimeViews.clear()
 
-        val running = positions.values.filter { it.status != "CLOSED" }
+        val running = positions.values.filter {
+            it.status != "CLOSED" && !it.status.startsWith("ERROR")
+        }
             .sortedByDescending { it.executionEpoch.takeIf { ep -> ep > 0L } ?: it.openedAtEpoch }
         if (running.isEmpty()) {
             val emptyCard = card()
@@ -1932,7 +1943,9 @@ render()
         })
         body.addView(space(8))
         val closed = positions.values.filter { it.status == "CLOSED" || it.status.startsWith("ERROR") }
-            .sortedByDescending { it.closedAt }
+            .sortedByDescending {
+                maxOf(it.closedAt, it.executionEpoch, it.openedAtEpoch)
+            }
         lastRenderedRunningCount = running.size
         lastRenderedClosedCount = closed.size
 
@@ -1949,7 +1962,11 @@ render()
                 hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
                 hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                 hc.addView(text("Executed: ${formatDateTime(p.executionEpoch)}", 11f, cyan))
-                hc.addView(text("Exited: ${formatDateTime(p.closedAt)}${if (p.exitPrice > 0.0) " @ ${formatPrice(p.symbol, p.exitPrice)}" else ""}", 11f, cyan))
+                val historyEndEpoch = p.closedAt.takeIf { it > 0L }
+                    ?: p.executionEpoch.takeIf { it > 0L }
+                    ?: p.openedAtEpoch
+                val historyEndLabel = if (p.status.startsWith("ERROR")) "Rejected" else "Exited"
+                hc.addView(text("$historyEndLabel: ${formatDateTime(historyEndEpoch)}${if (p.exitPrice > 0.0) " @ ${formatPrice(p.symbol, p.exitPrice)}" else ""}", 11f, cyan))
                 val auditLines = listOf(p.auditStage1Text, p.auditStage2Text, p.auditStage3Text, p.auditStage4Text, p.auditStage5Text).filter { it.isNotBlank() }
                 if (auditLines.isNotEmpty()) {
                     hc.addView(divider())
@@ -1984,7 +2001,9 @@ render()
         val ck = tradingDayKey.ifBlank { utcFmt.format(Date()) }
         val openBal = try { tradePrefs.getString("cycle_open_$ck", null)?.toDoubleOrNull() } catch (_: ClassCastException) { null } ?: tradePrefs.getFloat("cycle_open_$ck", dailyCapital.toFloat()).toDouble()
         val cycleClosedPl = positions.values.filter { it.status == "CLOSED" && it.closedAt > 0L && utcFmt.format(Date(it.closedAt * 1000L)) == ck }.sumOf { it.profit }
-        val cycleOpenPl = positions.values.filter { it.status != "CLOSED" }.sumOf { it.profit }
+        val cycleOpenPl = positions.values.filter {
+            it.status != "CLOSED" && !it.status.startsWith("ERROR")
+        }.sumOf { it.profit }
         tradeLedgerView?.text = buildString {
             appendLine("TRADING DATE: $ck")
             appendLine("DAILY STARTING CAPITAL: ${formatMoney(openBal, accountCurrency)}")
@@ -3390,4 +3409,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
