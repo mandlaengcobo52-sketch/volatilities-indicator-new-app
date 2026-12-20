@@ -163,7 +163,7 @@ class DerivConnectionService : Service() {
     ): DerivApiClient.Candle? {
         var confirmation: DerivApiClient.Candle? = null
         var missed = false
-        if (ob.touched && ob.touchedEpoch > 0L) {
+        if (ob.touched && ob.touchedEpoch > 0L && ob.touchedEpoch >= ob.identifiedEpoch) {
             val h1 = candlesByIndex[symbol].orEmpty().sortedBy { it.epoch }
             val closed = if (h1.size >= 2) h1.dropLast(1) else emptyList()
             val touchHourEpoch = (ob.touchedEpoch / 3600L) * 3600L
@@ -697,22 +697,23 @@ class DerivConnectionService : Service() {
                 it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
         val running = runningPos != null
-        val sweepLevel = (if (direction == "RISE") bullishSweepLevel[symbol] else bearishSweepLevel[symbol])
-            ?: ob?.h1SweepPrice ?: 0.0
-        val sweepEpoch = (if (direction == "RISE") bullishSweepTime[symbol] else bearishSweepTime[symbol])
-            ?: ob?.h1SweepEpoch ?: 0L
-        val chochLevel = (if (direction == "RISE") bullishChochLevel[symbol] else bearishChochLevel[symbol])
-            ?: ob?.h1ChochPrice ?: 0.0
-        val chochEpoch = (if (direction == "RISE") bullishChochTime[symbol] else bearishChochTime[symbol])
-            ?: ob?.h1ChochEpoch ?: 0L
+        val sweepLevel = ob?.h1SweepPrice?.takeIf { it > 0.0 }
+            ?: (if (direction == "RISE") bullishSweepLevel[symbol] else bearishSweepLevel[symbol]) ?: 0.0
+        val sweepEpoch = ob?.h1SweepEpoch?.takeIf { it > 0L }
+            ?: (if (direction == "RISE") bullishSweepTime[symbol] else bearishSweepTime[symbol]) ?: 0L
+        val chochLevel = ob?.h1ChochPrice?.takeIf { it > 0.0 }
+            ?: (if (direction == "RISE") bullishChochLevel[symbol] else bearishChochLevel[symbol]) ?: 0.0
+        val chochEpoch = ob?.h1ChochEpoch?.takeIf { it > 0L }
+            ?: (if (direction == "RISE") bullishChochTime[symbol] else bearishChochTime[symbol]) ?: 0L
+        val effectiveTouched = ob?.let { it.touched && it.touchedEpoch >= it.identifiedEpoch } == true
         val stage1 = running || ob != null || (sweepLevel > 0.0 && sweepEpoch > 0L)
         val stage2 = running || ob != null || (chochLevel > 0.0 && chochEpoch > 0L)
         val stage3 = running || ob != null
-        val stage4 = running || (ob != null && ob.touched)
+        val stage4 = running || effectiveTouched
         val stage5 = running
         val nowSec = System.currentTimeMillis() / 1000L
-        if (ob != null && ob.touched) refreshObConfirmation(symbol, ob, nowSec)
-        val entryDueEpoch = if (ob != null && ob.confirmationEpoch > 0L) ob.confirmationEpoch + 3600L else 0L
+        if (ob != null && effectiveTouched) refreshObConfirmation(symbol, ob, nowSec)
+        val entryDueEpoch = if (ob != null && effectiveTouched && ob.confirmationEpoch > 0L) ob.confirmationEpoch + 3600L else 0L
         return JSONObject()
             .put("direction", direction)
             .put("running", running)
@@ -729,11 +730,11 @@ class DerivConnectionService : Service() {
             .put("ob_high", ob?.high ?: 0.0)
             .put("origin_epoch", ob?.originEpoch ?: 0L)
             .put("identified_epoch", ob?.identifiedEpoch ?: 0L)
-            .put("touched", ob?.touched ?: false)
-            .put("touched_epoch", ob?.touchedEpoch ?: 0L)
-            .put("confirmation_epoch", ob?.confirmationEpoch ?: 0L)
-            .put("confirmation_close", ob?.confirmationClosePrice ?: 0.0)
-            .put("confirmation_missed", ob?.confirmationMissed ?: false)
+            .put("touched", effectiveTouched)
+            .put("touched_epoch", if (effectiveTouched) ob?.touchedEpoch ?: 0L else 0L)
+            .put("confirmation_epoch", if (effectiveTouched) ob?.confirmationEpoch ?: 0L else 0L)
+            .put("confirmation_close", if (effectiveTouched) ob?.confirmationClosePrice ?: 0.0 else 0.0)
+            .put("confirmation_missed", effectiveTouched && ob?.confirmationMissed == true)
             .put("entry_due_epoch", entryDueEpoch)
             .put(
                 "execution_text",
@@ -741,9 +742,9 @@ class DerivConnectionService : Service() {
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
                     entryDueEpoch > 0L && !autoTradingEnabled -> "READY · AUTO OFF"
                     entryDueEpoch > 0L -> "READY TO EXECUTE"
-                    ob != null && ob.touched && ob.confirmationMissed -> "MISSED · WAITING RETURN INSIDE OB"
-                    ob != null && ob.touched && direction == "RISE" -> "WAITING H1 CLOSE ABOVE OB"
-                    ob != null && ob.touched -> "WAITING H1 CLOSE BELOW OB"
+                    effectiveTouched && ob?.confirmationMissed == true -> "EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB"
+                    effectiveTouched && direction == "RISE" -> "WAITING H1 CLOSE ABOVE OB"
+                    effectiveTouched -> "WAITING H1 CLOSE BELOW OB"
                     else -> "WAITING"
                 }
             )
@@ -1810,7 +1811,7 @@ class DerivConnectionService : Service() {
                 val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                 reportInvalidation(
                     symbol,
-                    "$dirWord 1H OB ${ob.low}-${ob.high}",
+                    "$dirWord H1 OB ${ob.low}-${ob.high}",
                     "Order Block expired (>3 days after touch) without execution"
                 )
                 iterator.remove()
@@ -1826,7 +1827,7 @@ class DerivConnectionService : Service() {
                     ob.touchedCandleHigh = quote
                     ob.touchedCandleLow = quote
                     touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = nowSec
-                    obStatus[symbol] = "STAGE 4 ${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} 1H OB TOUCHED · WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB"
+                    obStatus[symbol] = "STAGE 4 ${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} H1 OB TOUCHED · WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB"
                     stateChanged = true
                 }
             }
@@ -2034,7 +2035,7 @@ class DerivConnectionService : Service() {
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
                     reportInvalidation(
                         symbol,
-                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "$dirWord H1 OB ${existing.low}-${existing.high}",
                         "Cancelled: newer opposite H1 CHoCH confirmed"
                     )
                     iter.remove()
@@ -2047,7 +2048,7 @@ class DerivConnectionService : Service() {
                     if (existing.h1SweepEpoch > 0L) invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
                     reportInvalidation(
                         symbol,
-                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "$dirWord H1 OB ${existing.low}-${existing.high}",
                         "Order Block expired (>3 days after touch) without execution"
                     )
                     iter.remove()
@@ -2066,7 +2067,7 @@ class DerivConnectionService : Service() {
                     val boundaryDesc = if (existing.direction == "RISE") "below OB low ${existing.low}" else "above OB high ${existing.high}"
                     reportInvalidation(
                         symbol,
-                        "$dirWord 1H OB ${existing.low}-${existing.high}",
+                        "$dirWord H1 OB ${existing.low}-${existing.high}",
                         "H1 candle closed at ${invalidatingCandle.close} ($boundaryDesc)"
                     )
                     iter.remove()
@@ -2278,7 +2279,7 @@ class DerivConnectionService : Service() {
                     val created = foundOb ?: continue
                     val createdDirWord = if (created.direction == "RISE") "BULLISH" else "BEARISH"
                     val createdStageLabel =
-                        "$createdDirWord 1H OB ${created.low}-${created.high}"
+                        "$createdDirWord H1 OB ${created.low}-${created.high}"
                     if (wasInvalidationNotified("$symbol|$createdStageLabel")) continue
                     if (existingInvalidationNotificationShown(createdStageLabel)) {
                         rememberInvalidationNotification("$symbol|$createdStageLabel")
@@ -2320,9 +2321,9 @@ class DerivConnectionService : Service() {
                 val hasBull = bullishOrderBlocks.containsKey(symbol)
                 val hasBear = bearishOrderBlocks.containsKey(symbol)
                 obStatus[symbol] = when {
-hasBull && hasBear -> "SMC ACTIVE · BULLISH & BEARISH 1H OBs ARMED"
-hasBull -> "STAGE 1–3 CONFIRMED · BULLISH REVERSAL 1H OB ARMED"
-hasBear -> "STAGE 1–3 CONFIRMED · BEARISH REVERSAL 1H OB ARMED"
+hasBull && hasBear -> "SMC ACTIVE · BULLISH & BEARISH H1 OBs ARMED"
+hasBull -> "STAGE 1–3 CONFIRMED · BULLISH REVERSAL H1 OB ARMED"
+hasBear -> "STAGE 1–3 CONFIRMED · BEARISH REVERSAL H1 OB ARMED"
 else -> "SCANNING SMC H1 STRUCTURE"
 }
 freshChochDirection.remove(symbol)
@@ -2416,7 +2417,7 @@ saveOrderBlockState(symbol)
                     ob.touchedCandleHigh = m15Touch.high
                     ob.touchedCandleLow = m15Touch.low
                     touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = m15Touch.epoch
-                    obStatus[symbol] = "STAGE 4 ${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} 1H OB TOUCHED · WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB"
+                    obStatus[symbol] = "STAGE 4 ${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} H1 OB TOUCHED · WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB"
                     anyStateChanged = true
                 }
             }
@@ -2440,8 +2441,8 @@ saveOrderBlockState(symbol)
             val outsideWord = if (ob.direction == "RISE") "ABOVE" else "BELOW"
             obStatus[symbol] = when {
                 confirmation != null -> "STAGE 5 $dirWord H1 CLOSED $outsideWord OB · ${if (autoTradingEnabled) "EXECUTING" else "READY · AUTO OFF"}"
-                ob.confirmationMissed -> "STAGE 4 $dirWord CONFIRMATION MISSED · WAITING RETURN INSIDE OB"
-                else -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING H1 CLOSE $outsideWord OB"
+                ob.confirmationMissed -> "STAGE 5 $dirWord EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB"
+                else -> "STAGE 4 $dirWord H1 OB TOUCHED · WAITING H1 CLOSE $outsideWord OB"
             }
 
             if (confirmation != null) {
@@ -2532,10 +2533,10 @@ saveOrderBlockState(symbol)
             positions.values.firstOrNull { it.originalId == originalId }?.apply {
                 initialStake = stake
                 originalSignalDirection = ob.direction
-                auditStage1Text = "1. $dirWord 24H LIQUIDITY SWEEP H1 @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
+                auditStage1Text = "1. $dirWord H1 24H LIQUIDITY SWEEP @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
                 auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
-                auditStage3Text = "3. $dirWord 1H OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
-                auditStage4Text = "4. $dirWord TOUCH 1H OB (${ts(ob.touchedEpoch)})"
+                auditStage3Text = "3. $dirWord H1 OB ${ob.low}-${ob.high} (${ts(ob.originEpoch)})"
+                auditStage4Text = "4. $dirWord TOUCH H1 OB (${ts(ob.touchedEpoch)})"
                 auditStage5Text = "5. $dirWord EXECUTION AFTER H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB @ $confirmationClose (${ts(entryDueEpoch)})"
             }
             ob.consumed = true
@@ -3212,4 +3213,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
