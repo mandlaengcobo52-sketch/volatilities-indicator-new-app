@@ -2313,14 +2313,20 @@ render()
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            // Original and every pyramid leg use the same trigger.
+            // Original and every pyramid leg use the same progressive ladder.
             val triggerLabel = "+30.0%"
-                if (p.trailingActivated) {
+                if (p.basketClosePending && p.basketCloseAtMarket) {
+                    setTextColor(red)
+                    text = "Basket Exit: PENDING · Closing with original"
+                } else if (p.basketClosePending) {
+                    setTextColor(red)
+                    text = "Profit Protection: EXIT TRIGGERED · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}"
+                } else if (p.trailingActivated) {
                     setTextColor(green)
-                    text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
+                    text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
                 } else {
                     setTextColor(yellow)
-                    text = "Trailing Stop: ON · Waiting trigger at $triggerLabel profit"
+                    text = "Profit Protection: ON · Waiting trigger at $triggerLabel profit"
                 }
             }
         }
@@ -2343,7 +2349,7 @@ render()
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB → 1H touch → 15M OB → 15M touch") {})
-sCard.addView(settingRow("Trailing Stop", "ON · Original & pyramids: +30% protect +10% · +60% protect +30% · +90% close · Pyramids at original +30% and +60%") {})
+sCard.addView(settingRow("Profit Protection", "ON · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramids at original +30%/+60% and close with original") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -3681,4 +3687,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
