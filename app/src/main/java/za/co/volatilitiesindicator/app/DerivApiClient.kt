@@ -551,7 +551,7 @@ class DerivApiClient(
                         candleRequestSymbols[h1ReqId] = symbol
                         webSocket.send(JSONObject().apply {
                             put("ticks_history", symbol)
-                            put("count", 500)
+                            put("count", 1000)
                             put("end", "latest")
                             put("style", "candles")
                             put("granularity", 3600)
@@ -563,7 +563,7 @@ class DerivApiClient(
                         m15CandleRequestSymbols[m15ReqId] = symbol
                         webSocket.send(JSONObject().apply {
                             put("ticks_history", symbol)
-                            put("count", 500)
+                            put("count", 1000)
                             put("end", "latest")
                             put("style", "candles")
                             put("granularity", 900)
@@ -790,7 +790,7 @@ class DerivApiClient(
                     candleRequestSymbols[h1ReqId] = symbol
                     socket.send(JSONObject().apply {
                         put("ticks_history", symbol)
-                        put("count", 500)
+                        put("count", 1000)
                         put("end", "latest")
                         put("style", "candles")
                         put("granularity", 3600)
@@ -803,7 +803,7 @@ class DerivApiClient(
                     m15CandleRequestSymbols[m15ReqId] = symbol
                     socket.send(JSONObject().apply {
                         put("ticks_history", symbol)
-                        put("count", 500)
+                        put("count", 1000)
                         put("end", "latest")
                         put("style", "candles")
                         put("granularity", 900)
