@@ -1499,31 +1499,38 @@ render()
         val bearS5 = bearRunning
         val bearEntryDue = if (bearOb != null && bearTouched && bearOb.confirmationEpoch > 0L) bearOb.confirmationEpoch + 3600L else 0L
         val nowSec = System.currentTimeMillis() / 1000L
-        val bullReady = bullEntryDue > 0L && nowSec >= bullEntryDue && nowSec <= bullEntryDue + 900L
-        val bearReady = bearEntryDue > 0L && nowSec >= bearEntryDue && nowSec <= bearEntryDue + 900L
+        val bullReady = bullEntryDue > 0L && nowSec >= bullEntryDue && nowSec <= bullEntryDue + (6L * 3600L)
+        val bearReady = bearEntryDue > 0L && nowSec >= bearEntryDue && nowSec <= bearEntryDue + (6L * 3600L)
+        val bullLateReady = bullReady && nowSec > bullEntryDue + 900L
+        val bearLateReady = bearReady && nowSec > bearEntryDue + 900L
         val bullMissed = bullTouched && bullOb?.confirmationMissed == true
         val bearMissed = bearTouched && bearOb?.confirmationMissed == true
-        fun sideStateLabel(running: Boolean, ob: OrderBlockState?, touched: Boolean, missed: Boolean, s1: Boolean, s2: Boolean): String = when {
+        fun sideStateLabel(running: Boolean, ob: OrderBlockState?, touched: Boolean, missed: Boolean, ready: Boolean, s1: Boolean, s2: Boolean): String = when {
             running -> "RUNNING"
-            missed -> "STAGE 5 EXECUTION MISSED"
+            missed -> "STAGE 5 EXECUTION EXPIRED AFTER 6H"
+            ready -> "STAGE 5 READY · 6H WINDOW"
             touched -> "OB TOUCHED · WAITING H1 CLOSE"
-            ob != null -> "OB ARMED · WAITING TOUCH"
+            ob != null -> "UNMITIGATED OB ARMED · WAITING TOUCH"
             s2 -> "CHoCH CONFIRMED · WAITING OB"
             s1 -> "SWEEP CONFIRMED · WAITING CHoCH"
             else -> "WAITING SWEEP"
         }
-        val bullState = sideStateLabel(bullRunning, bullOb, bullTouched, bullMissed, bullS1, bullS2)
-        val bearState = sideStateLabel(bearRunning, bearOb, bearTouched, bearMissed, bearS1, bearS2)
+        val bullState = sideStateLabel(bullRunning, bullOb, bullTouched, bullMissed, bullReady, bullS1, bullS2)
+        val bearState = sideStateLabel(bearRunning, bearOb, bearTouched, bearMissed, bearReady, bearS1, bearS2)
 
         val masterDecision = when {
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
+            bullReady && !autoTradingEnabled -> "STAGE 5 BULLISH READY · AUTO OFF · EXECUTE BEFORE 6H EXPIRY"
+            bearReady && !autoTradingEnabled -> "STAGE 5 BEARISH READY · AUTO OFF · EXECUTE BEFORE 6H EXPIRY"
+            bullLateReady -> "STAGE 5 BULLISH CONFIRMATION WITHIN 6H · EXECUTING RISE"
+            bearLateReady -> "STAGE 5 BEARISH CONFIRMATION WITHIN 6H · EXECUTING FALL"
             bullReady -> "STAGE 5 BULLISH H1 CLOSED ABOVE OB · EXECUTING RISE"
             bearReady -> "STAGE 5 BEARISH H1 CLOSED BELOW OB · EXECUTING FALL"
-            bullMissed && bearMissed -> "STAGE 5 BOTH EXECUTIONS MISSED · WAITING H1 CLOSE BACK INSIDE OB"
-            bullMissed && bearS4 -> "STAGE 5 BULLISH EXECUTION MISSED · BEARISH OB TOUCHED"
-            bearMissed && bullS4 -> "STAGE 5 BEARISH EXECUTION MISSED · BULLISH OB TOUCHED"
-            bullMissed -> "STAGE 5 BULLISH EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB"
-            bearMissed -> "STAGE 5 BEARISH EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB"
+            bullMissed && bearMissed -> "STAGE 5 BOTH EXECUTIONS EXPIRED AFTER 6H"
+            bullMissed && bearS4 -> "STAGE 5 BULLISH EXECUTION EXPIRED AFTER 6H · BEARISH OB TOUCHED"
+            bearMissed && bullS4 -> "STAGE 5 BEARISH EXECUTION EXPIRED AFTER 6H · BULLISH OB TOUCHED"
+            bullMissed -> "STAGE 5 BULLISH EXECUTION EXPIRED AFTER 6H"
+            bearMissed -> "STAGE 5 BEARISH EXECUTION EXPIRED AFTER 6H"
             bullS4 && bearS4 -> "STAGE 4 BOTH H1 OBs TOUCHED · WAITING H1 CLOSE OUTSIDE OB"
             bullS4 -> "STAGE 4 BULLISH H1 OB TOUCHED · WAITING H1 CLOSE ABOVE OB"
             bearS4 -> "STAGE 4 BEARISH H1 OB TOUCHED · WAITING H1 CLOSE BELOW OB"
@@ -1577,7 +1584,7 @@ render()
                 "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2 && chochLvl > 0.0 && chochEp > 0L) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else if (s2) "CONFIRMED" else "WAITING"}" to s2,
                 "3. H1 ORDER BLOCK [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (${formatDateTime(ob.originEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
                 "4. TOUCH H1 OB [${if (s4) "✓" else " "}] ${if (effectiveTouched && ob != null) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s4,
-                "5. EXECUTION [${if (isRunningSide) "✓" else " "}] ${if (isRunningSide) "RUNNING (${formatStake(runningPos!!.stake)})" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L && !autoTradingEnabled) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · AUTO OFF" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY TO EXECUTE" else if (effectiveTouched && ob?.confirmationMissed == true) "EXECUTION MISSED · WAITING H1 CLOSE BACK INSIDE OB" else if (effectiveTouched && ob != null) "WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB" else "WAITING"}" to isRunningSide
+                "5. EXECUTION [${if (isRunningSide) "✓" else " "}] ${if (isRunningSide) "RUNNING (${formatStake(runningPos!!.stake)})" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L && !autoTradingEnabled) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · AUTO OFF · EXECUTE BEFORE ${formatDateTime(ob.confirmationEpoch + 25200L)}" else if (effectiveTouched && ob != null && ob.confirmationEpoch > 0L) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · EXECUTE BEFORE ${formatDateTime(ob.confirmationEpoch + 25200L)}" else if (effectiveTouched && ob?.confirmationMissed == true) ${if (ob != null && ob.confirmationMissedEpoch > 0L) "EXECUTION EXPIRED AFTER 6H · ${formatDateTime(ob.confirmationMissedEpoch + 21600L)}" else "EXECUTION EXPIRED AFTER 6H"} else if (effectiveTouched && ob != null) "WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB" else "WAITING"}" to isRunningSide
             )
 
             stageLines.forEach { (txt, done) ->
