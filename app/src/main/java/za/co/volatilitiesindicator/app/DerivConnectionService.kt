@@ -255,6 +255,8 @@ class DerivConnectionService : Service() {
         var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0,
         var trailingCloseAttempts: Int = 0,
+        var basketClosePending: Boolean = false,
+        var basketCloseAtMarket: Boolean = false,
         var scale20Triggered: Boolean = false,
         var scale30Triggered: Boolean = false,
         var scale40Triggered: Boolean = false,
@@ -879,6 +881,8 @@ class DerivConnectionService : Service() {
                             .put("trailing_activated", p.trailingActivated)
                             .put("trailing_peak_percent", p.trailingPeakPercent)
                             .put("trailing_stop_percent", p.trailingStopPercent)
+                            .put("basket_close_pending", p.basketClosePending)
+                            .put("basket_close_at_market", p.basketCloseAtMarket)
                             .put("audit_stage1", p.auditStage1Text)
                             .put("audit_stage2", p.auditStage2Text)
                             .put("audit_stage3", p.auditStage3Text)
@@ -1214,7 +1218,7 @@ class DerivConnectionService : Service() {
         }
     }
         // =========================================================================
-    // TRADE DATA & STEPPED TRAILING STOP (+20% / +60% / +10%, NO STOP LOSS)
+    // TRADE DATA & PROGRESSIVE PROFIT PROTECTION (ROOM SHRINKS AS PROFIT GROWS)
     // =========================================================================
     private fun deriveContractDirection(contract: JSONObject): String? {
         val contractType = contract.optString("contract_type", "").uppercase(Locale.US)
@@ -1273,6 +1277,10 @@ class DerivConnectionService : Service() {
                         failedPosition.canSell = false
                     }
                     failedPosition.trailingClosePending = false
+                    if (failedPosition.contractId <= 0L) {
+                        failedPosition.basketClosePending = false
+                        failedPosition.basketCloseAtMarket = false
+                    }
                     if (wasTrailingClose) {
                         failedPosition.trailingCloseRejected = true
                     }
@@ -1289,6 +1297,21 @@ class DerivConnectionService : Service() {
                 val proposalObj = json.optJSONObject("proposal")
                 val proposalId = proposalObj?.optString("id", "").orEmpty()
                 val position = positions[localId] ?: return
+                if (position.basketClosePending && position.contractId <= 0L) {
+                    position.status = "CLOSED"
+                    position.closedAt = System.currentTimeMillis() / 1000L
+                    position.canSell = false
+                    position.trailingClosePending = false
+                    position.basketClosePending = false
+                    position.basketCloseAtMarket = false
+                    position.profit = 0.0
+                    if (!position.auditStage1Text.contains("BASKET EXIT BEFORE BUY")) {
+                        position.auditStage1Text =
+                            (position.auditStage1Text + " · BASKET EXIT BEFORE BUY").trim(' ', '·')
+                    }
+                    savePositions()
+                    return
+                }
                 if (proposalId.isBlank() || proposalObj == null) {
                     position.status = "ERROR: Proposal failed"
                     position.closedAt = System.currentTimeMillis() / 1000L
@@ -1417,6 +1440,8 @@ class DerivConnectionService : Service() {
                     closingPosition.canSell = false
                     closingPosition.trailingClosePending = false
                     closingPosition.trailingCloseRejected = false
+                    closingPosition.basketClosePending = false
+                    closingPosition.basketCloseAtMarket = false
                     closingPosition.closedAt = System.currentTimeMillis() / 1000L
                     notifyTradeClosed(closingPosition)
                 }
@@ -1600,6 +1625,8 @@ class DerivConnectionService : Service() {
             position.canSell = false
             position.trailingClosePending = false
             position.trailingCloseRejected = false
+            position.basketClosePending = false
+            position.basketCloseAtMarket = false
             val exitSpot = contract.optDouble("exit_tick", contract.optDouble("current_spot", 0.0))
             if (exitSpot.isFinite() && exitSpot > 0.0) position.exitPrice = exitSpot
             position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
@@ -1621,11 +1648,18 @@ class DerivConnectionService : Service() {
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
-    // Trade management rule for ORIGINAL and every pyramid leg:
-    //   peak/current +30% -> trailing floor +10%
-    //   peak/current +60% -> trailing floor +30%
-    //   peak/current +90% -> close (handled in evaluateContractTrailingStop)
+    // Progressive profit-protection rule for ORIGINAL and every pyramid leg.
+    // Room is larger while profit is developing and smaller when substantial
+    // profit is already available and little upside remains:
+    //   peak +30% -> floor +15%   peak +45% -> floor +30%
+    //   peak +60% -> floor +45%   peak +75% -> floor +65%
+    //   peak +85% -> floor +75%   peak +90% -> close
+    // Between those anchors the floor moves in 1-point steps: 15 points of
+    // room below +75% peak, then 10 points of room from +75% to +90%.
     // Pyramid legs execute only when the ORIGINAL reaches +30% and +60%.
+    // When the ORIGINAL reaches its floor or +90%, its pyramid legs close as
+    // one basket instead of being left exposed. A pyramid reaching its own
+    // floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
@@ -1639,14 +1673,75 @@ class DerivConnectionService : Service() {
         }
         return when {
             peakPercent >= 90.0 -> 90.0
-            peakPercent >= 60.0 -> 30.0
-            peakPercent >= 30.0 -> 10.0
+            peakPercent >= 75.0 -> floor(peakPercent - 10.0)
+            peakPercent >= 30.0 -> floor(peakPercent - 15.0)
             else -> 0.0
         }
     }
 
+    private fun requestPositionClose(position: Position, minimumPayout: Double): Boolean {
+        if (position.status == "CLOSED" || position.status.startsWith("ERROR")) return false
+        if (position.contractId <= 0L || !position.canSell || position.trailingClosePending) return false
+
+        position.trailingCloseAttempts += 1
+        position.trailingClosePending = true
+        position.trailingCloseFloorPrice = minimumPayout
+        position.status = "CLOSING"
+        savePositions()
+
+        val req = ++requestCounter
+        pendingRequests[req] = position.localId
+        val sent = client.send(
+            JSONObject()
+                .put("sell", position.contractId)
+                .put("price", minimumPayout)
+                .put("req_id", req)
+        )
+        if (!sent) {
+            pendingRequests.remove(req)
+            position.trailingClosePending = false
+            position.trailingCloseRejected = true
+            position.status = "OPEN"
+            savePositions()
+            return false
+        }
+        return true
+    }
+
+    private fun requestBasketLegClose(position: Position) {
+        if (position.status == "CLOSED" || position.status.startsWith("ERROR")) return
+
+        // Latch the basket decision. If the pyramid has not been bought yet,
+        // the proposal/contracts handlers stop it before buy. If the buy is
+        // already in flight or the contract is not sellable yet, the next
+        // open-contract update completes the exit.
+        position.basketClosePending = true
+        position.basketCloseAtMarket = true
+
+        if (position.contractId > 0L && position.canSell && !position.trailingClosePending) {
+            requestPositionClose(position, 0.0)
+        } else {
+            savePositions()
+        }
+    }
+
+    private fun closePyramidBasket(original: Position) {
+        val parentOriginalId = original.originalId.ifBlank { original.localId }
+        positions.values
+            .filter { sibling ->
+                sibling.localId != original.localId &&
+                    sibling.originalId == parentOriginalId &&
+                    sibling.role.startsWith("SCALE_") &&
+                    sibling.status != "CLOSED" &&
+                    !sibling.status.startsWith("ERROR")
+            }
+            .sortedBy { it.role }
+            .forEach { requestBasketLegClose(it) }
+    }
+
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
+        if (!currentPercent.isFinite() || currentPercent >= 90.0 || position.basketClosePending) return
         if (!canOpenNewTradeByPolicy()) return
         val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake + reservedStake()) return
@@ -1681,11 +1776,21 @@ class DerivConnectionService : Service() {
 
         // Two pyramid legs, each 1%: first at ORIGINAL +30%, second at
         // ORIGINAL +60%. Together with the 1% original, maximum planned
-        // exposure is 3%.
-        val legs = listOf(
-            Triple(30.0, "SCALE_30", position.scale30Triggered),
-            Triple(60.0, "SCALE_60", position.scale60Triggered)
-        )
+        // exposure is 3%. If profit jumps straight through +60% before the
+        // first leg exists, open only the +60% leg at that price; do not add
+        // both pyramids in the same update.
+        val jumpStraightToScale60 = currentPercent >= 60.0 &&
+            existingPyramidRoles.isEmpty() &&
+            !position.scale30Triggered &&
+            !position.scale60Triggered
+        val legs = if (jumpStraightToScale60) {
+            listOf(Triple(60.0, "SCALE_60", false))
+        } else {
+            listOf(
+                Triple(30.0, "SCALE_30", position.scale30Triggered),
+                Triple(60.0, "SCALE_60", position.scale60Triggered)
+            )
+        }
         for ((triggerPct, role, alreadyTriggered) in legs) {
             if (currentPercent < triggerPct) continue
             val existingLeg = role in existingPyramidRoles
@@ -1718,7 +1823,10 @@ class DerivConnectionService : Service() {
                 pyramidCount += 1
                 when (role) {
                     "SCALE_30" -> position.scale30Triggered = true
-                    "SCALE_60" -> position.scale60Triggered = true
+                    "SCALE_60" -> {
+                        position.scale60Triggered = true
+                        if (jumpStraightToScale60) position.scale30Triggered = true
+                    }
                 }
                 positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == role }?.apply {
                     direction = lockedDirection
@@ -1743,97 +1851,115 @@ class DerivConnectionService : Service() {
         val currentPercent = (position.profit / position.stake) * 100.0
         if (!currentPercent.isFinite()) return
 
-        // Pyramids are new contracts, so do not block them merely because the
-        // original is not yet valid to sell or is inside the 5-second
-        // trailing-close age guard. First pyramid at ORIGINAL +30%, second
-        // at ORIGINAL +60%.
-        if (position.profit > 0.0 && position.role == "ORIGINAL") {
-            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
-        }
-
-        if (!position.canSell) return
-        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
-
         val isEndsOutside = isEndsOutsidePosition(position)
         val hardTpTriggerPct = if (isEndsOutside) 57.0 else 90.0
         val hardTpFloorPct = if (isEndsOutside) 54.0 else 90.0
+        val wasActivated = position.trailingActivated
+        val oldPeakPercent = position.trailingPeakPercent
+        val oldStopPercent = position.trailingStopPercent
         val peakPercent = maxOf(position.trailingPeakPercent, currentPercent)
 
-        // +90% close for ORIGINAL and pyramids. Peak is used as well as
-        // current profit so a missed +90% touch still closes when selling
-        // becomes available.
-        if (peakPercent >= hardTpTriggerPct && (!isEndsOutside || position.profit > 0.0)) {
+        // Record peak and floor even when the contract is not sellable yet.
+        // Otherwise a move to +30%/+60% and reversal before sell becomes
+        // available would lose the protection that was already earned.
+        if (peakPercent >= trailingActivationPercent(position.role, isEndsOutside)) {
+            position.trailingActivated = true
+            if (currentPercent > position.trailingPeakPercent) {
+                position.trailingPeakPercent = currentPercent
+                if (!position.basketClosePending) {
+                    position.trailingCloseRejected = false
+                    position.trailingCloseAttempts = 0
+                }
+            } else if (position.trailingPeakPercent < peakPercent) {
+                position.trailingPeakPercent = peakPercent
+            }
+            position.trailingStopPercent = trailingProtectionPercent(
+                position.trailingPeakPercent,
+                position.role,
+                isEndsOutside
+            )
+        }
+
+        val hardExit = peakPercent >= hardTpTriggerPct &&
+            (!isEndsOutside || position.profit > 0.0)
+        if (hardExit) {
             position.trailingActivated = true
             position.trailingPeakPercent = peakPercent
             position.trailingStopPercent = hardTpFloorPct
-            position.trailingCloseAttempts += 1
-            position.trailingClosePending = true
-            position.status = "CLOSING"
-            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3
-            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * (1.0 + (hardTpFloorPct / 100.0)))
-            position.trailingCloseFloorPrice = minimumPayout
-            savePositions()
-            val req = ++requestCounter
-            pendingRequests[req] = position.localId
-            if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
-                pendingRequests.remove(req)
-                position.trailingClosePending = false
-                position.status = "OPEN"
+        }
+        val floorExit = position.trailingActivated &&
+            peakPercent >= trailingActivationPercent(position.role, isEndsOutside) &&
+            currentPercent <= position.trailingStopPercent &&
+            currentPercent < peakPercent
+
+        // Latch the exit once the floor or hard target is reached. A later
+        // recovery does not cancel a stop that has already triggered.
+        if ((hardExit || floorExit) && !position.basketClosePending) {
+            position.basketClosePending = true
+            position.basketCloseAtMarket = false
+            if (position.role == "ORIGINAL" && !isEndsOutside) {
+                closePyramidBasket(position)
+            }
+        }
+
+        // Pyramids are new contracts, so do not block them merely because the
+        // original is not yet valid to sell or is inside the 5-second
+        // trailing-close age guard. They are blocked once an exit has latched
+        // or the original has reached the +90% hard close.
+        if (!position.basketClosePending &&
+            position.profit > 0.0 &&
+            position.role == "ORIGINAL"
+        ) {
+            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
+        }
+
+        if (!position.basketClosePending) {
+            if (position.trailingActivated != wasActivated ||
+                position.trailingPeakPercent != oldPeakPercent ||
+                position.trailingStopPercent != oldStopPercent
+            ) {
                 savePositions()
             }
             return
         }
 
-        val wasActivated = position.trailingActivated
-        val oldPeakPercent = position.trailingPeakPercent
-        val oldStopPercent = position.trailingStopPercent
-
-        // Activate from peak, not only current profit: if price reached
-        // +30%/+60% while selling was unavailable and then fell back, the
-        // +10%/+30% floor still applies.
-        if (peakPercent < trailingActivationPercent(position.role, isEndsOutside)) return
-        position.trailingActivated = true
-        if (currentPercent > position.trailingPeakPercent) {
-            position.trailingPeakPercent = currentPercent
-            position.trailingCloseRejected = false
-            position.trailingCloseAttempts = 0
-        } else if (position.trailingPeakPercent < peakPercent) {
-            position.trailingPeakPercent = peakPercent
-        }
-        position.trailingStopPercent = trailingProtectionPercent(
-            position.trailingPeakPercent,
-            position.role,
-            isEndsOutside
-        )
-        if (!wasActivated ||
-            position.trailingPeakPercent != oldPeakPercent ||
-            position.trailingStopPercent != oldStopPercent
-        ) {
-            savePositions()
-        }
-
-        if (currentPercent <= position.trailingStopPercent &&
-            currentPercent < position.trailingPeakPercent) {
-            position.trailingCloseAttempts += 1
-            position.trailingClosePending = true
-            position.status = "CLOSING"
-            val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3 || position.trailingStopPercent <= 0.0
-            // Close is triggered at the exact protected floor. The sell
-            // request allows 2% tolerance so Deriv does not reject it while
-            // price is moving through the floor.
-            val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(0.0)
-            val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
-            position.trailingCloseFloorPrice = minimumPayout
-            savePositions()
-            val req = ++requestCounter
-            pendingRequests[req] = position.localId
-            if (!client.send(JSONObject().put("sell", position.contractId).put("price", minimumPayout).put("req_id", req))) {
-                pendingRequests.remove(req)
-                position.trailingClosePending = false
-                position.status = "OPEN"
+        // A basket leg closes at market because the original has already made
+        // the exit decision. Its own floor no longer applies.
+        if (position.basketCloseAtMarket) {
+            if (position.canSell) {
+                requestPositionClose(position, 0.0)
+            } else {
                 savePositions()
             }
+            return
         }
+
+        if (!position.canSell) {
+            savePositions()
+            return
+        }
+        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) {
+            savePositions()
+            return
+        }
+
+        val useMarketFallback = position.trailingCloseRejected ||
+            position.trailingCloseAttempts + 1 >= 3 ||
+            position.trailingStopPercent <= 0.0
+        // The close triggers at the protected floor. Allow only 0.5 point of
+        // sell-price tolerance for movement while the request is in flight;
+        // the old 2-point tolerance surrendered too much of the floor.
+        val protectedFloorPercent = if (hardExit && !isEndsOutside) {
+            hardTpFloorPct
+        } else {
+            (position.trailingStopPercent - 0.5).coerceAtLeast(0.0)
+        }
+        val minimumPayout = if (useMarketFallback) {
+            0.0
+        } else {
+            roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
+        }
+        requestPositionClose(position, minimumPayout)
     }
 
     fun closeRunningPosition(localId: String): Boolean {
@@ -3168,6 +3294,21 @@ class DerivConnectionService : Service() {
     private fun handleContractsFor(json: JSONObject, localId: String) {
         val position = positions[localId] ?: return
         if (position.contractId > 0L || position.status == "CLOSED" || position.status.startsWith("ERROR")) return
+        if (position.basketClosePending) {
+            position.status = "CLOSED"
+            position.closedAt = System.currentTimeMillis() / 1000L
+            position.canSell = false
+            position.trailingClosePending = false
+            position.basketClosePending = false
+            position.basketCloseAtMarket = false
+            position.profit = 0.0
+            if (!position.auditStage1Text.contains("BASKET EXIT BEFORE BUY")) {
+                position.auditStage1Text =
+                    (position.auditStage1Text + " · BASKET EXIT BEFORE BUY").trim(' ', '·')
+            }
+            savePositions()
+            return
+        }
         val available = json.optJSONObject("contracts_for")?.optJSONArray("available")
         var chosenMin = 0L
         var chosenMax = 0L
@@ -3599,6 +3740,8 @@ class DerivConnectionService : Service() {
                 .put("trailingCloseRejected", p.trailingCloseRejected)
                 .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice)
                 .put("trailingCloseAttempts", p.trailingCloseAttempts)
+                .put("basketClosePending", p.basketClosePending)
+                .put("basketCloseAtMarket", p.basketCloseAtMarket)
                 .put("scale20Triggered", p.scale20Triggered)
                 .put("scale30Triggered", p.scale30Triggered)
                 .put("scale40Triggered", p.scale40Triggered)
@@ -3660,6 +3803,8 @@ class DerivConnectionService : Service() {
 trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
 trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
 trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
+basketClosePending = o.optBoolean("basketClosePending", false)
+basketCloseAtMarket = o.optBoolean("basketCloseAtMarket", false)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
 scale30Triggered = o.optBoolean("scale30Triggered", false)
 scale40Triggered = o.optBoolean("scale40Triggered", false)
@@ -3964,4 +4109,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
