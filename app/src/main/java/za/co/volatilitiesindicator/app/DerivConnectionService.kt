@@ -679,14 +679,20 @@ class DerivConnectionService : Service() {
                 it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
         val running = runningPos != null
-        val sweepLevel = (if (direction == "RISE") bullishSweepLevel[symbol] else bearishSweepLevel[symbol])
-            ?: ob?.h1SweepPrice ?: 0.0
-        val sweepEpoch = (if (direction == "RISE") bullishSweepTime[symbol] else bearishSweepTime[symbol])
-            ?: ob?.h1SweepEpoch ?: 0L
-        val chochLevel = (if (direction == "RISE") bullishChochLevel[symbol] else bearishChochLevel[symbol])
-            ?: ob?.h1ChochPrice ?: 0.0
-        val chochEpoch = (if (direction == "RISE") bullishChochTime[symbol] else bearishChochTime[symbol])
-            ?: ob?.h1ChochEpoch ?: 0L
+        // The pipeline must describe one setup only: the selected OB and
+        // that OB's own sweep/CHoCH. Do not mix in a different sweep.
+        val sweepLevel = ob?.h1SweepPrice?.takeIf { it > 0.0 }
+            ?: (if (direction == "RISE") bullishSweepLevel[symbol] else bearishSweepLevel[symbol])
+            ?: 0.0
+        val sweepEpoch = ob?.h1SweepEpoch?.takeIf { it > 0L }
+            ?: (if (direction == "RISE") bullishSweepTime[symbol] else bearishSweepTime[symbol])
+            ?: 0L
+        val chochLevel = ob?.h1ChochPrice?.takeIf { it > 0.0 }
+            ?: (if (direction == "RISE") bullishChochLevel[symbol] else bearishChochLevel[symbol])
+            ?: 0.0
+        val chochEpoch = ob?.h1ChochEpoch?.takeIf { it > 0L }
+            ?: (if (direction == "RISE") bullishChochTime[symbol] else bearishChochTime[symbol])
+            ?: 0L
         val nowSec = System.currentTimeMillis() / 1000L
         val executionReady = ob != null && m15ExecutionReady(ob, nowSec)
         val executionWindowEndsEpoch = if (ob != null && hasValidM15OrderBlock(ob)) {
@@ -2115,15 +2121,17 @@ class DerivConnectionService : Service() {
         direction: String?,
         nowSec: Long
     ): OrderBlockState? {
+        // Current setup rule: the latest valid 1H OB for the side governs
+        // the pipeline and execution. Older OBs remain in the active list,
+        // but an older advanced setup must not be presented or executed as
+        // the current setup after a newer OB has been identified. This also
+        // keeps the pipeline aligned with the latest OB drawn on the chart.
         return list
             .filter { isValidH1OrderBlock(it, nowSec) && (direction == null || it.direction == direction) }
             .maxWithOrNull(
-                compareBy<OrderBlockState> { orderBlockStageRank(it, nowSec) }
-                    .thenBy { it.m15ConfirmationEpoch }
-                    .thenBy { it.m15ObTouchEpoch }
-                    .thenBy { it.entryObIdentifiedEpoch }
-                    .thenBy { it.touchedEpoch }
-                    .thenBy { it.identifiedEpoch }
+                compareBy<OrderBlockState> { it.identifiedEpoch }
+                    .thenBy { it.originEpoch }
+                    .thenBy { it.h1SweepEpoch }
             )
     }
 
@@ -3093,7 +3101,13 @@ class DerivConnectionService : Service() {
         // the 15M OB must be identified within 8 hours after that expiry;
         // a later 15M touch candle must expire beyond the 15M OB within
         // 3 hours after 15M identification. No Ends Outside trade is submitted.
-        val readyCandidates = activeList
+        // Only the latest valid OB on each side can execute. An older OB
+        // that reached Stage 5/6 before a newer OB was identified is
+        // superseded for execution, even though it remains in the list.
+        val readyCandidates = listOfNotNull(
+            primaryOrderBlock(activeList, "RISE", nowSec),
+            primaryOrderBlock(activeList, "FALL", nowSec)
+        )
             .filter { m15ExecutionReady(it, nowSec) }
             .sortedByDescending { it.m15ConfirmationEpoch }
         if (readyCandidates.isEmpty()) return
