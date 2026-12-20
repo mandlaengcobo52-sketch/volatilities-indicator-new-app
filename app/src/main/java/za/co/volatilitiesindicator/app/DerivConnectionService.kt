@@ -103,6 +103,10 @@ class DerivConnectionService : Service() {
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val h1ObWindowSec = 8L * 3600L
     private val m15ObWindowSec = 3L * 3600L
+    // The 3H window is for the 15M CHoCH to occur. Once that candle
+    // completes, execution must follow immediately; two minutes is only
+    // a data/proposal grace period, not a late-entry window.
+    private val m15ExecutionGraceSec = 120L
     val h1MarketStructure = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val h1SweepLevel = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val h1SweepTime = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -696,7 +700,14 @@ class DerivConnectionService : Service() {
         val nowSec = System.currentTimeMillis() / 1000L
         val executionReady = ob != null && m15ExecutionReady(ob, nowSec)
         val executionWindowEndsEpoch = if (ob != null && hasValidM15OrderBlock(ob)) {
-            ob.entryObIdentifiedEpoch + m15ObWindowSec
+            if (ob.m15ConfirmationEpoch > 0L) {
+                minOf(
+                    ob.entryObIdentifiedEpoch + m15ObWindowSec,
+                    ob.m15ConfirmationEpoch + m15ExecutionGraceSec
+                )
+            } else {
+                ob.entryObIdentifiedEpoch + m15ObWindowSec
+            }
         } else 0L
         return JSONObject()
             .put("direction", direction)
@@ -736,7 +747,7 @@ class DerivConnectionService : Service() {
                     executionReady && !autoTradingEnabled -> "15M CHoCH CONFIRMED · READY · AUTO OFF"
                     executionReady -> "15M CHoCH CONFIRMED · READY TO EXECUTE"
                     ob != null && ob.h1ObRearmRequired -> "1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-                    ob != null && hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "15M CHoCH CONFIRMED · EXECUTION WINDOW EXPIRED"
+                    ob != null && hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "15M CHoCH CONFIRMED · STALE · NO LATE ENTRY"
                     ob != null && hasValidM15OrderBlock(ob) -> "WAITING 15M CHoCH WITHIN 3H"
                     ob != null && ob.touched && nowSec < h1TouchCandleEndEpoch(ob) -> "WAITING 1H TOUCH CANDLE EXPIRY"
                     ob != null && ob.touched -> "WAITING 15M OB IDENTIFICATION WITHIN 8H"
@@ -2092,7 +2103,10 @@ class DerivConnectionService : Service() {
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
             ob.m15ConfirmationEpoch <= windowEnd &&
-            nowSec in ob.m15ConfirmationEpoch..windowEnd
+            nowSec in ob.m15ConfirmationEpoch..minOf(
+                windowEnd,
+                ob.m15ConfirmationEpoch + m15ExecutionGraceSec
+            )
     }
 
     private fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
@@ -2109,7 +2123,7 @@ class DerivConnectionService : Service() {
         return when {
             m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY"
             ob.h1ObRearmRequired -> "STAGE 4 $dirWord 1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-            hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION WINDOW EXPIRED"
+            hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · STALE · NO LATE ENTRY"
             hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M CHoCH WITHIN 3H"
             ob.touched && nowSec < h1TouchCandleEndEpoch(ob) -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 1H CANDLE EXPIRY"
             ob.touched -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 15M OB IDENTIFICATION WITHIN 8H"
@@ -3057,7 +3071,9 @@ class DerivConnectionService : Service() {
         // Stage 6 execution gate: the H1 touch candle must expire first;
         // the 15M OB must be identified within 8 hours after that expiry;
         // then a later 15M CHoCH candle must complete closing beyond the
-        // 15M OB within 3 hours after 15M identification. No retouch of
+        // 15M OB within 3 hours after 15M identification. Execution must
+        // follow within the two-minute grace period after that candle
+        // completes; a stale CHoCH must not enter late. No retouch of
         // the 15M OB is required. No Ends Outside trade is submitted.
         // Only the latest valid OB on each side can execute. An older OB
         // that reached Stage 5/6 before a newer OB was identified is
