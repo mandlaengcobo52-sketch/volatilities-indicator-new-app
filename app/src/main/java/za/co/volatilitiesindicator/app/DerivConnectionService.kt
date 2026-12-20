@@ -305,11 +305,12 @@ class DerivConnectionService : Service() {
         m15CandlesByIndex[symbol]?.let { evaluateFreshM15Choch(symbol, it) }
         latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
     }
-    fun switchExecutionMode(mode: String, forceReload: Boolean = false) {
+    fun switchExecutionMode(mode: String, forceReload: Boolean = false, targetAccountId: String? = null) {
         val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
         if (!forceReload && executionMode == normalized && tradingDayKey.isNotBlank()) return
         if (tradingDayKey.isNotBlank() && activeAccountId.isNotBlank()) savePositions()
-        executionMode = normalized        
+        executionMode = normalized   
+        if (targetAccountId != null) activeAccountId = targetAccountId.trim()
         pendingRequests.clear()
         subscribedContracts.clear()
         oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
