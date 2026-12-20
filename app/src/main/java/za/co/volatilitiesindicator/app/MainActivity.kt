@@ -45,6 +45,7 @@ import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -115,6 +116,12 @@ class MainActivity : Activity() {
     private var platformUserName = ""
     private var platformUserRole = "user"
     private var selectedRegistrationRole = "user"
+    private var activeDevices = JSONArray()
+    private var recentDevices = JSONArray()
+    private var activeDevicesStatus = "Loading active devices..."
+    private var activeDevicesInFlight = false
+    private var activeDevicesLastFetchMs = 0L
+    private var activeDevicesCardView: LinearLayout? = null
     private val notifications = ArrayList(listOf(JSONObject())).apply { clear() }
     private val settingsPrefs by lazy { getSharedPreferences("vi_settings", MODE_PRIVATE) }
     private val oauthPrefs by lazy { SecureTokenStore.oauthPrefs(this) }
@@ -178,6 +185,7 @@ class MainActivity : Activity() {
 
     private val platformAuthUrl = "https://" + "volatilitiesindicator.org.za/mobile-auth.php"
     private val investmentApiUrl = "https://" + "volatilitiesindicator.org.za/investment-api.php"
+    private val engineApiUrl = "https://" + "volatilitiesindicator.org.za/engine-api.php"
 
     private val green get() = if (darkInterface) Color.rgb(0, 200, 83) else Color.rgb(0, 158, 64)
     private val yellow get() = Color.rgb(255, 214, 0)
@@ -535,6 +543,7 @@ class MainActivity : Activity() {
                 platformUserName = user.optString("full_name", "")
                 platformUserRole = user.optString("role", "user").lowercase(Locale.US)
                 platformAuthenticated = true
+                fetchActiveDevices(true)
                 bindDerivService()
                 val savedMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
                 val tokenKey = if (savedMode == "REAL") "real_token" else "demo_token"
@@ -573,6 +582,7 @@ class MainActivity : Activity() {
                     platformUserName = user.optString("full_name", "")
                     platformUserRole = user.optString("role", "user").lowercase(Locale.US)
                     platformAuthenticated = true
+                fetchActiveDevices(true)
                     bindDerivService()
                     selectedTab = if (platformUserRole == "investor" || platformUserRole == "trader") "Trade" else "Home"
                     render()
@@ -755,6 +765,7 @@ class MainActivity : Activity() {
                 platformUserName = user.optString("full_name", "")
                 platformUserRole = user.optString("role", "user").lowercase(Locale.US)
                 platformAuthenticated = true
+                fetchActiveDevices(true)
                 bindDerivService()
 
                 when (platformUserRole) {
@@ -800,6 +811,7 @@ class MainActivity : Activity() {
             platformUserName = user.optString("full_name", "")
             platformUserRole = user.optString("role", "user").lowercase(Locale.US)
             platformAuthenticated = true
+                fetchActiveDevices(true)
             bindDerivService()
             connectionService?.updatePlatformPolicy(
                 role = platformUserRole,
@@ -816,6 +828,9 @@ class MainActivity : Activity() {
     }
 
     private fun signOutPlatform() {
+        if (platformToken.isNotBlank()) {
+            engineRequest("remove_device", mapOf("device_id" to currentDeviceId())) { }
+        }
         platformRequest("logout") { }
         platformAuthenticated = false
         platformToken = ""
@@ -1487,21 +1502,28 @@ render()
         val bullS2 = bullRunning || bullOb != null || (bullChochLvl > 0.0 && bullChochEp > 0L)
         val bullS3 = bullRunning || bullOb != null
         val bullS4 = bullRunning || (bullOb != null && bullOb.touched)
-        val bullS5 = bullRunning || (bullOb != null && bullOb.chochEpoch > 0L)
+        val bullS5 = bullRunning
+        val bullEntryDue = if (bullOb != null && bullOb.confirmationEpoch > 0L) bullOb.confirmationEpoch + 3600L else 0L
 
         val bearS1 = bearRunning || bearOb != null || (bearSweepLvl > 0.0 && bearSweepEp > 0L)
         val bearS2 = bearRunning || bearOb != null || (bearChochLvl > 0.0 && bearChochEp > 0L)
         val bearS3 = bearRunning || bearOb != null
         val bearS4 = bearRunning || (bearOb != null && bearOb.touched)
-        val bearS5 = bearRunning || (bearOb != null && bearOb.chochEpoch > 0L)
+        val bearS5 = bearRunning
+        val bearEntryDue = if (bearOb != null && bearOb.confirmationEpoch > 0L) bearOb.confirmationEpoch + 3600L else 0L
+        val nowSec = System.currentTimeMillis() / 1000L
+        val bullReady = bullEntryDue > 0L && nowSec >= bullEntryDue && nowSec <= bullEntryDue + 900L
+        val bearReady = bearEntryDue > 0L && nowSec >= bearEntryDue && nowSec <= bearEntryDue + 900L
 
         val masterDecision = when {
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
-            bullS5 -> "STAGE 5 BULLISH 15M CHoCH CONFIRMED · EXECUTING RISE"
-            bearS5 -> "STAGE 5 BEARISH 15M CHoCH CONFIRMED · EXECUTING FALL"
-            bullS4 && bearS4 -> "STAGE 4 BOTH 1H OBs TOUCHED · WAITING FOR 15M CHoCH"
-            bullS4 -> "STAGE 4 BULLISH 1H OB TOUCHED · WAITING FOR 15M CHoCH"
-            bearS4 -> "STAGE 4 BEARISH 1H OB TOUCHED · WAITING FOR 15M CHoCH"
+            bullReady -> "STAGE 5 BULLISH H1 CLOSED ABOVE OB · EXECUTING RISE"
+            bearReady -> "STAGE 5 BEARISH H1 CLOSED BELOW OB · EXECUTING FALL"
+            bullS4 && bearS4 -> "STAGE 4 BOTH 1H OBs TOUCHED · WAITING H1 CLOSE OUTSIDE OB"
+            bullS4 && bullOb?.confirmationMissed == true -> "STAGE 4 BULLISH CONFIRMATION MISSED · WAITING RETURN INSIDE OB"
+            bearS4 && bearOb?.confirmationMissed == true -> "STAGE 4 BEARISH CONFIRMATION MISSED · WAITING RETURN INSIDE OB"
+            bullS4 -> "STAGE 4 BULLISH 1H OB TOUCHED · WAITING H1 CLOSE ABOVE OB"
+            bearS4 -> "STAGE 4 BEARISH 1H OB TOUCHED · WAITING H1 CLOSE BELOW OB"
             bullOb != null && bearOb != null -> "DUAL STAGE 3 · BULL OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEAR OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)})"
             bullOb != null -> "STAGE 3 BULLISH 1H OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) · WAITING FOR TOUCH"
             bearOb != null -> "STAGE 3 BEARISH 1H OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)}) · WAITING FOR TOUCH"
@@ -1546,8 +1568,7 @@ render()
                 "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else "WAITING"}" to s2,
                 "3. 1H ORDER BLOCK [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (${formatDateTime(ob.originEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
                 "4. TOUCH 1H OB [${if (s4) "✓" else " "}] ${if (ob?.touched == true) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s4,
-                "5. 15M CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.chochEpoch > 0L) "@ ${formatPrice(symbol, ob.chochPrice)} (${formatDateTime(ob.chochEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
-                "6. EXECUTION [${if (isRunningSide) "✓" else " "}] ${if (isRunningSide) "RUNNING (${formatStake(runningPos!!.stake)})" else if (s5 && !autoTradingEnabled) "READY · AUTO OFF" else if (s5) "READY TO EXECUTE" else "WAITING"}" to isRunningSide
+                "5. EXECUTION [${if (isRunningSide) "✓" else " "}] ${if (isRunningSide) "RUNNING (${formatStake(runningPos!!.stake)})" else if (ob != null && ob.confirmationEpoch > 0L && !autoTradingEnabled) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY · AUTO OFF" else if (ob != null && ob.confirmationEpoch > 0L) "H1 CLOSED ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB · READY TO EXECUTE" else if (ob != null && ob.touched && ob.confirmationMissed) "MISSED · WAITING RETURN INSIDE OB" else if (ob != null && ob.touched) "WAITING H1 CLOSE ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} OB" else "WAITING"}" to isRunningSide
             )
 
             stageLines.forEach { (txt, done) ->
@@ -1630,11 +1651,6 @@ render()
         private val chochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(33, 150, 243)
             strokeWidth = dp(2).toFloat()
-        }
-        private val m15ChochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 200, 83)
-            strokeWidth = dp(2).toFloat()
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 5f), 0f)
         }
         private val livePricePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 214, 0)
@@ -1783,19 +1799,7 @@ render()
                 }
             }
 
-            // 4. 15M CHoCH Line & Entry Dot
-            activeObs.forEach { zone ->
-                if (zone.chochEpoch > 0L && zone.chochPrice > 0.0) {
-                    val candleX = epochToX(zone.chochEpoch)
-                    val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
-                    val m15Y = priceToY(zone.chochPrice)
-                    canvas.drawLine(startX, m15Y, padLeft + plotW, m15Y, m15ChochPaint)
-                    labelPaint.color = if (zone.direction == "RISE") Color.rgb(0, 200, 83) else Color.rgb(244, 67, 54)
-                    canvas.drawCircle(candleX, m15Y, dp(3).toFloat(), labelPaint)
-                }
-            }
-
-            // 5. Candlesticks
+            // 4. Candlesticks
             val bodyHalfW = (stepX * 0.34f).coerceAtLeast(1.5f)
             candles.forEachIndexed { idx, c ->
                 val cx = padLeft + (idx + 0.5f) * stepX
@@ -1811,7 +1815,7 @@ render()
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
             }
 
-            // 6. Live Price Line + Right-Side Price Badges
+            // 5. Live Price Line + Right-Side Price Badges
             val badgeLeft = padLeft + plotW + dp(4).toFloat()
             val badgeRight = w - dp(6).toFloat()
             val fm = livePriceTextPaint.fontMetrics
@@ -1949,11 +1953,14 @@ render()
                 val auditLines = listOf(p.auditStage1Text, p.auditStage2Text, p.auditStage3Text, p.auditStage4Text, p.auditStage5Text).filter { it.isNotBlank() }
                 if (auditLines.isNotEmpty()) {
                     hc.addView(divider())
-                    hc.addView(text("6-STAGE EXECUTION AUDIT:", 11f, green, true))
+                    val newAudit = p.auditStage5Text.contains("EXECUTION AFTER H1") || p.auditStage5Text.contains("EXECUTION AT H1")
+                    hc.addView(text(if (newAudit) "5-STAGE EXECUTION AUDIT:" else "EXECUTION AUDIT:", 11f, green, true))
                     auditLines.forEach { line ->
                         hc.addView(text(line, 10.5f, muted))
                     }
-                    hc.addView(text("6. ${if (p.direction == "RISE") "BULLISH" else "BEARISH"} EXECUTION @ ${formatDateTime(p.executionEpoch)}", 10.5f, muted))
+                    if (!newAudit) {
+                        hc.addView(text("${if (p.direction == "RISE") "BULLISH" else "BEARISH"} EXECUTION @ ${formatDateTime(p.executionEpoch)}", 10.5f, muted))
+                    }
                 }
                 body.addView(hc)
             }
@@ -2010,10 +2017,13 @@ render()
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            val triggerLabel = when {
-                p.role == "SCALE_20" || p.role == "SCALE_30" || p.role == "SCALE_40" -> "+10.0%"
-                else -> "+20.0%"
-                        }
+            val triggerLabel = when (p.role) {
+                "SCALE_30", "SCALE_20" -> "+40.0%"
+                "SCALE_40" -> "+50.0%"
+                "SCALE_50" -> "+60.0%"
+                "SCALE_60", "SCALE_80" -> "+70.0%"
+                else -> "+30.0%"
+            }
                 if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Trailing Stop: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
@@ -2041,8 +2051,8 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "Dual 6-Stage H1/M15 (Bullish/Bearish Touch +100% + Ends Outside +60%)") {})
-sCard.addView(settingRow("Trailing Stop", "ON (Triggers at +20% / +10% Pyramid · +10% Step)") {})
+sCard.addView(settingRow("Strategy Engine", "5-Stage H1 SMC · Touch OB, then H1 close above/below OB") {})
+sCard.addView(settingRow("Trailing Stop", "ON · Original +30% trigger / +20% protect · Pyramid +30/+40/+50/+60%") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -2064,6 +2074,8 @@ startActivity(intent)
 })
 }
 body.addView(sCard)
+        body.addView(space(12))
+        addActiveDevicesCard(body)
         }
         private fun showAccounts(body: LinearLayout) {
         body.addView(text("ACCOUNTS", 21f, cyan, true))
@@ -2228,6 +2240,8 @@ body.addView(sCard)
                 body.addView(actionButton("SELECT INVESTOR TRADING PLAN", true) { showInvestorPlanSelection() })
             }
             body.addView(space(8))
+            addActiveDevicesCard(body)
+            body.addView(space(8))
             body.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
         }
     }
@@ -2275,6 +2289,8 @@ body.addView(sCard)
             body.addView(actionButton("VIEW INVESTMENT PLANS", true) { showInvestmentPlans() })
             body.addView(space(8))
             body.addView(actionButton("MY INVESTMENT PROFILE", false) { loadMyInvestments() })
+            body.addView(space(8))
+            addActiveDevicesCard(body)
             body.addView(space(8))
             body.addView(actionButton("SIGN OUT", false) { signOutPlatform() })
         }
@@ -2937,6 +2953,157 @@ body.addView(sCard)
         dialog.show()
     }
 
+
+    private fun currentDeviceId(): String {
+        var id = settingsPrefs.getString("vi_device_id", "").orEmpty()
+        if (id.isBlank()) {
+            id = UUID.randomUUID().toString()
+            settingsPrefs.edit().putString("vi_device_id", id).apply()
+        }
+        return id
+    }
+
+    private fun currentDeviceName(): String {
+        val configured = try {
+            android.provider.Settings.Global.getString(
+                contentResolver,
+                android.provider.Settings.Global.DEVICE_NAME
+            ).orEmpty().trim()
+        } catch (_: Throwable) { "" }
+        if (configured.isNotBlank()) return configured
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        return when {
+            manufacturer.isBlank() -> model.ifBlank { "Android device" }
+            model.startsWith(manufacturer, true) -> model
+            model.isBlank() -> manufacturer
+            else -> "$manufacturer $model"
+        }.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+    }
+
+    private fun currentDeviceFields(): Map<String, String> = mapOf(
+        "device_id" to currentDeviceId(),
+        "device_name" to currentDeviceName(),
+        "device_type" to "Android app",
+        "platform" to "Android ${Build.VERSION.RELEASE.orEmpty()}".trim(),
+        "timezone" to TimeZone.getDefault().id,
+        "locale" to Locale.getDefault().toLanguageTag()
+    )
+
+    private fun engineRequest(
+        action: String,
+        params: Map<String, String> = emptyMap(),
+        onResult: (JSONObject) -> Unit
+    ) {
+        postForm(engineApiUrl, action, params, onResult)
+    }
+
+    private fun fetchActiveDevices(force: Boolean = false) {
+        if (!platformAuthenticated || platformToken.isBlank() || activeDevicesInFlight) return
+        val now = System.currentTimeMillis()
+        if (!force && now - activeDevicesLastFetchMs < 30_000L) return
+        activeDevicesLastFetchMs = now
+        activeDevicesInFlight = true
+        engineRequest("list_devices", currentDeviceFields()) { result ->
+            activeDevicesInFlight = false
+            if (result.optBoolean("ok")) {
+                activeDevices = result.optJSONArray("active_devices") ?: JSONArray()
+                recentDevices = result.optJSONArray("recent_devices") ?: JSONArray()
+                activeDevicesStatus = "${activeDevices.length()} active now · ${recentDevices.length()} recently active"
+            } else {
+                activeDevicesStatus = result.optString(
+                    "message",
+                    "Active devices could not be loaded."
+                )
+            }
+            activeDevicesCardView?.let { populateActiveDevicesCard(it) }
+        }
+    }
+
+    private fun deviceAgeText(ageSeconds: Long): String = when {
+        ageSeconds < 60L -> "just now"
+        ageSeconds < 3600L -> "${ageSeconds / 60L} min ago"
+        ageSeconds < 86400L -> "${ageSeconds / 3600L} hr ago"
+        else -> "${ageSeconds / 86400L} day(s) ago"
+    }
+
+    private fun addActiveDevicesCard(body: LinearLayout) {
+        val deviceCard = card()
+        activeDevicesCardView = deviceCard
+        body.addView(deviceCard)
+        populateActiveDevicesCard(deviceCard)
+        fetchActiveDevices(false)
+    }
+
+    private fun populateActiveDevicesCard(deviceCard: LinearLayout) {
+        deviceCard.removeAllViews()
+        deviceCard.addView(text("ACTIVE DEVICES ON THIS ACCOUNT", 13f, cyan, true))
+        deviceCard.addView(space(4))
+        deviceCard.addView(text(
+            "Devices active in the last 5 minutes, with device name, time and place where available.",
+            12f,
+            if (darkInterface) Color.WHITE else muted
+        ))
+        deviceCard.addView(space(4))
+        deviceCard.addView(text(activeDevicesStatus, 12f, yellow, true))
+        deviceCard.addView(space(8))
+
+        fun addDevice(device: JSONObject) {
+            val active = device.optBoolean("active")
+            val current = device.optBoolean("is_current")
+            val name = device.optString("device_name", "Unknown device").ifBlank { "Unknown device" }
+            val lastSeen = device.optLong("last_seen_at", 0L)
+            val age = device.optLong("age_seconds", -1L)
+            val place = device.optString("place", "Place unavailable").ifBlank { "Place unavailable" }
+            val platform = listOf(
+                device.optString("device_type"),
+                device.optString("platform")
+            ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+            val ip = device.optString("ip_masked")
+            deviceCard.addView(text(
+                "$name${if (current) " · THIS DEVICE" else ""}",
+                15f,
+                if (active) green else ink,
+                true
+            ))
+            deviceCard.addView(text(
+                if (active) "ACTIVE NOW" else "LAST ACTIVE ${if (age >= 0L) deviceAgeText(age) else ""}".trim(),
+                11f,
+                if (active) green else yellow,
+                true
+            ))
+            deviceCard.addView(text("Time: ${formatDateTime(lastSeen)}", 13f, ink))
+            deviceCard.addView(text("Place: $place", 13f, ink))
+            if (platform.isNotBlank()) deviceCard.addView(text(platform, 12f, muted))
+            if (ip.isNotBlank()) deviceCard.addView(text("Network IP: $ip", 12f, muted))
+            deviceCard.addView(divider())
+        }
+
+        if (activeDevices.length() == 0 && recentDevices.length() == 0) {
+            deviceCard.addView(text(
+                if (activeDevicesInFlight) "Loading devices..." else "No active devices returned yet. Tap refresh.",
+                13f,
+                muted
+            ))
+        } else {
+            for (i in 0 until activeDevices.length()) {
+                activeDevices.optJSONObject(i)?.let { addDevice(it) }
+            }
+            if (recentDevices.length() > 0) {
+                deviceCard.addView(text("RECENTLY ACTIVE DEVICES", 12f, cyan, true))
+                deviceCard.addView(space(6))
+                for (i in 0 until recentDevices.length()) {
+                    recentDevices.optJSONObject(i)?.let { addDevice(it) }
+                }
+            }
+        }
+        deviceCard.addView(actionButton("REFRESH ACTIVE DEVICES", false) {
+            activeDevicesStatus = "Refreshing active devices..."
+            populateActiveDevicesCard(deviceCard)
+            fetchActiveDevices(true)
+        })
+    }
+
     private fun platformRequest(action: String, params: Map<String, String> = emptyMap(), onResult: (JSONObject) -> Unit) {
         postForm(platformAuthUrl, action, params, onResult)
     }
@@ -3060,11 +3227,21 @@ body.addView(sCard)
 
     private fun settingRow(label: String, value: String, onClick: () -> Unit): LinearLayout {
         return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(10))
-            addView(text(label, 14f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(text(value, 13f, ink))
+            if (value.length > 28) {
+                orientation = LinearLayout.VERTICAL
+                addView(text(label, 14f, green, true))
+                addView(space(3))
+                addView(text(value, 13f, ink))
+            } else {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(
+                    text(label, 14f, green, true),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) }
+                )
+                addView(text(value, 13f, ink).apply { gravity = Gravity.END })
+            }
             setOnClickListener { onClick() }
         }
     }
