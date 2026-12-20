@@ -733,11 +733,11 @@ class DerivConnectionService : Service() {
                 "execution_text",
                 when {
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
-                    executionReady && !autoTradingEnabled -> "15M CANDLE CONFIRMED · READY · AUTO OFF"
-                    executionReady -> "15M CANDLE CONFIRMED · READY TO EXECUTE"
+                    executionReady && !autoTradingEnabled -> "15M CHoCH CONFIRMED · READY · AUTO OFF"
+                    executionReady -> "15M CHoCH CONFIRMED · READY TO EXECUTE"
                     ob != null && ob.h1ObRearmRequired -> "1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-                    ob != null && hasValidM15OrderBlock(ob) && ob.m15ObTouched -> "15M OB TOUCHED · WAITING 15M CANDLE EXPIRY"
-                    ob != null && hasValidM15OrderBlock(ob) -> "WAITING 15M OB TOUCH WITHIN 3H"
+                    ob != null && hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "15M CHoCH CONFIRMED · EXECUTION WINDOW EXPIRED"
+                    ob != null && hasValidM15OrderBlock(ob) -> "WAITING 15M CHoCH WITHIN 3H"
                     ob != null && ob.touched && nowSec < h1TouchCandleEndEpoch(ob) -> "WAITING 1H TOUCH CANDLE EXPIRY"
                     ob != null && ob.touched -> "WAITING 15M OB IDENTIFICATION WITHIN 8H"
                     ob != null -> "WAITING 1H OB TOUCH"
@@ -2087,8 +2087,9 @@ class DerivConnectionService : Service() {
             ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
         }
         return isValidH1OrderBlock(ob, nowSec) && hasValidM15OrderBlock(ob) &&
-            ob.m15ObTouched && ob.m15ConfirmationEpoch > 0L && closeBeyond &&
-            ob.m15ObTouchEpoch >= ob.entryObIdentifiedEpoch &&
+            ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
+            closeBeyond &&
+            ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
             ob.m15ConfirmationEpoch <= windowEnd &&
             nowSec in ob.m15ConfirmationEpoch..windowEnd
@@ -2106,10 +2107,10 @@ class DerivConnectionService : Service() {
     private fun orderBlockStageText(ob: OrderBlockState, nowSec: Long): String {
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
         return when {
-            m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord 15M CANDLE CONFIRMED · EXECUTION READY"
+            m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY"
             ob.h1ObRearmRequired -> "STAGE 4 $dirWord 1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-            hasValidM15OrderBlock(ob) && ob.m15ObTouched -> "STAGE 6 $dirWord 15M OB TOUCHED · WAITING 15M CANDLE EXPIRY"
-            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M OB TOUCH WITHIN 3H"
+            hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION WINDOW EXPIRED"
+            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M CHoCH WITHIN 3H"
             ob.touched && nowSec < h1TouchCandleEndEpoch(ob) -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 1H CANDLE EXPIRY"
             ob.touched -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 15M OB IDENTIFICATION WITHIN 8H"
             else -> "STAGE 3 $dirWord 1H OB IDENTIFIED · WAITING 1H OB TOUCH"
@@ -2164,156 +2165,128 @@ class DerivConnectionService : Service() {
         nowSec: Long
     ): Boolean {
         val h1End = h1TouchCandleEndEpoch(ob)
-        if (!ob.touched || h1End <= 0L || ob.h1ObRearmRequired || nowSec < h1End ||
-            hasValidM15OrderBlock(ob)
-        ) return false
+        if (!ob.touched || h1End <= 0L || ob.h1ObRearmRequired || nowSec < h1End) return false
         val closed = candles.sortedBy { it.epoch }.filter { it.epoch + 900L <= nowSec }
-        if (closed.size < 3) return false
+        if (closed.isEmpty()) return false
 
-        data class Candidate(
-            val candle: DerivApiClient.Candle,
-            val identifiedEpoch: Long
-        )
-
-        val candidates = ArrayList<Candidate>()
-        for (i in closed.indices) {
-            val candidate = closed[i]
-            if (candidate.epoch < h1End) continue
-            if (ob.m15ExpiredIdentifiedEpoch > 0L &&
-                candidate.epoch < ob.m15ExpiredIdentifiedEpoch + m15ObWindowSec
-            ) continue
-            val opposing = if (ob.direction == "RISE") {
-                candidate.close < candidate.open
-            } else {
-                candidate.close > candidate.open
-            }
-            if (!opposing || !candleOverlapsZone(candidate, ob.low, ob.high)) continue
-
-            val lastDisplacement = minOf(closed.lastIndex, i + 12)
-            for (j in i + 1..lastDisplacement) {
-                val displacement = closed[j]
-                val identifiedEpoch = displacement.epoch + 900L
-                if (identifiedEpoch !in h1End..(h1End + h1ObWindowSec)) continue
-                if (identifiedEpoch <= ob.m15ExpiredIdentifiedEpoch) continue
-                val intervening = closed.subList(i, j)
-                val displaced = if (ob.direction == "RISE") {
-                    displacement.close > candidate.high &&
-                        displacement.close > intervening.maxOf { it.high }
-                } else {
-                    displacement.close < candidate.low &&
-                        displacement.close < intervening.minOf { it.low }
-                }
-                if (displaced) {
-                    candidates.add(Candidate(candidate, identifiedEpoch))
-                    break
-                }
-            }
-        }
-
-        val chosen = candidates.sortedWith(
-            compareBy<Candidate> { it.identifiedEpoch }
-                .thenBy { if (ob.direction == "RISE") it.candle.low else -it.candle.high }
-        ).firstOrNull() ?: return false
-
-        ob.entryObLow = chosen.candle.low
-        ob.entryObHigh = chosen.candle.high
-        ob.entryObEpoch = chosen.candle.epoch
-        ob.entryObIdentifiedEpoch = chosen.identifiedEpoch
-        ob.m15ObTouched = false
-        ob.m15ObTouchEpoch = 0L
-        ob.m15ObTouchPrice = 0.0
-        ob.m15ObRearmRequired = false
-        ob.m15ConfirmationEpoch = 0L
-        ob.m15ConfirmationClose = 0.0
-        return true
-    }
-
-    private fun refreshM15TouchEpisode(
-        ob: OrderBlockState,
-        quote: Double,
-        nowSec: Long
-    ): Boolean {
-        if (!hasValidM15OrderBlock(ob) || ob.m15ConfirmationEpoch > 0L ||
-            !quote.isFinite() || quote <= 0.0
-        ) return false
-        if (nowSec < ob.entryObIdentifiedEpoch ||
-            nowSec > ob.entryObIdentifiedEpoch + m15ObWindowSec
-        ) return false
-        if (!priceInZone(quote, ob.entryObLow, ob.entryObHigh)) return false
-        val candleEpoch = (nowSec / 900L) * 900L
-        if (candleEpoch < ob.entryObIdentifiedEpoch) return false
-        val changed = !ob.m15ObTouched || ob.m15ObTouchEpoch != candleEpoch ||
-            ob.m15ObTouchPrice != quote || ob.m15ObRearmRequired
-        ob.m15ObTouched = true
-        ob.m15ObTouchEpoch = candleEpoch
-        ob.m15ObTouchPrice = quote
-        ob.m15ObRearmRequired = false
-        return changed
-    }
-
-    private fun backfillM15TouchEpisode(
-        ob: OrderBlockState,
-        candles: List<DerivApiClient.Candle>,
-        nowSec: Long
-    ): Boolean {
-        if (!hasValidM15OrderBlock(ob)) return false
-        val windowEnd = ob.entryObIdentifiedEpoch + m15ObWindowSec
-        val closed = candles.sortedBy { it.epoch }.filter { it.epoch + 900L <= nowSec }
-        var touched = false
-        var touchEpoch = 0L
-        var touchPrice = 0.0
-        var confirmationEpoch = 0L
-        var confirmationClose = 0.0
+        // Corrected sequence:
+        // 1) After the H1 touch candle expires, identify the 15M OB from
+        //    the latest opposing 15M candle overlapping the 1H OB. It is
+        //    identified when that candle completes.
+        // 2) Wait for 15M CHoCH. Execution is confirmed when a later 15M
+        //    candle completes closing above the bullish 15M OB, or below
+        //    the bearish 15M OB, and beyond the intervening structure.
+        // There is no retouch of the 15M OB.
+        var candidate: DerivApiClient.Candle? = null
+        var candidateIdentifiedEpoch = 0L
+        var structureExtreme = 0.0
+        var confirmation: DerivApiClient.Candle? = null
+        var locallyExpiredIdentifiedEpoch = ob.m15ExpiredIdentifiedEpoch
 
         for (candle in closed) {
+            if (candle.epoch < h1End) continue
             val candleEnd = candle.epoch + 900L
-            if (candle.epoch < ob.entryObIdentifiedEpoch) continue
-            if (candleEnd > windowEnd) break
-            if (!candleOverlapsZone(candle, ob.entryObLow, ob.entryObHigh)) continue
-            val closeBeyond = if (ob.direction == "RISE") {
-                candle.close > ob.entryObHigh
+
+            val currentCandidate = candidate
+            if (currentCandidate != null &&
+                candleEnd > candidateIdentifiedEpoch + m15ObWindowSec
+            ) {
+                locallyExpiredIdentifiedEpoch = maxOf(
+                    locallyExpiredIdentifiedEpoch,
+                    candidateIdentifiedEpoch
+                )
+                candidate = null
+                candidateIdentifiedEpoch = 0L
+                structureExtreme = 0.0
+            }
+
+            val activeCandidate = candidate
+            if (activeCandidate != null && candle.epoch > activeCandidate.epoch) {
+                val chochConfirmed = if (ob.direction == "RISE") {
+                    candle.close > activeCandidate.high && candle.close > structureExtreme
+                } else {
+                    candle.close < activeCandidate.low && candle.close < structureExtreme
+                }
+                if (chochConfirmed) {
+                    if (nowSec <= candidateIdentifiedEpoch + m15ObWindowSec) {
+                        confirmation = candle
+                        break
+                    }
+                    locallyExpiredIdentifiedEpoch = maxOf(
+                        locallyExpiredIdentifiedEpoch,
+                        candidateIdentifiedEpoch
+                    )
+                    candidate = null
+                    candidateIdentifiedEpoch = 0L
+                    structureExtreme = 0.0
+                    continue
+                }
+            }
+
+            val opposing = if (ob.direction == "RISE") {
+                candle.close < candle.open
             } else {
-                candle.close < ob.entryObLow
+                candle.close > candle.open
             }
-            if (closeBeyond) {
-                touched = true
-                touchEpoch = candle.epoch
-                touchPrice = candle.close.coerceIn(ob.entryObLow, ob.entryObHigh)
-                confirmationEpoch = candleEnd
-                confirmationClose = candle.close
-                break
+            if (opposing && candleOverlapsZone(candle, ob.low, ob.high) &&
+                candleEnd in h1End..(h1End + h1ObWindowSec) &&
+                candleEnd > locallyExpiredIdentifiedEpoch
+            ) {
+                candidate = candle
+                candidateIdentifiedEpoch = candleEnd
+                structureExtreme = if (ob.direction == "RISE") candle.high else candle.low
+            } else if (candidate != null) {
+                structureExtreme = if (ob.direction == "RISE") {
+                    maxOf(structureExtreme, candle.high)
+                } else {
+                    minOf(structureExtreme, candle.low)
+                }
             }
-            // A touch candle that expires inside, or on the wrong side of,
-            // the OB does not execute. Wait for a later touch candle.
-            touched = false
-            touchEpoch = 0L
-            touchPrice = 0.0
         }
 
-        // Preserve a touch in the currently forming 15M candle. Execution
-        // still waits for that candle to expire and close beyond the OB.
-        val currentCandleEpoch = (nowSec / 900L) * 900L
-        if (confirmationEpoch == 0L && ob.m15ObTouched &&
-            ob.m15ObTouchEpoch == currentCandleEpoch && nowSec <= windowEnd
+        val chosen = candidate
+        if (chosen == null || confirmation == null &&
+            nowSec > candidateIdentifiedEpoch + m15ObWindowSec
         ) {
-            touched = true
-            touchEpoch = ob.m15ObTouchEpoch
-            touchPrice = ob.m15ObTouchPrice
+            val hadM15State = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
+                ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
+                ob.m15ConfirmationEpoch > 0L
+            if (!hadM15State &&
+                ob.m15ExpiredIdentifiedEpoch == locallyExpiredIdentifiedEpoch
+            ) return false
+            clearM15OrderBlock(ob)
+            ob.m15ExpiredIdentifiedEpoch = maxOf(
+                ob.m15ExpiredIdentifiedEpoch,
+                locallyExpiredIdentifiedEpoch
+            )
+            return true
         }
 
-        val changed = ob.m15ObTouched != touched || ob.m15ObTouchEpoch != touchEpoch ||
-            ob.m15ObTouchPrice != touchPrice || ob.m15ObRearmRequired ||
+        val confirmationEpoch = confirmation?.let { it.epoch + 900L } ?: 0L
+        val changed = ob.entryObLow != chosen.low ||
+            ob.entryObHigh != chosen.high ||
+            ob.entryObEpoch != chosen.epoch ||
+            ob.entryObIdentifiedEpoch != candidateIdentifiedEpoch ||
+            ob.m15ObTouched != (confirmation != null) ||
+            ob.m15ObTouchEpoch != (confirmation?.epoch ?: 0L) ||
+            ob.m15ObTouchPrice != (confirmation?.close ?: 0.0) ||
             ob.m15ConfirmationEpoch != confirmationEpoch ||
-            ob.m15ConfirmationClose != confirmationClose
-        if (changed) {
-            ob.m15ObTouched = touched
-            ob.m15ObTouchEpoch = touchEpoch
-            ob.m15ObTouchPrice = touchPrice
-            ob.m15ObRearmRequired = false
-            ob.m15ConfirmationEpoch = confirmationEpoch
-            ob.m15ConfirmationClose = confirmationClose
-        }
-        return changed
+            ob.m15ConfirmationClose != (confirmation?.close ?: 0.0)
+        if (!changed) return false
+
+        ob.entryObLow = chosen.low
+        ob.entryObHigh = chosen.high
+        ob.entryObEpoch = chosen.epoch
+        ob.entryObIdentifiedEpoch = candidateIdentifiedEpoch
+        // These legacy field names now store the 15M CHoCH candle, not a
+        // retouch candle: touched=true means CHoCH has completed.
+        ob.m15ObTouched = confirmation != null
+        ob.m15ObTouchEpoch = confirmation?.epoch ?: 0L
+        ob.m15ObTouchPrice = confirmation?.close ?: 0.0
+        ob.m15ObRearmRequired = false
+        ob.m15ConfirmationEpoch = confirmationEpoch
+        ob.m15ConfirmationClose = confirmation?.close ?: 0.0
+        return true
     }
 
     private fun refreshOrderBlockWindows(
@@ -2325,7 +2298,7 @@ class DerivConnectionService : Service() {
     ): Boolean {
         var changed = false
 
-        // 15M OB window: touch confirmation must expire within 3 hours
+        // 15M OB window: CHoCH confirmation must expire within 3 hours
         // after the 15M OB was identified.
         if (hasValidM15OrderBlock(ob) &&
             nowSec > ob.entryObIdentifiedEpoch + m15ObWindowSec
@@ -2437,17 +2410,7 @@ class DerivConnectionService : Service() {
                 if (m15.isNotEmpty() && identifyM15OrderBlock(ob, m15, nowSec)) {
                     stateChanged = true
                 }
-                if (m15.isNotEmpty() && backfillM15TouchEpisode(ob, m15, nowSec)) {
-                    stateChanged = true
-                }
                 if (refreshOrderBlockWindows(symbol, ob, m15, quote, nowSec)) stateChanged = true
-                if (m15.isNotEmpty() && identifyM15OrderBlock(ob, m15, nowSec)) {
-                    stateChanged = true
-                }
-                if (m15.isNotEmpty() && backfillM15TouchEpisode(ob, m15, nowSec)) {
-                    stateChanged = true
-                }
-                if (refreshM15TouchEpisode(ob, quote, nowSec)) stateChanged = true
             }
         }
 
@@ -3062,13 +3025,7 @@ class DerivConnectionService : Service() {
                     anyStateChanged = true
                 }
                 if (identifyM15OrderBlock(ob, candles, nowSec)) anyStateChanged = true
-                if (backfillM15TouchEpisode(ob, candles, nowSec)) anyStateChanged = true
                 if (refreshOrderBlockWindows(symbol, ob, candles, quote, nowSec)) {
-                    anyStateChanged = true
-                }
-                if (identifyM15OrderBlock(ob, candles, nowSec)) anyStateChanged = true
-                if (backfillM15TouchEpisode(ob, candles, nowSec)) anyStateChanged = true
-                if (quote > 0.0 && refreshM15TouchEpisode(ob, quote, nowSec)) {
                     anyStateChanged = true
                 }
                 if (m15ExecutionReady(ob, nowSec)) anyExecutionReady = true
@@ -3099,8 +3056,9 @@ class DerivConnectionService : Service() {
 
         // Stage 6 execution gate: the H1 touch candle must expire first;
         // the 15M OB must be identified within 8 hours after that expiry;
-        // a later 15M touch candle must expire beyond the 15M OB within
-        // 3 hours after 15M identification. No Ends Outside trade is submitted.
+        // then a later 15M CHoCH candle must complete closing beyond the
+        // 15M OB within 3 hours after 15M identification. No retouch of
+        // the 15M OB is required. No Ends Outside trade is submitted.
         // Only the latest valid OB on each side can execute. An older OB
         // that reached Stage 5/6 before a newer OB was identified is
         // superseded for execution, even though it remains in the list.
@@ -3178,7 +3136,7 @@ class DerivConnectionService : Service() {
                 auditStage3Text = "3. $dirWord 1H OB IDENTIFIED ${ob.low}-${ob.high} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)})"
                 auditStage4Text = "4. $dirWord 1H OB TOUCHED (${ts(ob.touchedEpoch)}) · H1 CANDLE ENDED ${ts(h1TouchCandleEndEpoch(ob))}"
                 auditStage5Text = "5. $dirWord 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)}, within 1H OB 8H window)"
-                auditStage6Text = "6. $dirWord 15M OB TOUCH CANDLE ${ts(ob.m15ObTouchEpoch)} EXPIRED ${ts(ob.m15ConfirmationEpoch)} · CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} 15M OB · WITHIN 3H WINDOW"
+                auditStage6Text = "6. $dirWord 15M CHoCH CANDLE ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} 15M OB · WITHIN 3H WINDOW"
             }
 
             ob.consumed = true
