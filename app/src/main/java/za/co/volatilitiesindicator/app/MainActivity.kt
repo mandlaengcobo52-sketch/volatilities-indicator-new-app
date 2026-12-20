@@ -1465,8 +1465,15 @@ render()
             }
             keysRow2.addView(text("■ Green Zone: Pipeline Bullish 1H OB", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
             keysRow2.addView(text("■ Red Zone: Pipeline Bearish 1H OB", 10.5f, Color.rgb(244, 67, 54), true), LinearLayout.LayoutParams(0, -2, 1f))
+            val keysRow3 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(2), 0, 0)
+            }
+            keysRow3.addView(text("■ Pink Zone: Identified 15M OB", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow3.addView(text("15M OB ▲ Bullish · ▼ Bearish", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
             legendRow.addView(keysRow1)
             legendRow.addView(keysRow2)
+            legendRow.addView(keysRow3)
             idxCard.addView(legendRow)
 
             body.addView(idxCard)
@@ -1899,6 +1906,15 @@ render()
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
         }
+        private val m15ObFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(90, 255, 64, 170)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val m15ObStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 64, 170)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
         private val sweepPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 152, 0)
             strokeWidth = dp(2).toFloat()
@@ -1962,6 +1978,16 @@ render()
             val bearOb = svc?.bearishOrderBlocks?.get(symbol)
                 ?.takeIf { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
             val activeObs = listOfNotNull(bullOb, bearOb)
+            val identifiedM15Obs = activeObs.filter { ob ->
+                val h1End = if (ob.touchedEpoch > 0L) {
+                    (ob.touchedEpoch / 3600L) * 3600L + 3600L
+                } else 0L
+                ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
+                    ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
+                    ob.entryObEpoch >= h1End &&
+                    ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
+                    ob.entryObIdentifiedEpoch in h1End..(h1End + 8L * 3600L)
+            }
 
             // Sweep and CHoCH markings also come from those same pipeline
             // OBs, never from a different latest sweep in the pool.
@@ -2012,6 +2038,10 @@ render()
             activeObs.forEach { zone ->
                 minP = minOf(minP, zone.low)
                 maxP = maxOf(maxP, zone.high)
+            }
+            identifiedM15Obs.forEach { zone ->
+                minP = minOf(minP, zone.entryObLow)
+                maxP = maxOf(maxP, zone.entryObHigh)
             }
             activeSweeps.flatMap { listOf(it.level, it.chochPrice) }
                 .filter { it > 0.0 }.forEach { lvl ->
@@ -2065,6 +2095,15 @@ render()
                 canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, stroke)
             }
 
+            // Identified 15M OB zones — Pink, drawn above the 1H zones.
+            identifiedM15Obs.forEach { zone ->
+                val m15StartX = epochToX(zone.entryObEpoch)
+                val m15TopY = priceToY(zone.entryObHigh)
+                val m15BotY = priceToY(zone.entryObLow)
+                canvas.drawRect(m15StartX, m15TopY, padLeft + plotW, m15BotY, m15ObFillPaint)
+                canvas.drawRect(m15StartX, m15TopY, padLeft + plotW, m15BotY, m15ObStrokePaint)
+            }
+
             val minLineStartX = padLeft + plotW - (stepX * 10f)
 
             // 2. Dual H1 Liquidity Sweep Lines — Orange
@@ -2108,6 +2147,18 @@ render()
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
             }
 
+            // Pink 15M OB direction labels.
+            identifiedM15Obs.forEach { zone ->
+                val m15StartX = epochToX(zone.entryObEpoch)
+                val m15TopY = priceToY(zone.entryObHigh)
+                val m15BotY = priceToY(zone.entryObLow)
+                labelPaint.color = Color.rgb(255, 64, 170)
+                val label = if (zone.direction == "RISE") "15M OB ▲" else "15M OB ▼"
+                val labelY = minOf(m15BotY - dp(2).toFloat(), m15TopY + dp(12).toFloat())
+                    .coerceAtLeast(padTop + dp(10).toFloat())
+                canvas.drawText(label, m15StartX + dp(4).toFloat(), labelY, labelPaint)
+            }
+
             // 5. Live Price Line + Right-Side Price Badges
             val badgeLeft = padLeft + plotW + dp(4).toFloat()
             val badgeRight = w - dp(6).toFloat()
@@ -2126,6 +2177,10 @@ render()
             bearOb?.let {
                 rightTags.add(Triple(it.high, Color.rgb(244, 67, 54), Color.WHITE))
                 rightTags.add(Triple(it.low, Color.rgb(244, 67, 54), Color.WHITE))
+            }
+            identifiedM15Obs.forEach { zone ->
+                rightTags.add(Triple(zone.entryObHigh, Color.rgb(255, 64, 170), Color.WHITE))
+                rightTags.add(Triple(zone.entryObLow, Color.rgb(255, 64, 170), Color.WHITE))
             }
             if (liveQuote > 0.0) {
                 val liveY = priceToY(liveQuote)
@@ -3707,4 +3762,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
