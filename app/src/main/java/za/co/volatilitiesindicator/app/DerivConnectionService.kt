@@ -1561,31 +1561,28 @@ class DerivConnectionService : Service() {
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
-    // Pyramid ladder:
-    // ORIGINAL trailing trigger +30% / protect +20%.
-    // Pyramid legs execute at ORIGINAL +30%, +40%, +50%, +60%.
-    // Each pyramid leg then trails from its own profit:
-    // SCALE_30 +40/+30, SCALE_40 +50/+40, SCALE_50 +60/+50, SCALE_60 +70/+60.
-    // Legacy SCALE_20 and SCALE_80 entries only protect already-open old legs.
-    private fun trailingSchedule(role: String): Pair<Double, Double> = when (role) {
-        "SCALE_30" -> 40.0 to 30.0
-        "SCALE_40" -> 50.0 to 40.0
-        "SCALE_50" -> 60.0 to 50.0
-        "SCALE_60" -> 70.0 to 60.0
-        "SCALE_20" -> 40.0 to 30.0
-        "SCALE_80" -> 70.0 to 60.0
-        else -> 30.0 to 20.0
-    }
-
-    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
-        trailingSchedule(role).first
+    // Trade management rule for ORIGINAL and every pyramid leg:
+    //   peak/current +30% -> trailing floor +10%
+    //   peak/current +60% -> trailing floor +30%
+    //   peak/current +90% -> close (handled in evaluateContractTrailingStop)
+    // Pyramid legs execute only when the ORIGINAL reaches +30% and +60%.
+    // Legacy Ends Outside positions keep their previous stepped protection;
+    // no new Ends Outside position is created by this rule.
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
 
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
-        val (trigger, protect) = trailingSchedule(role)
-        if (peakPercent < trigger) return 0.0
-        val completedSteps = floor((peakPercent - trigger) / 10.0).toInt().coerceAtLeast(0)
-        return protect + (completedSteps * 10.0)
+        if (isEndsOutside) {
+            if (peakPercent < 30.0) return 0.0
+            val completedSteps = floor((peakPercent - 30.0) / 10.0).toInt().coerceAtLeast(0)
+            return 20.0 + (completedSteps * 10.0)
+        }
+        return when {
+            peakPercent >= 90.0 -> 90.0
+            peakPercent >= 60.0 -> 30.0
+            peakPercent >= 30.0 -> 10.0
+            else -> 0.0
+        }
     }
 
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
@@ -1608,39 +1605,41 @@ class DerivConnectionService : Service() {
                 sibling.direction != lockedDirection
         }
         if (hasOppositeSibling) return
-        // Do not mix ladders inside a setup that already started under the old
-        // +20/+40/+60/+80 rule. The new ladder starts cleanly on the next setup.
-        val hasLegacyPyramidLeg = position.scale20Triggered || position.scale80Triggered ||
-            positions.values.any { sibling ->
+
+        // Hard cap: maximum two pyramid legs per setup, including any legs
+        // already opened under the previous +40%/+50% ladder.
+        val existingPyramidRoles = positions.values
+            .filter { sibling ->
                 sibling.originalId == parentOriginalId &&
-                    (sibling.role == "SCALE_20" || sibling.role == "SCALE_80") &&
+                    sibling.role.startsWith("SCALE_") &&
                     !sibling.status.startsWith("ERROR")
             }
-        if (hasLegacyPyramidLeg) return
-        // Four pyramid legs, each 1%: execute at ORIGINAL +30%, +40%, +50%, +60%.
-        // Together with the 1% original, maximum planned exposure is 5%.
+            .map { it.role }
+            .toSet()
+        var pyramidCount = existingPyramidRoles.size
+        if (pyramidCount >= 2) return
+
+        // Two pyramid legs, each 1%: first at ORIGINAL +30%, second at
+        // ORIGINAL +60%. Together with the 1% original, maximum planned
+        // exposure is 3%.
         val legs = listOf(
             Triple(30.0, "SCALE_30", position.scale30Triggered),
-            Triple(40.0, "SCALE_40", position.scale40Triggered),
-            Triple(50.0, "SCALE_50", position.scale50Triggered),
             Triple(60.0, "SCALE_60", position.scale60Triggered)
         )
         for ((triggerPct, role, alreadyTriggered) in legs) {
             if (currentPercent < triggerPct) continue
-            val existingLeg = positions.values.any { sibling ->
-                sibling.originalId == parentOriginalId &&
-                    sibling.role == role &&
-                    !sibling.status.startsWith("ERROR")
-            }
+            val existingLeg = role in existingPyramidRoles
             if (alreadyTriggered || existingLeg) {
                 when (role) {
                     "SCALE_30" -> position.scale30Triggered = true
-                    "SCALE_40" -> position.scale40Triggered = true
-                    "SCALE_50" -> position.scale50Triggered = true
                     "SCALE_60" -> position.scale60Triggered = true
                 }
                 continue
             }
+            if (pyramidCount >= 2) continue
+            // If one legacy leg already exists and it is not SCALE_30, reserve
+            // the remaining slot for the +60% leg instead of adding SCALE_30 late.
+            if (role == "SCALE_30" && existingPyramidRoles.isNotEmpty()) continue
             if (availableBalance + 0.000001 < baseStake + reservedStake()) return
             val submitted = openPosition(
                 symbol = position.symbol, direction = lockedDirection, role = role,
@@ -1655,10 +1654,9 @@ class DerivConnectionService : Service() {
                 engineType = "SCALE_IN_+${triggerPct.toInt()}%"
             )
             if (submitted) {
+                pyramidCount += 1
                 when (role) {
                     "SCALE_30" -> position.scale30Triggered = true
-                    "SCALE_40" -> position.scale40Triggered = true
-                    "SCALE_50" -> position.scale50Triggered = true
                     "SCALE_60" -> position.scale60Triggered = true
                 }
                 positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == role }?.apply {
@@ -1678,27 +1676,34 @@ class DerivConnectionService : Service() {
         private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
-            position.trailingClosePending || !position.canSell) return
+            position.trailingClosePending) return
 
         val nowEpoch = System.currentTimeMillis() / 1000L
-        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
-
-        val currentPercent = (position.profit / position.stake) * 100.0   
-        val isEndsOutside = isEndsOutsidePosition(position)
-        val maxAllowedPct = if (isEndsOutside) 65.0 else 105.0
-        val hardTpTriggerPct = if (isEndsOutside) 57.0 else 94.0
-        val hardTpFloorPct = if (isEndsOutside) 54.0 else 90.0
-            
-            
+        val currentPercent = (position.profit / position.stake) * 100.0
         if (!currentPercent.isFinite()) return
 
+        // Pyramids are new contracts, so do not block them merely because the
+        // original is not yet valid to sell or is inside the 5-second
+        // trailing-close age guard. First pyramid at ORIGINAL +30%, second
+        // at ORIGINAL +60%.
         if (position.profit > 0.0 && position.role == "ORIGINAL") {
             evaluateProfitPyramiding(position, currentPercent, nowEpoch)
         }
 
-        if (currentPercent >= hardTpTriggerPct && position.profit > 0.0) {
+        if (!position.canSell) return
+        if (position.openedAtEpoch > 0L && (nowEpoch - position.openedAtEpoch) < 5L) return
+
+        val isEndsOutside = isEndsOutsidePosition(position)
+        val hardTpTriggerPct = if (isEndsOutside) 57.0 else 90.0
+        val hardTpFloorPct = if (isEndsOutside) 54.0 else 90.0
+        val peakPercent = maxOf(position.trailingPeakPercent, currentPercent)
+
+        // +90% close for ORIGINAL and pyramids. Peak is used as well as
+        // current profit so a missed +90% touch still closes when selling
+        // becomes available.
+        if (peakPercent >= hardTpTriggerPct && (!isEndsOutside || position.profit > 0.0)) {
             position.trailingActivated = true
-            if (currentPercent > position.trailingPeakPercent) position.trailingPeakPercent = currentPercent
+            position.trailingPeakPercent = peakPercent
             position.trailingStopPercent = hardTpFloorPct
             position.trailingCloseAttempts += 1
             position.trailingClosePending = true
@@ -1718,21 +1723,33 @@ class DerivConnectionService : Service() {
             return
         }
 
-        val activationPct = trailingActivationPercent(position.role, isEndsOutside)
-        if (!position.trailingActivated) {
-            if (currentPercent < activationPct) return
-            position.trailingActivated = true
-            position.trailingPeakPercent = currentPercent
-            position.trailingStopPercent = trailingProtectionPercent(currentPercent, position.role, isEndsOutside)
-        }
+        val wasActivated = position.trailingActivated
+        val oldPeakPercent = position.trailingPeakPercent
+        val oldStopPercent = position.trailingStopPercent
 
+        // Activate from peak, not only current profit: if price reached
+        // +30%/+60% while selling was unavailable and then fell back, the
+        // +10%/+30% floor still applies.
+        if (peakPercent < trailingActivationPercent(position.role, isEndsOutside)) return
+        position.trailingActivated = true
         if (currentPercent > position.trailingPeakPercent) {
             position.trailingPeakPercent = currentPercent
             position.trailingCloseRejected = false
             position.trailingCloseAttempts = 0
+        } else if (position.trailingPeakPercent < peakPercent) {
+            position.trailingPeakPercent = peakPercent
         }
-        position.trailingStopPercent = trailingProtectionPercent(position.trailingPeakPercent, position.role, isEndsOutside)
-        savePositions()
+        position.trailingStopPercent = trailingProtectionPercent(
+            position.trailingPeakPercent,
+            position.role,
+            isEndsOutside
+        )
+        if (!wasActivated ||
+            position.trailingPeakPercent != oldPeakPercent ||
+            position.trailingStopPercent != oldStopPercent
+        ) {
+            savePositions()
+        }
 
         if (currentPercent <= position.trailingStopPercent &&
             currentPercent < position.trailingPeakPercent) {
@@ -1740,6 +1757,9 @@ class DerivConnectionService : Service() {
             position.trailingClosePending = true
             position.status = "CLOSING"
             val useMarketFallback = position.trailingCloseRejected || position.trailingCloseAttempts >= 3 || position.trailingStopPercent <= 0.0
+            // Close is triggered at the exact protected floor. The sell
+            // request allows 2% tolerance so Deriv does not reject it while
+            // price is moving through the floor.
             val protectedFloorPercent = (position.trailingStopPercent - 2.0).coerceAtLeast(0.0)
             val minimumPayout = if (useMarketFallback) 0.0 else roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
             position.trailingCloseFloorPrice = minimumPayout
