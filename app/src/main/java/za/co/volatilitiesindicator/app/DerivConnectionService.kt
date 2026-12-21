@@ -2038,7 +2038,7 @@ class DerivConnectionService : Service() {
             position.profit > 0.0 &&
             position.role == "ORIGINAL"
         ) {
-            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
+         // Pyramid entries disabled: evaluateProfitPyramiding(position, currentPercent, nowEpoch)
         }
 
         if (!position.basketClosePending) {
