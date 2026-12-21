@@ -75,6 +75,7 @@ class DerivApiClient(
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -145,6 +146,9 @@ class DerivApiClient(
         cancelReconnect()
         stopHeartbeat()
         closeSocketOnly()
+        connecting = true
+        connectingStartedAt = System.currentTimeMillis()
+        connected = false
 
         callback.onConnecting("Connecting to Deriv account...")
         loadAccountsAndConnect()
@@ -158,6 +162,7 @@ class DerivApiClient(
         val generation = connectionGeneration
         val token = accessToken
         if (token.isNullOrBlank()) {
+            connecting = false
             callback.onError("No Deriv access token available.")
             return
         }
@@ -213,6 +218,7 @@ class DerivApiClient(
         }
 
         if (accounts.isEmpty()) {
+            connecting = false
             callback.onError("No Deriv trading accounts were returned.")
             return
         }
@@ -248,12 +254,14 @@ class DerivApiClient(
 
         if (selectedAccount == null) {
             val available = accounts.joinToString(", ") { it.optString("account_type", "unknown") }
+            connecting = false
             callback.onError("No ${accountType.lowercase()} Deriv account was found. Available account types: $available")
             return
         }
 
         val selectedId = selectedAccount.optString("account_id", "").trim()
         if (selectedId.isEmpty()) {
+            connecting = false
             callback.onError("Deriv returned a ${accountType.lowercase()} account without an account ID.")
             return
         }
@@ -266,6 +274,7 @@ class DerivApiClient(
     private fun requestWebSocketOtp(selectedAccountId: String, generation: Int = connectionGeneration) {
         val token = accessToken
         if (token.isNullOrBlank()) {
+            connecting = false
             callback.onError("No Deriv access token available for WebSocket authentication.")
             return
         }
@@ -417,13 +426,20 @@ class DerivApiClient(
                 lastAuthenticatedMessageAt = System.currentTimeMillis()
                 val json = try { JSONObject(text) } catch (_: Exception) { return }
                 if (json.has("error") && !connected) {
-                    val err = json.optJSONObject("error")?.optString("message", "Authorization failed") ?: "Authorization failed"
-                    accountManuallyDisconnected = true
+                    val errorObj = json.optJSONObject("error")
+                    val errCode = errorObj?.optString("code", "") ?: ""
+                    val err = errorObj?.optString("message", "Authorization failed") ?: "Authorization failed"
                     connecting = false
                     connected = false
-                    callback.onError("Deriv token invalid or expired ($err). Please sign in again.")
+                    webSocket = null
+                    callback.onError("Deriv authorization failed ($err). Auto-reconnect active.")
                     callback.onDisconnected()
                     try { socket.close(1000, "Auth failed") } catch (_: Exception) {}
+                    if (errCode.equals("InvalidToken", true)) {
+                        accountManuallyDisconnected = true
+                    } else {
+                        scheduleReconnect()
+                    }
                     return
                 }
                 if (json.optString("msg_type") == "authorize") {
@@ -977,6 +993,7 @@ class DerivApiClient(
     }
 
     private fun scheduleReconnect() {
+        connecting = false
         if (manuallyDisconnected || accountManuallyDisconnected || reconnectScheduled) return
         reconnectScheduled = true
         val delaySeconds = minOf(60L, 5L shl reconnectAttempt.coerceAtMost(4))
@@ -1057,10 +1074,45 @@ class DerivApiClient(
         if (connecting && !stuckConnecting) return
         val socket = webSocket
         val lastMessageAt = lastAuthenticatedMessageAt
-        val stale = lastMessageAt > 0L && now - lastMessageAt > 45_000L
+        val stale = lastMessageAt > 0L && now - lastMessageAt > 20_000L
         if (connected && socket != null && !stale) return
         connecting = false
         cancelReconnect()
+        connectWithAccessToken(token, selectedAccountType, targetAccountId ?: preferredAccountId)
+    }
+
+    fun reconnectAfterNetworkChange(token: String, selectedAccountType: String, targetAccountId: String? = null) {
+        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
+        cancelReconnect()
+        marketDataReconnectFuture?.cancel(false)
+        marketDataReconnectFuture = null
+        stopHeartbeat()
+
+        val oldAccountSocket = webSocket
+        webSocket = null
+        connected = false
+        connecting = false
+        lastAuthenticatedMessageAt = 0L
+        try { oldAccountSocket?.cancel() } catch (_: Exception) {}
+
+        val oldMarketSocket = marketDataSocket
+        marketDataSocket = null
+        marketDataTimeout?.cancel(false)
+        marketDataTimeout = null
+        try { oldMarketSocket?.cancel() } catch (_: Exception) {}
+        candleRequestSymbols.clear()
+        m15CandleRequestSymbols.clear()
+        candleSubscriptionSymbols.clear()
+        m15CandleSubscriptionSymbols.clear()
+        subscriptionSymbols.clear()
+        marketDataAttempt = 0
+        marketDataEndpointIndex = 0
+        lastMarketDataMessageAt = 0L
+
+        try { httpClient.connectionPool.evictAll() } catch (_: Exception) {}
+        try { webSocketClient.connectionPool.evictAll() } catch (_: Exception) {}
+
+        connectMarketDataEndpoint()
         connectWithAccessToken(token, selectedAccountType, targetAccountId ?: preferredAccountId)
     }
 
@@ -1090,6 +1142,9 @@ class DerivApiClient(
         cancelReconnect()
         stopHeartbeat()
         closeSocketOnly()
+        connecting = true
+        connectingStartedAt = System.currentTimeMillis()
+        connected = false
         callback.onConnecting("Switching to Deriv $accountType${if (cleanTarget != null) " ($cleanTarget)" else ""} account...")
         loadAccountsAndConnect()
     }
