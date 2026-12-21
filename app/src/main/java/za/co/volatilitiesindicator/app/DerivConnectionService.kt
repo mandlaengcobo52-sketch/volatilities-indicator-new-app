@@ -274,6 +274,9 @@ class DerivConnectionService : Service() {
         var lastSellError: String = "",
         var basketClosePending: Boolean = false,
         var basketCloseAtMarket: Boolean = false,
+        var basketNetPercent: Double = 0.0,
+        var basketPeakPercent: Double = 0.0,
+        var basketStopPercent: Double = 0.0,
         var scale20Triggered: Boolean = false,
         var scale30Triggered: Boolean = false,
         var scale40Triggered: Boolean = false,
@@ -909,6 +912,9 @@ class DerivConnectionService : Service() {
                             .put("trailing_stop_percent", p.trailingStopPercent)
                             .put("basket_close_pending", p.basketClosePending)
                             .put("basket_close_at_market", p.basketCloseAtMarket)
+                            .put("basket_net_percent", p.basketNetPercent)
+                            .put("basket_peak_percent", p.basketPeakPercent)
+                            .put("basket_stop_percent", p.basketStopPercent)
                             .put("trailing_close_attempts", p.trailingCloseAttempts)
                             .put("last_sell_error", p.lastSellError)
                             .put("audit_stage1", p.auditStage1Text)
@@ -1689,9 +1695,14 @@ class DerivConnectionService : Service() {
     // Between those anchors the floor moves in 1-point steps: 15 points of
     // room below +75% peak, then 10 points of room from +75% to +90%.
     // Pyramid legs execute only when the ORIGINAL reaches +30% and +60%.
-    // When the ORIGINAL reaches its floor or +90%, its pyramid legs close as
-    // one basket instead of being left exposed. A pyramid reaching its own
-    // floor or +90% closes that leg.
+    // Once a pyramid leg is bought, basket-net protection also applies:
+    // combined original + pyramid profit is measured in percent of one
+    // execution stake, with a minimum +15% net floor and then a floor
+    // 15 points below the basket net peak. This stops an equal-size
+    // pyramid loss from wiping out the original's protected profit.
+    // When the ORIGINAL reaches its floor, the basket net floor or +90%,
+    // its pyramid legs close as one basket instead of being left exposed.
+    // A pyramid reaching its own floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
@@ -1771,6 +1782,63 @@ class DerivConnectionService : Service() {
             }
             .sortedBy { it.role }
             .forEach { requestBasketLegClose(it) }
+    }
+
+    // Basket-net protection: after a pyramid leg is bought, protect the
+    // combined profit, not only the original. Net percent is combined
+    // profit divided by one execution stake (the original stake), so
+    // +15% means +15% of one 3% execution. The floor starts at +15%
+    // and rises to basket peak minus 15 points.
+    private fun evaluateBasketNetProtection(original: Position): Boolean {
+        if (original.role != "ORIGINAL" || original.status != "OPEN" ||
+            original.basketClosePending || isEndsOutsidePosition(original)
+        ) return original.basketClosePending
+
+        val parentOriginalId = original.originalId.ifBlank { original.localId }
+        val legs = positions.values.filter { sibling ->
+            sibling.localId != original.localId &&
+                sibling.originalId == parentOriginalId &&
+                sibling.role.startsWith("SCALE_") &&
+                !sibling.status.startsWith("ERROR") &&
+                (sibling.contractId > 0L || sibling.status == "CLOSED")
+        }
+        if (legs.isEmpty()) return false
+
+        val baseStake = original.initialStake.takeIf { it > 0.0 && it.isFinite() }
+            ?: original.stake.takeIf { it > 0.0 && it.isFinite() }
+            ?: return false
+        val basketProfit = original.profit + legs.sumOf { it.profit }
+        val basketNetPercent = (basketProfit / baseStake) * 100.0
+        if (!basketNetPercent.isFinite()) return false
+
+        val oldPeakPercent = original.basketPeakPercent
+        val oldStopPercent = original.basketStopPercent
+        original.basketNetPercent = basketNetPercent
+        if (basketNetPercent > original.basketPeakPercent) {
+            original.basketPeakPercent = basketNetPercent
+        }
+        original.basketStopPercent = maxOf(15.0, original.basketPeakPercent - 15.0)
+
+        if (basketNetPercent > original.basketStopPercent) {
+            if (original.basketPeakPercent != oldPeakPercent ||
+                original.basketStopPercent != oldStopPercent
+            ) {
+                savePositions()
+            }
+            return false
+        }
+
+        // Latch the basket exit. Original and legs close at market so a
+        // minimum-payout rejection on one leg cannot surrender the net
+        // floor while the other leg keeps moving.
+        original.basketClosePending = true
+        original.basketCloseAtMarket = true
+        closePyramidBasket(original)
+        if (original.canSell && !original.trailingClosePending) {
+            requestPositionClose(original, 0.0)
+        }
+        savePositions()
+        return true
     }
 
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
@@ -1929,6 +1997,21 @@ class DerivConnectionService : Service() {
             peakPercent >= trailingActivationPercent(position.role, isEndsOutside) &&
             currentPercent <= position.trailingStopPercent &&
             currentPercent < peakPercent
+
+        // Basket-net protection is evaluated on both original and pyramid
+        // contract updates, because either leg's profit can move the
+        // combined net through its floor.
+        if (!isEndsOutside && !position.basketClosePending) {
+            if (position.role == "ORIGINAL") {
+                evaluateBasketNetProtection(position)
+            } else if (position.role.startsWith("SCALE_")) {
+                val original = positions.values.firstOrNull { candidate ->
+                    candidate.role == "ORIGINAL" &&
+                        candidate.originalId.ifBlank { candidate.localId } == position.originalId
+                }
+                if (original != null) evaluateBasketNetProtection(original)
+            }
+        }
 
         // Latch the exit once the floor or hard target is reached. A later
         // recovery does not cancel a stop that has already triggered.
@@ -3840,6 +3923,9 @@ class DerivConnectionService : Service() {
                 .put("lastSellError", p.lastSellError)
                 .put("basketClosePending", p.basketClosePending)
                 .put("basketCloseAtMarket", p.basketCloseAtMarket)
+                .put("basketNetPercent", p.basketNetPercent)
+                .put("basketPeakPercent", p.basketPeakPercent)
+                .put("basketStopPercent", p.basketStopPercent)
                 .put("scale20Triggered", p.scale20Triggered)
                 .put("scale30Triggered", p.scale30Triggered)
                 .put("scale40Triggered", p.scale40Triggered)
@@ -3905,6 +3991,9 @@ lastSellAttemptEpoch = o.optLong("lastSellAttemptEpoch", 0L)
 lastSellError = o.optString("lastSellError", "")
 basketClosePending = o.optBoolean("basketClosePending", false)
 basketCloseAtMarket = o.optBoolean("basketCloseAtMarket", false)
+basketNetPercent = o.optDouble("basketNetPercent", 0.0)
+basketPeakPercent = o.optDouble("basketPeakPercent", 0.0)
+basketStopPercent = o.optDouble("basketStopPercent", 0.0)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
 scale30Triggered = o.optBoolean("scale30Triggered", false)
 scale40Triggered = o.optBoolean("scale40Triggered", false)
