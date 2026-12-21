@@ -1559,6 +1559,16 @@ render()
                 ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
                 ob.entryObIdentifiedEpoch in h1End..(h1End + 8L * 3600L)
         }
+        fun executionDeadline(ob: OrderBlockState?): Long {
+            if (ob == null || ob.m15ConfirmationEpoch <= 0L) return 0L
+            return minOf(
+                ob.entryObIdentifiedEpoch + 3L * 3600L,
+                ob.m15ConfirmationEpoch + 15L * 60L
+            )
+        }
+        fun executionMissed(ob: OrderBlockState?): Boolean =
+            hasM15Ob(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L &&
+                nowSec > executionDeadline(ob)
         fun executionReady(ob: OrderBlockState?): Boolean {
             if (ob == null || !hasM15Ob(ob)) return false
             val windowEnd = ob.entryObIdentifiedEpoch + 3L * 3600L
@@ -1572,17 +1582,15 @@ render()
                 ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
                 ob.m15ConfirmationEpoch <= windowEnd &&
-                nowSec in ob.m15ConfirmationEpoch..minOf(
-                    windowEnd,
-                    ob.m15ConfirmationEpoch + 120L
-                )
+                nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
         }
         fun stageText(ob: OrderBlockState): String {
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             return when {
-                executionReady(ob) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY"
+                executionReady(ob) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
                 ob.h1ObRearmRequired -> "STAGE 4 $dirWord 1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-                hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · STALE · NO LATE ENTRY"
+                executionMissed(ob) -> "$dirWord 15M CHoCH CONFIRMED · EXECUTION MISSED · RELEASED"
+                hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord 15M CHoCH CONFIRMED · EXECUTION NOT READY"
                 hasM15Ob(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M CHoCH WITHIN 3H"
                 ob.touched && nowSec < h1TouchEnd(ob) -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 1H CANDLE EXPIRY"
                 ob.touched -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 15M OB IDENTIFICATION WITHIN 8H"
@@ -1668,15 +1676,15 @@ render()
         val bullS2 = bullRunning || (bullChochLvl > 0.0 && bullChochEp > 0L)
         val bullS3 = bullRunning || bullOb != null
         val bullS4 = bullRunning || (bullOb != null && bullOb.touched)
-        val bullS5 = bullRunning || hasM15Ob(bullOb)
-        val bullS6 = bullRunning || (bullOb != null && bullOb.m15ConfirmationEpoch > 0L)
+        val bullS5 = bullRunning || (hasM15Ob(bullOb) && !executionMissed(bullOb))
+        val bullS6 = bullRunning || bullReady
 
         val bearS1 = bearRunning || (bearSweepLvl > 0.0 && bearSweepEp > 0L)
         val bearS2 = bearRunning || (bearChochLvl > 0.0 && bearChochEp > 0L)
         val bearS3 = bearRunning || bearOb != null
         val bearS4 = bearRunning || (bearOb != null && bearOb.touched)
-        val bearS5 = bearRunning || hasM15Ob(bearOb)
-        val bearS6 = bearRunning || (bearOb != null && bearOb.m15ConfirmationEpoch > 0L)
+        val bearS5 = bearRunning || (hasM15Ob(bearOb) && !executionMissed(bearOb))
+        val bearS6 = bearRunning || bearReady
 
         val masterDecision = when {
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
@@ -1731,10 +1739,11 @@ render()
 
             val executionText = when {
                 isRunningSide -> "RUNNING (${formatStake(runningPos!!.stake)})"
-                executionReady(ob) && !autoTradingEnabled -> "15M CHoCH CONFIRMED · READY · AUTO OFF"
-                executionReady(ob) -> "15M CHoCH CONFIRMED · READY TO EXECUTE"
+                executionReady(ob) && !autoTradingEnabled -> "15M CHoCH CONFIRMED · READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
+                executionReady(ob) -> "15M CHoCH CONFIRMED · READY TO EXECUTE UNTIL ${formatDateTime(executionDeadline(ob))}"
                 ob != null && ob.h1ObRearmRequired -> "1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
-                hasM15Ob(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L -> "15M CHoCH CONFIRMED · STALE · NO LATE ENTRY"
+                executionMissed(ob) -> "15M CHoCH CONFIRMED · EXECUTION MISSED · RELEASED"
+                hasM15Ob(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L -> "15M CHoCH CONFIRMED · EXECUTION NOT READY"
                 hasM15Ob(ob) -> "WAITING 15M CHoCH WITHIN 3H"
                 ob != null && ob.touched && nowSec < h1TouchEnd(ob) -> "WAITING 1H TOUCH CANDLE EXPIRY"
                 ob != null && ob.touched -> "WAITING 15M OB IDENTIFICATION WITHIN 8H"
@@ -1811,6 +1820,7 @@ render()
                         val m15Text = if (hasM15Ob(ob)) {
                             "15M OB ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} identified ${formatDateTime(ob.entryObIdentifiedEpoch)}" +
                                 when {
+                                    executionMissed(ob) -> " · CHoCH confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)} · MISSED · RELEASED"
                                     ob.m15ConfirmationEpoch > 0L -> " · CHoCH confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)}"
                                     else -> " · waiting 15M CHoCH within 3H"
                                 }
