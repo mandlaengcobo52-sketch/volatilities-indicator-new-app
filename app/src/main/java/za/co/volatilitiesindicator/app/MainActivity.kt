@@ -1972,7 +1972,7 @@ render()
             } else {
                 candlesByIndex[symbol]?.takeIf { it.size >= 2 }
                     ?: connectionService?.candlesByIndex?.get(symbol)
-                        }
+            }
             val visibleCount = if (tf == "15M") 46 else 40
             val candles = rawList?.takeLast(visibleCount).orEmpty()
             if (candles.size < 2) {
