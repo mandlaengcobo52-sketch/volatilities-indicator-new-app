@@ -1780,7 +1780,7 @@ class DerivConnectionService : Service() {
         if (position.expiryEpoch > 0L && pyramidDurationSeconds < 900L) return
         if (!currentPercent.isFinite() || currentPercent >= 90.0 || position.basketClosePending) return
         if (!canOpenNewTradeByPolicy()) return
-        val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
+        val baseStake = roundStake((dailyCapital * 0.03).takeIf { it > 0.0 } ?: position.initialStake)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake + reservedStake()) return
         val lockedDirection = lockedSetupDirection(position) ?: return
         if (position.direction != lockedDirection) return
@@ -1811,9 +1811,9 @@ class DerivConnectionService : Service() {
         var pyramidCount = existingPyramidRoles.size
         if (pyramidCount >= 2) return
 
-        // Two pyramid legs, each 1%: first at ORIGINAL +30%, second at
-        // ORIGINAL +60%. Together with the 1% original, maximum planned
-        // exposure is 3%. If profit jumps straight through +60% before the
+        // Two pyramid legs, each 3%: first at ORIGINAL +30%, second at
+        // ORIGINAL +60%. Together with the 3% original, maximum planned
+        // exposure is 9%. If profit jumps straight through +60% before the
         // first leg exists, open only the +60% leg at that price; do not add
         // both pyramids in the same update.
         val jumpStraightToScale60 = currentPercent >= 60.0 &&
@@ -3221,7 +3221,7 @@ class DerivConnectionService : Service() {
             }
 
             val today = utcDayKey(nowSec)
-            val stake = roundStake(dailyCapital * 0.01)
+            val stake = roundStake(dailyCapital * 0.03)
             if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
             val originalId = "SMC-M15-$today-$symbol-${UUID.randomUUID()}"
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
