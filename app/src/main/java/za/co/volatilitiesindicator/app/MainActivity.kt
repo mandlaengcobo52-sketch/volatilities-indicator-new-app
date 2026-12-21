@@ -1648,8 +1648,8 @@ render()
 
         // Audit line is cheap enough at the throttled rate and is not part of
         // the checklist signature, because candle OHLC changes every tick.
-        val h1List = candlesByIndex[symbol]
-        val m15List = m15CandlesByIndex[symbol]
+        val h1List = candlesByIndex[symbol]?.takeIf { it.isNotEmpty() } ?: svc?.candlesByIndex?.get(symbol)
+        val m15List = m15CandlesByIndex[symbol]?.takeIf { it.isNotEmpty() } ?: svc?.m15CandlesByIndex?.get(symbol)
         val lastH1 = h1List?.lastOrNull()
         val lastM15 = m15List?.lastOrNull()
         val auditSb = StringBuilder()
@@ -1966,7 +1966,13 @@ render()
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), borderPaint)
 
             val tf = chartTimeframes[symbol] ?: "H1"
-            val rawList = if (tf == "15M") m15CandlesByIndex[symbol] else candlesByIndex[symbol]
+            val rawList = if (tf == "15M") {
+                m15CandlesByIndex[symbol]?.takeIf { it.size >= 2 }
+                    ?: connectionService?.m15CandlesByIndex?.get(symbol)
+            } else {
+                candlesByIndex[symbol]?.takeIf { it.size >= 2 }
+                    ?: connectionService?.candlesByIndex?.get(symbol)
+                        }
             val visibleCount = if (tf == "15M") 46 else 40
             val candles = rawList?.takeLast(visibleCount).orEmpty()
             if (candles.size < 2) {
