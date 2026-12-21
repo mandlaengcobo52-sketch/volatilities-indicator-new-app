@@ -44,22 +44,22 @@ class DerivConnectionService : Service() {
     fun getService(): DerivConnectionService = this@DerivConnectionService
     }
 
-    internal val binder = LocalBinder()
+    private val binder = LocalBinder()
 
     @Volatile
-    internal var activityCallback: DerivApiClient.Callback? = null
+    private var activityCallback: DerivApiClient.Callback? = null
 
     @Volatile
-    internal var activePlatformUserId: String = ""
-    internal var wakeLock: PowerManager.WakeLock? = null
-    internal var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
-    internal var networkCallback: ConnectivityManager.NetworkCallback? = null
-    internal val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
-        internal val serviceHandler = Handler(Looper.getMainLooper())
-    internal var candleRefreshTickCount = 0
-    @Volatile internal var enginePublishInFlight = false
-    @Volatile internal var engineCommandInFlight = false
-    internal val candleRefreshTask = object : Runnable {
+    private var activePlatformUserId: String = ""
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
+        private val serviceHandler = Handler(Looper.getMainLooper())
+    private var candleRefreshTickCount = 0
+    @Volatile private var enginePublishInFlight = false
+    @Volatile private var engineCommandInFlight = false
+    private val candleRefreshTask = object : Runnable {
         override fun run() {
             if (candleRefreshTickCount % 4 == 0) {
                 client.refreshHistoricalCandles()
@@ -110,14 +110,14 @@ class DerivConnectionService : Service() {
     val activeOrderBlocksByIndex = ConcurrentHashMap<String, MutableList<OrderBlockState>>()
     val activeLiquiditySweepsByIndex = ConcurrentHashMap<String, MutableList<LiquiditySweepState>>()
     val orderBlockPool get() = activeOrderBlocksByIndex
-    internal val activeSetupWindowSec = 30L * 24L * 3600L
-    internal val h1ObWindowSec = 8L * 3600L
-    internal val m15ObWindowSec = 3L * 3600L
+    private val activeSetupWindowSec = 30L * 24L * 3600L
+    private val h1ObWindowSec = 8L * 3600L
+    private val m15ObWindowSec = 3L * 3600L
     // The 3H window is for the 15M CHoCH to confirm after the 15M OB is
     // identified. Execution then has only a 15-minute recovery grace,
     // capped by the 3H deadline. After that the setup is missed, cleared,
     // and released so it cannot enter stale or block fresher setups.
-    internal val m15ExecutionGraceSec = 15L * 60L
+    private val m15ExecutionGraceSec = 15L * 60L
     val h1MarketStructure = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val h1SweepLevel = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val h1SweepTime = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -164,26 +164,26 @@ class DerivConnectionService : Service() {
     @Volatile var planStartCapital = 0.0
     @Volatile var availableDerivAccounts: List<DerivApiClient.DerivAccountInfo> = emptyList()
 
-    internal var requestCounter = 7000
-    internal val pendingContractsForRequests = ConcurrentHashMap<Int, String>()
-    internal val contractDurationCache = ConcurrentHashMap<String, String>()
-    internal val lastH1EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    internal val lastM15EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    internal val entryCandleRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private var requestCounter = 7000
+    private val pendingContractsForRequests = ConcurrentHashMap<Int, String>()
+    private val contractDurationCache = ConcurrentHashMap<String, String>()
+    private val lastH1EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastM15EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val entryCandleRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // Required sequence: H1 liquidity sweep -> H1 CHoCH -> 1H OB identification
     // -> 1H OB touch -> that H1 candle expires -> 15M OB identification within
     // 8 hours -> 15M OB touch -> that 15M candle expires beyond the OB within
     // 3 hours of 15M identification -> execution.
-    @Volatile internal var lastPositionsSaveAt = 0L
+    @Volatile private var lastPositionsSaveAt = 0L
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
     val originalTriggered = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
 
-    internal val settingsPrefs by lazy { getSharedPreferences("vi_settings", MODE_PRIVATE) }
-    internal val oauthPrefs by lazy { SecureTokenStore.oauthPrefs(this) }
-    internal val platformPrefs by lazy { SecureTokenStore.platformPrefs(this) }
-    internal val obPrefs by lazy { getSharedPreferences("vi_persistent_order_blocks", MODE_PRIVATE) }
-    internal val tradePrefs get() = getSharedPreferences(
+    private val settingsPrefs by lazy { getSharedPreferences("vi_settings", MODE_PRIVATE) }
+    private val oauthPrefs by lazy { SecureTokenStore.oauthPrefs(this) }
+    private val platformPrefs by lazy { SecureTokenStore.platformPrefs(this) }
+    private val obPrefs by lazy { getSharedPreferences("vi_persistent_order_blocks", MODE_PRIVATE) }
+    private val tradePrefs get() = getSharedPreferences(
         "vi_trade_engine_${activePlatformUserId.ifBlank { "default" }}_${executionMode.lowercase(Locale.US)}_${activeAccountId.ifBlank { "default" }}",
         MODE_PRIVATE
     )
@@ -292,10 +292,9 @@ class DerivConnectionService : Service() {
         var contractType: String = "",
         var durationSeconds: Long = 0L
     )
-    internal val serviceBootEpochSec = System.currentTimeMillis() / 1000L
     fun getPlatformUserId(): String = activePlatformUserId
 
-    internal fun prefDouble(key: String, default: Double = 0.0): Double =
+    private fun prefDouble(key: String, default: Double = 0.0): Double =
         try {
             tradePrefs.getString(key, null)?.toDoubleOrNull()
                 ?: tradePrefs.getFloat(key, default.toFloat()).toDouble()
@@ -343,7 +342,7 @@ class DerivConnectionService : Service() {
             ensurePlanBaselineCapital(availableBalance)
         }
     }
-    internal fun ensurePlanBaselineCapital(currentBalance: Double) {
+    private fun ensurePlanBaselineCapital(currentBalance: Double) {
         if (currentBalance <= 0.0) return
         val isCappedRole = platformUserRole == "user" || platformUserRole == "investor"
         if (!isCappedRole) return
@@ -665,7 +664,7 @@ class DerivConnectionService : Service() {
         return START_STICKY
     }
 
-    internal fun scheduleWakeupHeartbeat() {
+    private fun scheduleWakeupHeartbeat() {
         try {
             val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
             val i = Intent(this, DerivConnectionService::class.java).apply { action = ACTION_HEARTBEAT }
@@ -689,7 +688,7 @@ class DerivConnectionService : Service() {
         } catch (_: Throwable) { }
     }
 
-    internal fun pipelineSideJson(symbol: String, direction: String): JSONObject {
+    private fun pipelineSideJson(symbol: String, direction: String): JSONObject {
         val ob = (if (direction == "RISE") bullishOrderBlocks[symbol] else bearishOrderBlocks[symbol])
             ?.takeIf { !it.invalidated && !it.consumed }
         val runningPos = positions.values.firstOrNull {
@@ -765,7 +764,7 @@ class DerivConnectionService : Service() {
             )
     }
 
-    internal fun activeOrderBlocksJson(symbol: String): JSONArray {
+    private fun activeOrderBlocksJson(symbol: String): JSONArray {
         val out = JSONArray()
         activeOrderBlocksByIndex[symbol].orEmpty()
             .filter { isValidH1OrderBlock(it, System.currentTimeMillis() / 1000L) }
@@ -800,7 +799,7 @@ class DerivConnectionService : Service() {
         return out
     }
 
-    internal fun activeLiquiditySweepsJson(symbol: String): JSONArray {
+    private fun activeLiquiditySweepsJson(symbol: String): JSONArray {
         val out = JSONArray()
         activeLiquiditySweepsByIndex[symbol].orEmpty()
             .sortedByDescending { it.sweepEpoch }
@@ -819,7 +818,7 @@ class DerivConnectionService : Service() {
         return out
     }
 
-    internal fun pipelinesJson(): JSONArray {
+    private fun pipelinesJson(): JSONArray {
         val out = JSONArray()
         synchronized(engineLock) {
             indexes.forEach { symbol ->
@@ -843,7 +842,7 @@ class DerivConnectionService : Service() {
     }
 
 
-    internal fun currentDeviceId(): String {
+    private fun currentDeviceId(): String {
         var id = settingsPrefs.getString("vi_device_id", "").orEmpty()
         if (id.isBlank()) {
             id = UUID.randomUUID().toString()
@@ -852,7 +851,7 @@ class DerivConnectionService : Service() {
         return id
     }
 
-    internal fun currentDeviceName(): String {
+    private fun currentDeviceName(): String {
         val configured = try {
             android.provider.Settings.Global.getString(
                 contentResolver,
@@ -870,7 +869,7 @@ class DerivConnectionService : Service() {
         }.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
     }
 
-    internal fun publishEngineStatus() {
+    private fun publishEngineStatus() {
         if (enginePublishInFlight) return
         val token = platformPrefs.getString("token", "").orEmpty()
         if (token.isBlank()) return
@@ -1027,7 +1026,7 @@ class DerivConnectionService : Service() {
         }.start()
     }
 
-    internal fun engineApiPost(action: String, fields: Map<String, String>): Pair<Int, String> {
+    private fun engineApiPost(action: String, fields: Map<String, String>): Pair<Int, String> {
         val token = platformPrefs.getString("token", "").orEmpty()
         if (token.isBlank()) return 401 to ""
         val body = buildString {
@@ -1058,7 +1057,7 @@ class DerivConnectionService : Service() {
         }
     }
 
-    internal fun pollEngineCommand() {
+    private fun pollEngineCommand() {
         if (engineCommandInFlight) return
         val token = platformPrefs.getString("token", "").orEmpty()
         if (token.isBlank()) return
@@ -1224,7 +1223,7 @@ class DerivConnectionService : Service() {
         }.start()
     }
 
-    internal fun reconnectStoredSessionIfAllowed() {
+    private fun reconnectStoredSessionIfAllowed() {
         if (oauthPrefs.getBoolean("deriv_manual_disconnect", false)) return
         val platformToken = platformPrefs.getString("token", "").orEmpty()
         val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
@@ -1249,7 +1248,7 @@ class DerivConnectionService : Service() {
         // =========================================================================
     // TRADE DATA & PROGRESSIVE PROFIT PROTECTION (ROOM SHRINKS AS PROFIT GROWS)
     // =========================================================================
-    internal fun deriveContractDirection(contract: JSONObject): String? {
+    private fun deriveContractDirection(contract: JSONObject): String? {
         val contractType = contract.optString("contract_type", "").uppercase(Locale.US)
         val shortcode = contract.optString("shortcode", "").uppercase(Locale.US)
         return when {
@@ -1283,11 +1282,11 @@ class DerivConnectionService : Service() {
         }
     }
 
-    internal fun lockedSetupDirection(position: Position): String? =
+    private fun lockedSetupDirection(position: Position): String? =
         listOf(position.originalSignalDirection, position.entryChochDirection, position.direction)
             .firstOrNull { it == "RISE" || it == "FALL" }
 
-    internal fun handleServiceTradeData(json: JSONObject) {
+    private fun handleServiceTradeData(json: JSONObject) {
         val reqId = json.optInt("req_id", -1)
         val echoSellContractId = json.optJSONObject("echo_req")?.optLong("sell", 0L) ?: 0L
         val localId = pendingRequests[reqId] ?: pendingContractsForRequests[reqId]
@@ -1559,7 +1558,7 @@ class DerivConnectionService : Service() {
             }
         }
     }
-        internal fun subscribePosition(contractId: Long) {
+        private fun subscribePosition(contractId: Long) {
         if (contractId <= 0L || contractId in subscribedContracts) return
         subscribedContracts.add(contractId)
         val req = JSONObject()
@@ -1571,7 +1570,7 @@ class DerivConnectionService : Service() {
         }
     }
 
-    internal fun pollPositionSnapshot(contractId: Long) {
+    private fun pollPositionSnapshot(contractId: Long) {
         if (contractId <= 0L) return
         val req = JSONObject()
             .put("proposal_open_contract", 1)
@@ -1579,7 +1578,7 @@ class DerivConnectionService : Service() {
         client.send(req)
     }
 
-    internal fun handleOpenContract(contract: JSONObject) {
+    private fun handleOpenContract(contract: JSONObject) {
         val contractId = contract.optLong("contract_id", 0L)
         if (contractId <= 0L) return
         val isVirtualFlag = contract.optInt("is_virtual", -1)
@@ -1678,7 +1677,7 @@ class DerivConnectionService : Service() {
         }
         savePositionsThrottled()
     }
-        internal fun isEndsOutsidePosition(position: Position): Boolean =
+        private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
     // Progressive profit-protection rule for ORIGINAL and every pyramid leg.
@@ -1695,9 +1694,9 @@ class DerivConnectionService : Service() {
     // floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
-    internal fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
 
-    internal fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
+    private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         if (isEndsOutside) {
             if (peakPercent < 30.0) return 0.0
@@ -1712,7 +1711,7 @@ class DerivConnectionService : Service() {
         }
     }
 
-    internal fun requestPositionClose(position: Position, minimumPayout: Double): Boolean {
+    private fun requestPositionClose(position: Position, minimumPayout: Double): Boolean {
         if (position.status == "CLOSED" || position.status.startsWith("ERROR")) return false
         if (position.contractId <= 0L || !position.canSell || position.trailingClosePending) return false
 
@@ -1743,7 +1742,7 @@ class DerivConnectionService : Service() {
         return true
     }
 
-    internal fun requestBasketLegClose(position: Position) {
+    private fun requestBasketLegClose(position: Position) {
         if (position.status == "CLOSED" || position.status.startsWith("ERROR")) return
 
         // Latch the basket decision. If the pyramid has not been bought yet,
@@ -1760,7 +1759,7 @@ class DerivConnectionService : Service() {
         }
     }
 
-    internal fun closePyramidBasket(original: Position) {
+    private fun closePyramidBasket(original: Position) {
         val parentOriginalId = original.originalId.ifBlank { original.localId }
         positions.values
             .filter { sibling ->
@@ -1774,7 +1773,7 @@ class DerivConnectionService : Service() {
             .forEach { requestBasketLegClose(it) }
     }
 
-    internal fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
+    private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!position.canSell && position.openedAtEpoch > 0L && nowEpoch - position.openedAtEpoch > 120L) return
         val pyramidDurationSeconds = if (position.expiryEpoch > nowEpoch) position.expiryEpoch - nowEpoch else 0L
@@ -1881,7 +1880,7 @@ class DerivConnectionService : Service() {
             }
         }
     }
-        internal fun evaluateContractTrailingStop(position: Position) {
+        private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
             position.trailingClosePending) return
@@ -2025,9 +2024,9 @@ class DerivConnectionService : Service() {
         }
         return sent
     }
-        internal val engineLock = Any()
+        private val engineLock = Any()
 
-    internal fun utcDayKey(epochSec: Long): String {
+    private fun utcDayKey(epochSec: Long): String {
         val safeSec = if (epochSec > 0L) epochSec else (System.currentTimeMillis() / 1000L)
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             timeZone = java.util.TimeZone.getTimeZone("UTC")
@@ -2035,19 +2034,19 @@ class DerivConnectionService : Service() {
         return fmt.format(Date(safeSec * 1000L))
     }
 
-    internal fun roundStake(value: Double): Double {
+    private fun roundStake(value: Double): Double {
         if (!value.isFinite() || value <= 0.0) return 0.0
         val scale = if (accountCurrency.equals("BTC", true)) 8 else 2
         return BigDecimal.valueOf(value).setScale(scale, RoundingMode.HALF_UP).toDouble()
     }
 
-    internal fun reservedStake(): Double = positions.values
+    private fun reservedStake(): Double = positions.values
         .filter { it.status == "CHECKING DURATION" || it.status == "REQUESTING PROPOSAL" || it.status == "BUYING" || it.status == "PROPOSAL" }
         .sumOf { it.stake }
 
-    internal fun moneyScale(): Int = if (accountCurrency.equals("BTC", true)) 8 else 2
+    private fun moneyScale(): Int = if (accountCurrency.equals("BTC", true)) 8 else 2
 
-    internal fun calculatePreviousDailyLevels(symbol: String, sorted: List<DerivApiClient.Candle>) {
+    private fun calculatePreviousDailyLevels(symbol: String, sorted: List<DerivApiClient.Candle>) {
         if (sorted.isEmpty()) return
         val latestDay = utcDayKey(sorted.last().epoch)
         val prevDayCandles = sorted.filter { utcDayKey(it.epoch) < latestDay }
@@ -2061,19 +2060,19 @@ class DerivConnectionService : Service() {
         }
     }
 
-    internal fun priceInZone(price: Double, low: Double, high: Double): Boolean {
+    private fun priceInZone(price: Double, low: Double, high: Double): Boolean {
         if (!price.isFinite() || low <= 0.0 || high <= low) return false
         val buffer = ((high - low) * 0.05).coerceAtLeast(0.0)
         return price >= low - buffer && price <= high + buffer
     }
 
-    internal fun candleOverlapsZone(candle: DerivApiClient.Candle, low: Double, high: Double): Boolean {
+    private fun candleOverlapsZone(candle: DerivApiClient.Candle, low: Double, high: Double): Boolean {
         if (low <= 0.0 || high <= low) return false
         val buffer = ((high - low) * 0.05).coerceAtLeast(0.0)
         return candle.high >= low - buffer && candle.low <= high + buffer
     }
 
-    internal fun isValidH1OrderBlock(ob: OrderBlockState, nowSec: Long): Boolean {
+    private fun isValidH1OrderBlock(ob: OrderBlockState, nowSec: Long): Boolean {
         return !ob.consumed && !ob.invalidated &&
             (ob.direction == "RISE" || ob.direction == "FALL") &&
             ob.low > 0.0 && ob.high > ob.low &&
@@ -2084,11 +2083,11 @@ class DerivConnectionService : Service() {
             nowSec - ob.identifiedEpoch in 0L..activeSetupWindowSec
     }
 
-    internal fun h1TouchCandleEndEpoch(ob: OrderBlockState): Long {
+    private fun h1TouchCandleEndEpoch(ob: OrderBlockState): Long {
         return if (ob.touchedEpoch > 0L) (ob.touchedEpoch / 3600L) * 3600L + 3600L else 0L
     }
 
-    internal fun clearM15OrderBlock(ob: OrderBlockState, rememberExpired: Boolean = false) {
+    private fun clearM15OrderBlock(ob: OrderBlockState, rememberExpired: Boolean = false) {
         if (rememberExpired && ob.entryObIdentifiedEpoch > 0L) {
             ob.m15ExpiredIdentifiedEpoch = maxOf(ob.m15ExpiredIdentifiedEpoch, ob.entryObIdentifiedEpoch)
         }
@@ -2104,7 +2103,7 @@ class DerivConnectionService : Service() {
         ob.m15ConfirmationClose = 0.0
     }
 
-    internal fun hasValidM15OrderBlock(ob: OrderBlockState): Boolean {
+    private fun hasValidM15OrderBlock(ob: OrderBlockState): Boolean {
         val h1End = h1TouchCandleEndEpoch(ob)
         return ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
             ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
@@ -2113,7 +2112,7 @@ class DerivConnectionService : Service() {
             ob.entryObIdentifiedEpoch in h1End..(h1End + h1ObWindowSec)
     }
 
-    internal fun m15ExecutionDeadlineEpoch(ob: OrderBlockState): Long {
+    private fun m15ExecutionDeadlineEpoch(ob: OrderBlockState): Long {
         val chochDeadline = ob.entryObIdentifiedEpoch + m15ObWindowSec
         return if (ob.m15ConfirmationEpoch > 0L) {
             minOf(chochDeadline, ob.m15ConfirmationEpoch + m15ExecutionGraceSec)
@@ -2122,17 +2121,17 @@ class DerivConnectionService : Service() {
         }
     }
 
-    internal fun m15ExecutionMissed(ob: OrderBlockState, nowSec: Long): Boolean =
+    private fun m15ExecutionMissed(ob: OrderBlockState, nowSec: Long): Boolean =
         hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L &&
             nowSec > m15ExecutionDeadlineEpoch(ob)
 
-    internal fun lastClosedTradeEpoch(symbol: String, direction: String): Long {
+    private fun lastClosedTradeEpoch(symbol: String, direction: String): Long {
         return positions.values
             .filter { it.symbol == symbol && it.direction == direction && it.status == "CLOSED" }
             .maxOfOrNull { maxOf(it.closedAt, it.executionEpoch) } ?: 0L
     }
 
-    internal fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
+    private fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
         val windowEnd = ob.entryObIdentifiedEpoch + m15ObWindowSec
         val closeBeyond = if (ob.direction == "RISE") {
             ob.m15ConfirmationClose > ob.entryObHigh
@@ -2148,7 +2147,7 @@ class DerivConnectionService : Service() {
             nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
     }
 
-    internal fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
+    private fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
         m15ExecutionReady(ob, nowSec) -> 6
         m15ExecutionMissed(ob, nowSec) -> 4
         ob.m15ConfirmationEpoch > 0L -> 5
@@ -2158,7 +2157,7 @@ class DerivConnectionService : Service() {
         else -> 2
     }
 
-    internal fun orderBlockStageText(ob: OrderBlockState, nowSec: Long): String {
+    private fun orderBlockStageText(ob: OrderBlockState, nowSec: Long): String {
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
         return when {
             m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY WITHIN 15M GRACE"
@@ -2172,61 +2171,11 @@ class DerivConnectionService : Service() {
         }
     }
 
-
-    companion object {
-        const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
-        const val CHANNEL_ID = "deriv_connection_service_silent_v2"
-        const val TRADE_CHANNEL_ID = "trade_execution_alerts"
-        const val NOTIFICATION_ID = 7401
-        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
-        const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
-    }
-        }
-package za.co.volatilitiesindicator.app
-
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.os.Binder
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import org.json.JSONArray
-import org.json.JSONObject
-import java.math.BigDecimal
-import java.math.RoundingMode
-import java.text.SimpleDateFormat
-import java.util.Collections
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import java.util.UUID
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-        
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.floor
-
-    internal fun DerivConnectionService.primaryOrderBlock(
-        list: List<DerivConnectionService.OrderBlockState>,
+    private fun primaryOrderBlock(
+        list: List<OrderBlockState>,
         direction: String?,
         nowSec: Long
-    ): DerivConnectionService.OrderBlockState? {
+    ): OrderBlockState? {
         // Current setup rule: the latest valid 1H OB for the side governs
         // the pipeline and execution. Older OBs remain in the active list,
         // but an older advanced setup must not be presented or executed as
@@ -2235,13 +2184,13 @@ import kotlin.math.floor
         return list
             .filter { isValidH1OrderBlock(it, nowSec) && (direction == null || it.direction == direction) }
             .maxWithOrNull(
-                compareBy<DerivConnectionService.OrderBlockState> { it.identifiedEpoch }
+                compareBy<OrderBlockState> { it.identifiedEpoch }
                     .thenBy { it.originEpoch }
                     .thenBy { it.h1SweepEpoch }
             )
     }
 
-    internal fun DerivConnectionService.resetSetupAfterTrade(symbol: String, ob: DerivConnectionService.OrderBlockState): Boolean {
+    private fun resetSetupAfterTrade(symbol: String, ob: OrderBlockState): Boolean {
         val lastExit = lastClosedTradeEpoch(symbol, ob.direction)
         if (lastExit <= 0L || !ob.touched || ob.touchedEpoch > lastExit) return false
         ob.touched = false
@@ -2264,8 +2213,8 @@ import kotlin.math.floor
         return true
     }
 
-    internal fun DerivConnectionService.identifyM15OrderBlock(
-        ob: DerivConnectionService.OrderBlockState,
+    private fun identifyM15OrderBlock(
+        ob: OrderBlockState,
         candles: List<DerivApiClient.Candle>,
         nowSec: Long
     ): Boolean {
@@ -2403,9 +2352,9 @@ import kotlin.math.floor
         return true
     }
 
-    internal fun DerivConnectionService.refreshOrderBlockWindows(
+    private fun refreshOrderBlockWindows(
         symbol: String,
-        ob: DerivConnectionService.OrderBlockState,
+        ob: OrderBlockState,
         candles: List<DerivApiClient.Candle>,
         quote: Double,
         nowSec: Long
@@ -2497,7 +2446,7 @@ import kotlin.math.floor
         return changed
     }
 
-    internal fun DerivConnectionService.updateObStatus(symbol: String) {
+    private fun updateObStatus(symbol: String) {
         val nowSec = System.currentTimeMillis() / 1000L
         val primary = primaryOrderBlock(activeOrderBlocksByIndex[symbol].orEmpty(), null, nowSec)
         obStatus[symbol] = when {
@@ -2508,11 +2457,11 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
+    private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         synchronized(engineLock) { checkIntraHourOrderBlockTouchLocked(symbol, quote, epoch) }
     }
 
-    internal fun DerivConnectionService.checkIntraHourOrderBlockTouchLocked(symbol: String, quote: Double, epoch: Long) {
+    private fun checkIntraHourOrderBlockTouchLocked(symbol: String, quote: Double, epoch: Long) {
         if (!quote.isFinite() || quote <= 0.0) return
         val list = activeOrderBlocksByIndex[symbol] ?: return
         if (list.isEmpty()) return
@@ -2559,7 +2508,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.syncPrimaryOrderBlock(symbol: String) {
+    private fun syncPrimaryOrderBlock(symbol: String) {
         val nowSec = System.currentTimeMillis() / 1000L
         val active = activeOrderBlocksByIndex[symbol].orEmpty()
             .filter { isValidH1OrderBlock(it, nowSec) }
@@ -2574,7 +2523,7 @@ import kotlin.math.floor
             }
             if (existing == null) {
                 sweeps.add(
-                    DerivConnectionService.LiquiditySweepState(
+                    LiquiditySweepState(
                         direction = ob.direction,
                         level = ob.h1SweepPrice,
                         sweepEpoch = ob.h1SweepEpoch,
@@ -2662,7 +2611,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
+    private fun structuralSwings(candles: List<DerivApiClient.Candle>, radius: Int = 2): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
         val highs = ArrayList<Pair<Int, Double>>()
         val lows = ArrayList<Pair<Int, Double>>()
         if (candles.size < (radius * 2 + 1)) return highs to lows
@@ -2681,7 +2630,7 @@ import kotlin.math.floor
         return highs to lows
     }
 
-    internal fun DerivConnectionService.confirmedSwings(candles: List<DerivApiClient.Candle>): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
+    private fun confirmedSwings(candles: List<DerivApiClient.Candle>): Pair<List<Pair<Int, Double>>, List<Pair<Int, Double>>> {
         val highs = ArrayList<Pair<Int, Double>>()
         val lows = ArrayList<Pair<Int, Double>>()
         if (candles.size < 3) return highs to lows
@@ -2695,18 +2644,19 @@ import kotlin.math.floor
         }
         return highs to lows
     }
+        private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
 
-        internal fun DerivConnectionService.notificationItems(): JSONArray =
+        private fun notificationItems(): JSONArray =
         try {
             JSONArray(
-                getSharedPreferences("vi_notifications", Context.MODE_PRIVATE)
+                getSharedPreferences("vi_notifications", MODE_PRIVATE)
                     .getString("items", "[]") ?: "[]"
             )
         } catch (_: Exception) {
             JSONArray()
         }
 
-        internal fun DerivConnectionService.existingConnectedNotificationShown(accountId: String, mode: String): Boolean {
+        private fun existingConnectedNotificationShown(accountId: String, mode: String): Boolean {
         val arr = notificationItems()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -2717,7 +2667,7 @@ import kotlin.math.floor
         return false
         }
 
-        internal fun DerivConnectionService.existingInvalidationNotificationShown(stageLabel: String): Boolean {
+        private fun existingInvalidationNotificationShown(stageLabel: String): Boolean {
         val arr = notificationItems()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -2728,14 +2678,14 @@ import kotlin.math.floor
         return false
         }
 
-        internal fun DerivConnectionService.invalidatedNotificationKeys(): JSONArray =
+        private fun invalidatedNotificationKeys(): JSONArray =
         try {
             JSONArray(obPrefs.getString("invalidated_notification_keys", "[]") ?: "[]")
         } catch (_: Exception) {
             JSONArray()
         }
 
-        internal fun DerivConnectionService.wasInvalidationNotified(key: String): Boolean {
+        private fun wasInvalidationNotified(key: String): Boolean {
         val arr = invalidatedNotificationKeys()
         for (i in 0 until arr.length()) {
             if (arr.optString(i) == key) return true
@@ -2743,7 +2693,7 @@ import kotlin.math.floor
         return false
         }
 
-        internal fun DerivConnectionService.rememberInvalidationNotification(key: String) {
+        private fun rememberInvalidationNotification(key: String) {
         val old = invalidatedNotificationKeys()
         val next = JSONArray().put(key)
         for (i in 0 until minOf(old.length(), 299)) {
@@ -2755,7 +2705,7 @@ import kotlin.math.floor
             .commit()
         }
 
-        internal fun DerivConnectionService.indexLabel(symbol: String): String = when (symbol) {
+        private fun indexLabel(symbol: String): String = when (symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
             "R_50" -> "VIX 50"
@@ -2772,7 +2722,7 @@ import kotlin.math.floor
             else -> symbol
         }
 
-        internal fun DerivConnectionService.reportMissedExecution(
+        private fun reportMissedExecution(
             symbol: String,
             direction: String,
             identifiedEpoch: Long,
@@ -2801,7 +2751,7 @@ import kotlin.math.floor
             )
         }
 
-        internal fun DerivConnectionService.reportInvalidation(symbol: String, stageLabel: String, reason: String) {
+        private fun reportInvalidation(symbol: String, stageLabel: String, reason: String) {
         val notifyKey = "$symbol|$stageLabel"
         if (wasInvalidationNotified(notifyKey) ||
             existingInvalidationNotificationShown(stageLabel)
@@ -2828,7 +2778,7 @@ import kotlin.math.floor
             vibrate = false
         )
     }         
-    internal fun DerivConnectionService.evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
+    private fun evaluateH1OrderBlock(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) {
             val nowSec = System.currentTimeMillis() / 1000L
             val closed = candles.sortedBy { it.epoch }.filter { it.epoch + 3600L <= nowSec }
@@ -2836,8 +2786,8 @@ import kotlin.math.floor
 
             val existingByKey = activeOrderBlocksByIndex[symbol].orEmpty()
                 .associateBy { "${it.direction}|${it.h1SweepEpoch}" }
-            val rebuiltObs = ArrayList<DerivConnectionService.OrderBlockState>()
-            val rebuiltSweeps = ArrayList<DerivConnectionService.LiquiditySweepState>()
+            val rebuiltObs = ArrayList<OrderBlockState>()
+            val rebuiltSweeps = ArrayList<LiquiditySweepState>()
             val processedSweepKeys = HashSet<String>()
             val (swingHighs, swingLows) = structuralSwings(closed, radius = 2)
 
@@ -2850,7 +2800,7 @@ import kotlin.math.floor
                 breakLevel: Double,
                 breakEpoch: Long,
                 structureLabel: String
-            ): DerivConnectionService.OrderBlockState? {
+            ): OrderBlockState? {
                 val searchStart = (sweepIndex - 2).coerceAtLeast(0)
                 val searchEnd = (sweepIndex + 2).coerceAtMost((breakIndex - 1).coerceAtLeast(sweepIndex))
                 var found: DerivApiClient.Candle? = null
@@ -2892,7 +2842,7 @@ import kotlin.math.floor
                 if (existing != null && !existing.consumed && !existing.invalidated) {
                     return existing
                 }
-                val created = DerivConnectionService.OrderBlockState(
+                val created = OrderBlockState(
                     direction = direction,
                     low = obCandle.low,
                     high = obCandle.high,
@@ -2978,7 +2928,7 @@ import kotlin.math.floor
                     if (breakIndex < 0) {
                         if (nowSec - sweepEpoch in 0L..activeSetupWindowSec) {
                             rebuiltSweeps.add(
-                                DerivConnectionService.LiquiditySweepState(
+                                LiquiditySweepState(
                                     direction = direction,
                                     level = sweepLevel,
                                     sweepEpoch = sweepEpoch,
@@ -3019,7 +2969,7 @@ import kotlin.math.floor
                         rebuiltObs.add(ob)
                     }
                     rebuiltSweeps.add(
-                        DerivConnectionService.LiquiditySweepState(
+                        LiquiditySweepState(
                             direction = direction,
                             level = sweepLevel,
                             sweepEpoch = sweepEpoch,
@@ -3049,7 +2999,7 @@ import kotlin.math.floor
                 if (!closedThrough) {
                     rebuiltObs.add(existing)
                     rebuiltSweeps.add(
-                        DerivConnectionService.LiquiditySweepState(
+                        LiquiditySweepState(
                             direction = existing.direction,
                             level = existing.h1SweepPrice,
                             sweepEpoch = existing.h1SweepEpoch,
@@ -3107,11 +3057,11 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.evaluateOrderBlockTouchState(symbol: String, candles: List<DerivApiClient.Candle>) {
+    private fun evaluateOrderBlockTouchState(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) { evaluateOrderBlockTouchStateLocked(symbol, candles) }
     }
 
-    internal fun DerivConnectionService.evaluateOrderBlockTouchStateLocked(symbol: String, candles: List<DerivApiClient.Candle>) {
+    private fun evaluateOrderBlockTouchStateLocked(symbol: String, candles: List<DerivApiClient.Candle>) {
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
         if (candles.isEmpty()) return
         val nowSec = System.currentTimeMillis() / 1000L
@@ -3211,11 +3161,11 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.evaluateOriginalEntries(symbol: String, quote: Double) {
+    private fun evaluateOriginalEntries(symbol: String, quote: Double) {
         synchronized(engineLock) { evaluateOriginalEntriesLocked(symbol, quote) }
     }
 
-    internal fun DerivConnectionService.evaluateOriginalEntriesLocked(symbol: String, quote: Double) {
+    private fun evaluateOriginalEntriesLocked(symbol: String, quote: Double) {
         if (!autoTradingEnabled || !accountConnected || quote <= 0.0) return
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
         val nowSec = System.currentTimeMillis() / 1000L
@@ -3327,12 +3277,12 @@ import kotlin.math.floor
 
 
     // New trades are ONETOUCH only. Legacy Ends Outside is unchanged.
-    internal fun DerivConnectionService.contractTypeFor(symbol: String, direction: String, role: String): String = when {
+    private fun contractTypeFor(symbol: String, direction: String, role: String): String = when {
         role == "ENDS_OUTSIDE" || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
         else -> "ONETOUCH"
     }
 
-    internal fun DerivConnectionService.parseDerivDurationSeconds(raw: String): Long {
+    private fun parseDerivDurationSeconds(raw: String): Long {
         val match = Regex("""^(\d+)([smhd])$""").matchEntire(raw.trim().lowercase(Locale.US)) ?: return 0L
         val value = match.groupValues[1].toLongOrNull() ?: return 0L
         val multiplier = when (match.groupValues[2]) {
@@ -3345,7 +3295,7 @@ import kotlin.math.floor
         return value * multiplier
     }
 
-    internal fun DerivConnectionService.durationValueAndUnit(seconds: Long): Pair<Long, String> {
+    private fun durationValueAndUnit(seconds: Long): Pair<Long, String> {
         val safe = seconds.takeIf { it > 0L } ?: 10800L
         return when {
             safe % 86400L == 0L -> (safe / 86400L) to "d"
@@ -3355,7 +3305,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.cachedContractDurationSeconds(symbol: String, contractType: String): Long? {
+    private fun cachedContractDurationSeconds(symbol: String, contractType: String): Long? {
         val raw = contractDurationCache["$symbol|$contractType"] ?: return null
         val parts = raw.split("|")
         if (parts.size != 3) return null
@@ -3367,7 +3317,7 @@ import kotlin.math.floor
         return 10800L.coerceIn(minSeconds, maxSeconds)
     }
 
-    internal fun DerivConnectionService.sendProposalForPosition(position: DerivConnectionService.Position): Boolean {
+    private fun sendProposalForPosition(position: Position): Boolean {
         val duration = durationValueAndUnit(position.durationSeconds.takeIf { it > 0L } ?: 10800L)
         val offset = position.trailingCloseFloorPrice.takeIf { it > 0.0 } ?: 0.0001
         val dec = when (position.symbol) {
@@ -3411,7 +3361,7 @@ import kotlin.math.floor
         return true
     }
 
-    internal fun DerivConnectionService.requestContractDuration(position: DerivConnectionService.Position): Boolean {
+    private fun requestContractDuration(position: Position): Boolean {
         val req = ++requestCounter
         pendingContractsForRequests[req] = position.localId
         position.status = "CHECKING DURATION"
@@ -3426,7 +3376,7 @@ import kotlin.math.floor
         return true
     }
 
-    internal fun DerivConnectionService.handleContractsFor(json: JSONObject, localId: String) {
+    private fun handleContractsFor(json: JSONObject, localId: String) {
         val position = positions[localId] ?: return
         if (position.contractId > 0L || position.status == "CLOSED" || position.status.startsWith("ERROR")) return
         if (position.basketClosePending) {
@@ -3491,7 +3441,7 @@ import kotlin.math.floor
         }
     }
 
-        internal fun DerivConnectionService.openPosition(
+        private fun openPosition(
         symbol: String, direction: String, role: String, stake: Double,
         originalId: String = "",
         entryMssDirection: String = "", entryMssCloseEpoch: Long = 0L,
@@ -3507,7 +3457,7 @@ import kotlin.math.floor
         val roundedStake = roundStake(stake)
         if (!accountConnected || !roundedStake.isFinite() || roundedStake <= 0.0) return false
         val localId = UUID.randomUUID().toString()
-        val p = DerivConnectionService.Position(localId, symbol, direction, role, roundedStake, originalId, engineType).apply {
+        val p = Position(localId, symbol, direction, role, roundedStake, originalId, engineType).apply {
             this.originalSignalDirection =
                 if (direction == "RISE" || direction == "FALL") direction else ""
             this.initialStake = roundedStake
@@ -3597,7 +3547,7 @@ import kotlin.math.floor
         return true
             }
 
-    internal fun DerivConnectionService.reconcileRestoredOriginalPairs(symbolHint: String? = null) {
+    private fun reconcileRestoredOriginalPairs(symbolHint: String? = null) {
         synchronized(orderBlocks) {
             val targetSymbols = if (!symbolHint.isNullOrBlank()) listOf(symbolHint) else indexes
             targetSymbols.forEach { sym ->
@@ -3631,7 +3581,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.serializeOrderBlock(ob: DerivConnectionService.OrderBlockState): JSONObject = JSONObject()
+    private fun serializeOrderBlock(ob: OrderBlockState): JSONObject = JSONObject()
         .put("direction", ob.direction)
         .put("low", ob.low)
         .put("high", ob.high)
@@ -3670,11 +3620,11 @@ import kotlin.math.floor
         .put("entryEpoch", ob.entryEpoch)
         .put("consumed", ob.consumed)
         .put("invalidated", ob.invalidated)
-            internal fun DerivConnectionService.deserializeOrderBlock(j: JSONObject): DerivConnectionService.OrderBlockState? {
+            private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
         val savedStructure = j.optString("marketStructure")
         val savedMode = j.optString("setupMode", "REVERSAL")
         if (savedStructure.isBlank() || savedMode != "REVERSAL" || savedStructure.contains("CONTINUATION")) return null
-        return DerivConnectionService.OrderBlockState(
+        return OrderBlockState(
             direction = j.getString("direction"),
             low = j.getDouble("low"),
             high = j.getDouble("high"),
@@ -3716,7 +3666,7 @@ import kotlin.math.floor
         )
     }
 
-    internal fun DerivConnectionService.serializeLiquiditySweep(sweep: DerivConnectionService.LiquiditySweepState): JSONObject = JSONObject()
+    private fun serializeLiquiditySweep(sweep: LiquiditySweepState): JSONObject = JSONObject()
         .put("direction", sweep.direction)
         .put("level", sweep.level)
         .put("sweepEpoch", sweep.sweepEpoch)
@@ -3725,12 +3675,12 @@ import kotlin.math.floor
         .put("chochEpoch", sweep.chochEpoch)
         .put("status", sweep.status)
 
-    internal fun DerivConnectionService.deserializeLiquiditySweep(j: JSONObject): DerivConnectionService.LiquiditySweepState? {
+    private fun deserializeLiquiditySweep(j: JSONObject): LiquiditySweepState? {
         val direction = j.optString("direction")
         val level = j.optDouble("level", 0.0)
         val sweepEpoch = j.optLong("sweepEpoch", 0L)
         if ((direction != "RISE" && direction != "FALL") || level <= 0.0 || sweepEpoch <= 0L) return null
-        return DerivConnectionService.LiquiditySweepState(
+        return LiquiditySweepState(
             direction = direction,
             level = level,
             sweepEpoch = sweepEpoch,
@@ -3741,7 +3691,7 @@ import kotlin.math.floor
         )
     }
 
-    fun DerivConnectionService.saveOrderBlockState(symbol: String) {
+    fun saveOrderBlockState(symbol: String) {
         syncPrimaryOrderBlock(symbol)
         val ob = orderBlocks[symbol]
         val nowSec = System.currentTimeMillis() / 1000L
@@ -3782,7 +3732,7 @@ import kotlin.math.floor
             .commit()
     }
 
-    internal fun DerivConnectionService.loadOrderBlockStates() {
+    private fun loadOrderBlockStates() {
         orderBlocks.clear()
         activeOrderBlocksByIndex.clear()
         activeLiquiditySweepsByIndex.clear()
@@ -3790,7 +3740,7 @@ import kotlin.math.floor
         bearishOrderBlocks.clear()
         invalidatedSweepEpochs.clear()
         indexes.forEach { symbol ->
-            val restoredList = mutableListOf<DerivConnectionService.OrderBlockState>()
+            val restoredList = mutableListOf<OrderBlockState>()
             val rawList = obPrefs.getString("ob_list_$symbol", null)
             if (!rawList.isNullOrBlank()) {
                 try {
@@ -3821,7 +3771,7 @@ import kotlin.math.floor
                 .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
                 .sortedBy { it.identifiedEpoch }
                 .toMutableList()
-            val restoredSweeps = mutableListOf<DerivConnectionService.LiquiditySweepState>()
+            val restoredSweeps = mutableListOf<LiquiditySweepState>()
             val rawSweeps = obPrefs.getString("sweep_list_$symbol", null)
             if (!rawSweeps.isNullOrBlank()) {
                 try {
@@ -3852,12 +3802,12 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.savePositionsThrottled() {
+    private fun savePositionsThrottled() {
         val now = System.currentTimeMillis()
         if (now - lastPositionsSaveAt < 5000L) return
         savePositions()
     }
-    fun DerivConnectionService.savePositions() {
+    fun savePositions() {
         lastPositionsSaveAt = System.currentTimeMillis()
         val array = JSONArray()
         positions.values.forEach { p ->
@@ -3914,7 +3864,7 @@ import kotlin.math.floor
             .commit()
     }
 
-    internal fun DerivConnectionService.loadPositions() {
+    private fun loadPositions() {
         positions.clear()
         consumedEngineSignals.clear()
         consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
@@ -3924,7 +3874,7 @@ import kotlin.math.floor
             for (i in 0 until array.length()) {
               try {
                 val o = array.getJSONObject(i)
-                val p = DerivConnectionService.Position(
+                val p = Position(
                     o.getString("id"), o.getString("symbol"), o.getString("direction"),
                     o.getString("role"), o.getDouble("stake"), o.optString("original"), o.optString("engineType", "")
                 ).apply {
@@ -4003,7 +3953,7 @@ client.getAccountType()?.equals(executionMode, true) == true
 }
 } catch (_: Exception) { }
     }
-    internal fun DerivConnectionService.acquireWakeLock() {
+    private fun acquireWakeLock() {
         try {
             if (wakeLock?.isHeld != true) {
                 val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -4030,12 +3980,12 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {}
     }
 
-    internal fun DerivConnectionService.releaseWakeLock() {
+    private fun releaseWakeLock() {
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {} finally { wakeLock = null }
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {} finally { wifiLock = null }
     }
 
-    internal fun DerivConnectionService.registerNetworkCallback() {
+    private fun registerNetworkCallback() {
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val request = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
@@ -4049,7 +3999,7 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {}
     }
 
-    internal fun DerivConnectionService.unregisterNetworkCallback() {
+    private fun unregisterNetworkCallback() {
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             networkCallback?.let { cm.unregisterNetworkCallback(it) }
@@ -4072,17 +4022,17 @@ client.getAccountType()?.equals(executionMode, true) == true
         super.onDestroy()
     }
 
-    internal fun DerivConnectionService.createNotificationChannel() {
+    private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             try { nm.deleteNotificationChannel("deriv_connection_service") } catch (_: Exception) {}
-            val channel = NotificationChannel(DerivConnectionService.CHANNEL_ID, "Deriv background engine", NotificationManager.IMPORTANCE_MIN).apply {
+            val channel = NotificationChannel(CHANNEL_ID, "Deriv background engine", NotificationManager.IMPORTANCE_MIN).apply {
                 description = "Maintains the 24/7 Deriv market and trading engine."
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
 
-            val tradeChannel = NotificationChannel(DerivConnectionService.TRADE_CHANNEL_ID, "Trade & setup alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+            val tradeChannel = NotificationChannel(TRADE_CHANNEL_ID, "Trade & setup alerts", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Alerts when a trade executes, closes, or a setup is invalidated."
                 setShowBadge(true)
                 enableVibration(true)
@@ -4092,12 +4042,12 @@ client.getAccountType()?.equals(executionMode, true) == true
         }
     }
 
-    fun DerivConnectionService.clearAlertNotifications() {
+    fun clearAlertNotifications() {
         try {
             val nm = getSystemService(NotificationManager::class.java) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 nm.activeNotifications.forEach { sbn ->
-                    if (sbn.id != DerivConnectionService.NOTIFICATION_ID) {
+                    if (sbn.id != NOTIFICATION_ID) {
                         nm.cancel(sbn.id)
                     }
                 }
@@ -4105,7 +4055,7 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {}
     }
 
-    internal fun DerivConnectionService.vibrateTwiceLong() {
+    private fun vibrateTwiceLong() {
         try {
             val pattern = longArrayOf(0L, 500L, 250L, 500L)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -4124,7 +4074,7 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {}
     }
 
-    internal fun DerivConnectionService.notifyTradeExecuted(position: DerivConnectionService.Position) {
+    private fun notifyTradeExecuted(position: Position) {
         val label = when (position.symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
@@ -4144,7 +4094,7 @@ client.getAccountType()?.equals(executionMode, true) == true
         )
     }
 
-    internal fun DerivConnectionService.notifyTradeClosed(position: DerivConnectionService.Position) {
+    private fun notifyTradeClosed(position: Position) {
         val label = when (position.symbol) {
             "R_10" -> "VIX 10"
             "R_25" -> "VIX 25"
@@ -4165,11 +4115,11 @@ client.getAccountType()?.equals(executionMode, true) == true
         )
     }
 
-    internal fun DerivConnectionService.postSystemNotification(page: String, title: String, body: String, notifId: Int, vibrate: Boolean) {
+    private fun postSystemNotification(page: String, title: String, body: String, notifId: Int, vibrate: Boolean) {
         if (vibrate) vibrateTwiceLong()
         var unreadCount = 1
         try {
-            val prefs = getSharedPreferences("vi_notifications", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences("vi_notifications", MODE_PRIVATE)
             val arr = try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
             val item = JSONObject()
                 .put("page", page)
@@ -4198,7 +4148,7 @@ client.getAccountType()?.equals(executionMode, true) == true
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, DerivConnectionService.TRADE_CHANNEL_ID)
+                Notification.Builder(this, TRADE_CHANNEL_ID)
             } else {
                 @Suppress("DEPRECATION") Notification.Builder(this)
             }
@@ -4219,13 +4169,13 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {}
     }
 
-    internal fun DerivConnectionService.updateNotificationText(statusText: String) {
+    private fun updateNotificationText(statusText: String) {
         try {
-            getSystemService(NotificationManager::class.java)?.notify(DerivConnectionService.NOTIFICATION_ID, buildNotification(statusText))
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(statusText))
         } catch (_: Exception) {}
     }
 
-    internal fun DerivConnectionService.buildNotification(statusText: String): Notification {
+    private fun buildNotification(statusText: String): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -4234,7 +4184,7 @@ client.getAccountType()?.equals(executionMode, true) == true
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-Notification.Builder(this, DerivConnectionService.CHANNEL_ID)
+Notification.Builder(this, CHANNEL_ID)
 } else {
 @Suppress("DEPRECATION") Notification.Builder(this)
 }
@@ -4248,3 +4198,14 @@ Notification.Builder(this, DerivConnectionService.CHANNEL_ID)
             .setOnlyAlertOnce(true)
             .build()
     }
+
+    companion object {
+        const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
+        const val CHANNEL_ID = "deriv_connection_service_silent_v2"
+        const val TRADE_CHANNEL_ID = "trade_execution_alerts"
+        const val NOTIFICATION_ID = 7401
+        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+        const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
+    }
+        }
+        
