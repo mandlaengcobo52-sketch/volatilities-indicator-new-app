@@ -292,7 +292,148 @@ class DerivConnectionService : Service() {
         var contractType: String = "",
         var durationSeconds: Long = 0L
     )
+    internal val serviceBootEpochSec = System.currentTimeMillis() / 1000L
+    fun getPlatformUserId(): String = activePlatformUserId
 
+    internal fun prefDouble(key: String, default: Double = 0.0): Double =
+        try {
+            tradePrefs.getString(key, null)?.toDoubleOrNull()
+                ?: tradePrefs.getFloat(key, default.toFloat()).toDouble()
+        } catch (_: ClassCastException) {
+            tradePrefs.getFloat(key, default.toFloat()).toDouble()
+        }
+
+    fun setPlatformUser(userId: String) {
+        val normalized = userId.trim()
+        if (normalized == activePlatformUserId) return
+        if (activeAccountId.isNotBlank()) savePositions()
+        if (activePlatformUserId.isNotBlank() || client.isConnected() || client.isConnecting()) {
+            client.disconnectAccount()
+        }
+        activePlatformUserId = normalized
+        accountConnected = false
+        activeAccountId = ""
+        availableBalance = 0.0
+        dailyCapital = 0.0
+        tradingDayKey = ""
+        planStartCapital = 0.0
+        platformUserRole = "user"
+        investorPlanCode = ""
+        investorPlanStatus = ""
+        availableDerivAccounts = emptyList()
+        pendingRequests.clear()
+        pendingContractsForRequests.clear()
+        subscribedContracts.clear()
+        positions.clear()
+        originalTriggered.clear()
+        loadPositions()
+        tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
+        dailyCapital = prefDouble("daily_capital")
+    }
+    fun updatePlatformPolicy(role: String, planCode: String, planStatus: String) {
+        platformUserRole = role.trim().lowercase(Locale.US).ifBlank { "user" }
+        investorPlanCode = planCode.trim().uppercase(Locale.US)
+        investorPlanStatus = planStatus.trim().lowercase(Locale.US)
+        settingsPrefs.edit()
+            .putString("platform_user_role", platformUserRole)
+            .putString("investor_plan_code", investorPlanCode)
+            .putString("investor_plan_status", investorPlanStatus)
+            .apply()
+        if (availableBalance > 0.0) {
+            ensurePlanBaselineCapital(availableBalance)
+        }
+    }
+    internal fun ensurePlanBaselineCapital(currentBalance: Double) {
+        if (currentBalance <= 0.0) return
+        val isCappedRole = platformUserRole == "user" || platformUserRole == "investor"
+        if (!isCappedRole) return
+        val key = "plan_start_cap_${investorPlanCode.ifBlank { "DEFAULT" }}"
+        val saved = prefDouble(key)
+        if (saved <= 0.0) {
+            planStartCapital = currentBalance
+            tradePrefs.edit().putString(key, currentBalance.toString()).apply()
+        } else {
+            planStartCapital = saved
+        }
+    }
+    fun canOpenNewTradeByPolicy(): Boolean {
+        if (activePlatformUserId.isBlank()) return false
+        if (platformUserRole == "admin" || platformUserRole == "trader") return true
+        if (platformUserRole == "investor" &&
+            investorPlanStatus != "approved" && investorPlanStatus != "active") return false
+        if (platformUserRole != "user" && platformUserRole != "investor") return false
+
+        val today = utcDayKey(System.currentTimeMillis() / 1000L)
+        val openBal = prefDouble("cycle_open_$today", dailyCapital).takeIf { it > 0.0 } ?: dailyCapital
+        if (openBal > 0.0) {
+            val todayClosedPl = positions.values
+                .filter { it.status == "CLOSED" && it.closedAt > 0L && utcDayKey(it.closedAt) == today }
+                .sumOf { it.profit }
+            val todayOpenPl = positions.values
+                .filter { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
+                .sumOf { it.profit }
+            val dailyProfitPct = ((todayClosedPl + todayOpenPl) / openBal) * 100.0
+            if (dailyProfitPct >= 3.0) return false
+        }
+
+        if (investorPlanCode == "U") return true
+        val baseline = planStartCapital.takeIf { it > 0.0 } ?: availableBalance
+        if (baseline > 0.0) {
+            val targetMultiplier = when (investorPlanCode) {
+                "B" -> 2.00
+                "A" -> 1.50
+                else -> 1.50
+            }
+            if (availableBalance >= baseline * targetMultiplier) return false
+        }
+        return true
+    }
+    fun setAutoTrading(enabled: Boolean) {
+        autoTradingEnabled = enabled
+        settingsPrefs.edit().putBoolean("auto_trading_enabled", enabled).apply()
+        if (enabled && accountConnected) {
+            indexes.forEach { sym ->
+                m15CandlesByIndex[sym]?.let { evaluateOrderBlockTouchState(sym, it) }
+                latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
+            }
+        }
+    }
+    fun onManualRefreshM15(symbol: String) {
+        m15CandlesByIndex[symbol]?.let { evaluateOrderBlockTouchState(symbol, it) }
+        latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
+    }
+    fun switchExecutionMode(mode: String, forceReload: Boolean = false, targetAccountId: String? = null) {
+        val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
+        if (!forceReload && executionMode == normalized && tradingDayKey.isNotBlank()) return
+        if (activeAccountId.isNotBlank()) savePositions()
+        executionMode = normalized
+        if (targetAccountId != null) activeAccountId = targetAccountId
+        planStartCapital = 0.0
+        pendingRequests.clear()
+        pendingContractsForRequests.clear()
+        subscribedContracts.clear()
+        oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
+        positions.clear()
+        originalTriggered.clear()
+        consumedEngineSignals.clear()
+        consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
+        tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
+        dailyCapital = prefDouble("daily_capital")
+        if (activePlatformUserId.isNotBlank()) {
+            platformUserRole = settingsPrefs.getString("platform_user_role", "user").orEmpty().ifBlank { "user" }
+            investorPlanCode = settingsPrefs.getString("investor_plan_code", "").orEmpty()
+            investorPlanStatus = settingsPrefs.getString("investor_plan_status", "").orEmpty()
+        } else {
+            platformUserRole = "user"
+            investorPlanCode = ""
+            investorPlanStatus = ""
+        }
+        loadPositions()
+        if (tradingDayKey.isNotBlank()) {
+            originalTriggered.addAll(tradePrefs.getStringSet("triggered_$tradingDayKey", emptySet()) ?: emptySet())
+        }
+        loadOrderBlockStates()
+    }
         val client: DerivApiClient by lazy {
         DerivApiClient(object : DerivApiClient.Callback {
 
@@ -524,218 +665,10 @@ class DerivConnectionService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        scheduleWakeupHeartbeat()
-        super.onTaskRemoved(rootIntent)
-    }
-
-    override fun onDestroy() {
-        serviceHandler.removeCallbacks(candleRefreshTask)
-        savePositions()
-        unregisterNetworkCallback()
-        releaseWakeLock()
-        activityCallback = null
-        super.onDestroy()
-    }
-
-
-    companion object {
-        const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
-        const val CHANNEL_ID = "deriv_connection_service_silent_v2"
-        const val TRADE_CHANNEL_ID = "trade_execution_alerts"
-        const val NOTIFICATION_ID = 7401
-        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
-        const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
-    }
-        }
-package za.co.volatilitiesindicator.app
-
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.os.Binder
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import org.json.JSONArray
-import org.json.JSONObject
-import java.math.BigDecimal
-import java.math.RoundingMode
-import java.text.SimpleDateFormat
-import java.util.Collections
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import java.util.UUID
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-        
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.floor
-
-    fun DerivConnectionService.getPlatformUserId(): String = activePlatformUserId
-
-    internal fun DerivConnectionService.prefDouble(key: String, default: Double = 0.0): Double =
-        try {
-            tradePrefs.getString(key, null)?.toDoubleOrNull()
-                ?: tradePrefs.getFloat(key, default.toFloat()).toDouble()
-        } catch (_: ClassCastException) {
-            tradePrefs.getFloat(key, default.toFloat()).toDouble()
-        }
-
-    fun DerivConnectionService.setPlatformUser(userId: String) {
-        val normalized = userId.trim()
-        if (normalized == activePlatformUserId) return
-        if (activeAccountId.isNotBlank()) savePositions()
-        if (activePlatformUserId.isNotBlank() || client.isConnected() || client.isConnecting()) {
-            client.disconnectAccount()
-        }
-        activePlatformUserId = normalized
-        accountConnected = false
-        activeAccountId = ""
-        availableBalance = 0.0
-        dailyCapital = 0.0
-        tradingDayKey = ""
-        planStartCapital = 0.0
-        platformUserRole = "user"
-        investorPlanCode = ""
-        investorPlanStatus = ""
-        availableDerivAccounts = emptyList()
-        pendingRequests.clear()
-        pendingContractsForRequests.clear()
-        subscribedContracts.clear()
-        positions.clear()
-        originalTriggered.clear()
-        loadPositions()
-        tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
-        dailyCapital = prefDouble("daily_capital")
-    }
-    fun DerivConnectionService.updatePlatformPolicy(role: String, planCode: String, planStatus: String) {
-        platformUserRole = role.trim().lowercase(Locale.US).ifBlank { "user" }
-        investorPlanCode = planCode.trim().uppercase(Locale.US)
-        investorPlanStatus = planStatus.trim().lowercase(Locale.US)
-        settingsPrefs.edit()
-            .putString("platform_user_role", platformUserRole)
-            .putString("investor_plan_code", investorPlanCode)
-            .putString("investor_plan_status", investorPlanStatus)
-            .apply()
-        if (availableBalance > 0.0) {
-            ensurePlanBaselineCapital(availableBalance)
-        }
-    }
-    internal fun DerivConnectionService.ensurePlanBaselineCapital(currentBalance: Double) {
-        if (currentBalance <= 0.0) return
-        val isCappedRole = platformUserRole == "user" || platformUserRole == "investor"
-        if (!isCappedRole) return
-        val key = "plan_start_cap_${investorPlanCode.ifBlank { "DEFAULT" }}"
-        val saved = prefDouble(key)
-        if (saved <= 0.0) {
-            planStartCapital = currentBalance
-            tradePrefs.edit().putString(key, currentBalance.toString()).apply()
-        } else {
-            planStartCapital = saved
-        }
-    }
-    fun DerivConnectionService.canOpenNewTradeByPolicy(): Boolean {
-        if (activePlatformUserId.isBlank()) return false
-        if (platformUserRole == "admin" || platformUserRole == "trader") return true
-        if (platformUserRole == "investor" &&
-            investorPlanStatus != "approved" && investorPlanStatus != "active") return false
-        if (platformUserRole != "user" && platformUserRole != "investor") return false
-
-        val today = utcDayKey(System.currentTimeMillis() / 1000L)
-        val openBal = prefDouble("cycle_open_$today", dailyCapital).takeIf { it > 0.0 } ?: dailyCapital
-        if (openBal > 0.0) {
-            val todayClosedPl = positions.values
-                .filter { it.status == "CLOSED" && it.closedAt > 0L && utcDayKey(it.closedAt) == today }
-                .sumOf { it.profit }
-            val todayOpenPl = positions.values
-                .filter { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
-                .sumOf { it.profit }
-            val dailyProfitPct = ((todayClosedPl + todayOpenPl) / openBal) * 100.0
-            if (dailyProfitPct >= 3.0) return false
-        }
-
-        if (investorPlanCode == "U") return true
-        val baseline = planStartCapital.takeIf { it > 0.0 } ?: availableBalance
-        if (baseline > 0.0) {
-            val targetMultiplier = when (investorPlanCode) {
-                "B" -> 2.00
-                "A" -> 1.50
-                else -> 1.50
-            }
-            if (availableBalance >= baseline * targetMultiplier) return false
-        }
-        return true
-    }
-    fun DerivConnectionService.setAutoTrading(enabled: Boolean) {
-        autoTradingEnabled = enabled
-        settingsPrefs.edit().putBoolean("auto_trading_enabled", enabled).apply()
-        if (enabled && accountConnected) {
-            indexes.forEach { sym ->
-                m15CandlesByIndex[sym]?.let { evaluateOrderBlockTouchState(sym, it) }
-                latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
-            }
-        }
-    }
-    fun DerivConnectionService.onManualRefreshM15(symbol: String) {
-        m15CandlesByIndex[symbol]?.let { evaluateOrderBlockTouchState(symbol, it) }
-        latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
-    }
-    fun DerivConnectionService.switchExecutionMode(mode: String, forceReload: Boolean = false, targetAccountId: String? = null) {
-        val normalized = if (mode.equals("REAL", true)) "REAL" else "DEMO"
-        if (!forceReload && executionMode == normalized && tradingDayKey.isNotBlank()) return
-        if (activeAccountId.isNotBlank()) savePositions()
-        executionMode = normalized
-        if (targetAccountId != null) activeAccountId = targetAccountId
-        planStartCapital = 0.0
-        pendingRequests.clear()
-        pendingContractsForRequests.clear()
-        subscribedContracts.clear()
-        oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
-        positions.clear()
-        originalTriggered.clear()
-        consumedEngineSignals.clear()
-        consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
-        tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
-        dailyCapital = prefDouble("daily_capital")
-        if (activePlatformUserId.isNotBlank()) {
-            platformUserRole = settingsPrefs.getString("platform_user_role", "user").orEmpty().ifBlank { "user" }
-            investorPlanCode = settingsPrefs.getString("investor_plan_code", "").orEmpty()
-            investorPlanStatus = settingsPrefs.getString("investor_plan_status", "").orEmpty()
-        } else {
-            platformUserRole = "user"
-            investorPlanCode = ""
-            investorPlanStatus = ""
-        }
-        loadPositions()
-        if (tradingDayKey.isNotBlank()) {
-            originalTriggered.addAll(tradePrefs.getStringSet("triggered_$tradingDayKey", emptySet()) ?: emptySet())
-        }
-        loadOrderBlockStates()
-    }
-
-    internal fun DerivConnectionService.scheduleWakeupHeartbeat() {
+    internal fun scheduleWakeupHeartbeat() {
         try {
             val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
-            val i = Intent(this, DerivConnectionService::class.java).apply { action = DerivConnectionService.ACTION_HEARTBEAT }
+            val i = Intent(this, DerivConnectionService::class.java).apply { action = ACTION_HEARTBEAT }
             val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 PendingIntent.getForegroundService(
                     this, 7402, i,
@@ -756,7 +689,7 @@ import kotlin.math.floor
         } catch (_: Throwable) { }
     }
 
-    internal fun DerivConnectionService.pipelineSideJson(symbol: String, direction: String): JSONObject {
+    internal fun pipelineSideJson(symbol: String, direction: String): JSONObject {
         val ob = (if (direction == "RISE") bullishOrderBlocks[symbol] else bearishOrderBlocks[symbol])
             ?.takeIf { !it.invalidated && !it.consumed }
         val runningPos = positions.values.firstOrNull {
@@ -832,7 +765,7 @@ import kotlin.math.floor
             )
     }
 
-    internal fun DerivConnectionService.activeOrderBlocksJson(symbol: String): JSONArray {
+    internal fun activeOrderBlocksJson(symbol: String): JSONArray {
         val out = JSONArray()
         activeOrderBlocksByIndex[symbol].orEmpty()
             .filter { isValidH1OrderBlock(it, System.currentTimeMillis() / 1000L) }
@@ -867,7 +800,7 @@ import kotlin.math.floor
         return out
     }
 
-    internal fun DerivConnectionService.activeLiquiditySweepsJson(symbol: String): JSONArray {
+    internal fun activeLiquiditySweepsJson(symbol: String): JSONArray {
         val out = JSONArray()
         activeLiquiditySweepsByIndex[symbol].orEmpty()
             .sortedByDescending { it.sweepEpoch }
@@ -886,7 +819,7 @@ import kotlin.math.floor
         return out
     }
 
-    internal fun DerivConnectionService.pipelinesJson(): JSONArray {
+    internal fun pipelinesJson(): JSONArray {
         val out = JSONArray()
         synchronized(engineLock) {
             indexes.forEach { symbol ->
@@ -910,7 +843,7 @@ import kotlin.math.floor
     }
 
 
-    internal fun DerivConnectionService.currentDeviceId(): String {
+    internal fun currentDeviceId(): String {
         var id = settingsPrefs.getString("vi_device_id", "").orEmpty()
         if (id.isBlank()) {
             id = UUID.randomUUID().toString()
@@ -919,7 +852,7 @@ import kotlin.math.floor
         return id
     }
 
-    internal fun DerivConnectionService.currentDeviceName(): String {
+    internal fun currentDeviceName(): String {
         val configured = try {
             android.provider.Settings.Global.getString(
                 contentResolver,
@@ -937,7 +870,7 @@ import kotlin.math.floor
         }.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
     }
 
-    internal fun DerivConnectionService.publishEngineStatus() {
+    internal fun publishEngineStatus() {
         if (enginePublishInFlight) return
         val token = platformPrefs.getString("token", "").orEmpty()
         if (token.isBlank()) return
@@ -1001,7 +934,7 @@ import kotlin.math.floor
                 var unreadNotifications = 0
                 try {
                     val saved = JSONArray(
-                        getSharedPreferences("vi_notifications", Context.MODE_PRIVATE)
+                        getSharedPreferences("vi_notifications", MODE_PRIVATE)
                             .getString("items", "[]") ?: "[]"
                     )
                     for (i in 0 until minOf(saved.length(), 50)) {
@@ -1094,7 +1027,7 @@ import kotlin.math.floor
         }.start()
     }
 
-    internal fun DerivConnectionService.engineApiPost(action: String, fields: Map<String, String>): Pair<Int, String> {
+    internal fun engineApiPost(action: String, fields: Map<String, String>): Pair<Int, String> {
         val token = platformPrefs.getString("token", "").orEmpty()
         if (token.isBlank()) return 401 to ""
         val body = buildString {
@@ -1125,7 +1058,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.pollEngineCommand() {
+    internal fun pollEngineCommand() {
         if (engineCommandInFlight) return
         val token = platformPrefs.getString("token", "").orEmpty()
         if (token.isBlank()) return
@@ -1291,7 +1224,7 @@ import kotlin.math.floor
         }.start()
     }
 
-    internal fun DerivConnectionService.reconnectStoredSessionIfAllowed() {
+    internal fun reconnectStoredSessionIfAllowed() {
         if (oauthPrefs.getBoolean("deriv_manual_disconnect", false)) return
         val platformToken = platformPrefs.getString("token", "").orEmpty()
         val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
@@ -1316,7 +1249,7 @@ import kotlin.math.floor
         // =========================================================================
     // TRADE DATA & PROGRESSIVE PROFIT PROTECTION (ROOM SHRINKS AS PROFIT GROWS)
     // =========================================================================
-    internal fun DerivConnectionService.deriveContractDirection(contract: JSONObject): String? {
+    internal fun deriveContractDirection(contract: JSONObject): String? {
         val contractType = contract.optString("contract_type", "").uppercase(Locale.US)
         val shortcode = contract.optString("shortcode", "").uppercase(Locale.US)
         return when {
@@ -1350,50 +1283,11 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.lockedSetupDirection(position: DerivConnectionService.Position): String? =
+    internal fun lockedSetupDirection(position: Position): String? =
         listOf(position.originalSignalDirection, position.entryChochDirection, position.direction)
             .firstOrNull { it == "RISE" || it == "FALL" }
-package za.co.volatilitiesindicator.app
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.os.Binder
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import org.json.JSONArray
-import org.json.JSONObject
-import java.math.BigDecimal
-import java.math.RoundingMode
-import java.text.SimpleDateFormat
-import java.util.Collections
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import java.util.UUID
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-        
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.floor
-
-    internal fun DerivConnectionService.handleServiceTradeData(json: JSONObject) {
+    internal fun handleServiceTradeData(json: JSONObject) {
         val reqId = json.optInt("req_id", -1)
         val echoSellContractId = json.optJSONObject("echo_req")?.optLong("sell", 0L) ?: 0L
         val localId = pendingRequests[reqId] ?: pendingContractsForRequests[reqId]
@@ -1637,7 +1531,7 @@ import kotlin.math.floor
                         }
                         if (existing.status != "CLOSING") existing.status = "OPEN"
                     } else {
-                        val restored = DerivConnectionService.Position("DERIV-$id", symbol, direction ?: "UNKNOWN", "EXISTING", stake).apply {
+                        val restored = Position("DERIV-$id", symbol, direction ?: "UNKNOWN", "EXISTING", stake).apply {
                             contractType = ctUpper
                             originalSignalDirection = direction?.takeIf { it == "RISE" || it == "FALL" } ?: ""
                             contractId = id
@@ -1665,7 +1559,7 @@ import kotlin.math.floor
             }
         }
     }
-        internal fun DerivConnectionService.subscribePosition(contractId: Long) {
+        internal fun subscribePosition(contractId: Long) {
         if (contractId <= 0L || contractId in subscribedContracts) return
         subscribedContracts.add(contractId)
         val req = JSONObject()
@@ -1677,7 +1571,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.pollPositionSnapshot(contractId: Long) {
+    internal fun pollPositionSnapshot(contractId: Long) {
         if (contractId <= 0L) return
         val req = JSONObject()
             .put("proposal_open_contract", 1)
@@ -1685,7 +1579,7 @@ import kotlin.math.floor
         client.send(req)
     }
 
-    internal fun DerivConnectionService.handleOpenContract(contract: JSONObject) {
+    internal fun handleOpenContract(contract: JSONObject) {
         val contractId = contract.optLong("contract_id", 0L)
         if (contractId <= 0L) return
         val isVirtualFlag = contract.optInt("is_virtual", -1)
@@ -1702,7 +1596,7 @@ import kotlin.math.floor
             val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
                 ?: contract.optLong("date_start", 0L).takeIf { it > 0L } ?: 0L
             val buyPrice = contract.optDouble("buy_price", 0.0)
-            position = DerivConnectionService.Position("DERIV-$contractId", symbol, direction, "EXISTING", buyPrice).apply {
+            position = Position("DERIV-$contractId", symbol, direction, "EXISTING", buyPrice).apply {
                 contractType = ctUpper
                 this.contractId = contractId
                 initialStake = buyPrice
@@ -1784,7 +1678,7 @@ import kotlin.math.floor
         }
         savePositionsThrottled()
     }
-        internal fun DerivConnectionService.isEndsOutsidePosition(position: DerivConnectionService.Position): Boolean =
+        internal fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
     // Progressive profit-protection rule for ORIGINAL and every pyramid leg.
@@ -1801,9 +1695,9 @@ import kotlin.math.floor
     // floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
-    internal fun DerivConnectionService.trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
+    internal fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
 
-    internal fun DerivConnectionService.trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
+    internal fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         if (isEndsOutside) {
             if (peakPercent < 30.0) return 0.0
@@ -1818,7 +1712,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.requestPositionClose(position: DerivConnectionService.Position, minimumPayout: Double): Boolean {
+    internal fun requestPositionClose(position: Position, minimumPayout: Double): Boolean {
         if (position.status == "CLOSED" || position.status.startsWith("ERROR")) return false
         if (position.contractId <= 0L || !position.canSell || position.trailingClosePending) return false
 
@@ -1849,7 +1743,7 @@ import kotlin.math.floor
         return true
     }
 
-    internal fun DerivConnectionService.requestBasketLegClose(position: DerivConnectionService.Position) {
+    internal fun requestBasketLegClose(position: Position) {
         if (position.status == "CLOSED" || position.status.startsWith("ERROR")) return
 
         // Latch the basket decision. If the pyramid has not been bought yet,
@@ -1866,7 +1760,7 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.closePyramidBasket(original: DerivConnectionService.Position) {
+    internal fun closePyramidBasket(original: Position) {
         val parentOriginalId = original.originalId.ifBlank { original.localId }
         positions.values
             .filter { sibling ->
@@ -1880,7 +1774,7 @@ import kotlin.math.floor
             .forEach { requestBasketLegClose(it) }
     }
 
-    internal fun DerivConnectionService.evaluateProfitPyramiding(position: DerivConnectionService.Position, currentPercent: Double, nowEpoch: Long) {
+    internal fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!position.canSell && position.openedAtEpoch > 0L && nowEpoch - position.openedAtEpoch > 120L) return
         val pyramidDurationSeconds = if (position.expiryEpoch > nowEpoch) position.expiryEpoch - nowEpoch else 0L
@@ -1987,7 +1881,7 @@ import kotlin.math.floor
             }
         }
     }
-        internal fun DerivConnectionService.evaluateContractTrailingStop(position: DerivConnectionService.Position) {
+        internal fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
             position.trailingClosePending) return
@@ -2107,7 +2001,7 @@ import kotlin.math.floor
         requestPositionClose(position, minimumPayout)
     }
 
-    fun DerivConnectionService.closeRunningPosition(localId: String): Boolean {
+    fun closeRunningPosition(localId: String): Boolean {
         val position = positions[localId] ?: return false
         if (!accountConnected || position.contractId <= 0L || !position.canSell || position.status != "OPEN") {
             return false
@@ -2131,9 +2025,9 @@ import kotlin.math.floor
         }
         return sent
     }
-        private val engineLock = Any()
+        internal val engineLock = Any()
 
-    internal fun DerivConnectionService.utcDayKey(epochSec: Long): String {
+    internal fun utcDayKey(epochSec: Long): String {
         val safeSec = if (epochSec > 0L) epochSec else (System.currentTimeMillis() / 1000L)
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             timeZone = java.util.TimeZone.getTimeZone("UTC")
@@ -2141,19 +2035,19 @@ import kotlin.math.floor
         return fmt.format(Date(safeSec * 1000L))
     }
 
-    internal fun DerivConnectionService.roundStake(value: Double): Double {
+    internal fun roundStake(value: Double): Double {
         if (!value.isFinite() || value <= 0.0) return 0.0
         val scale = if (accountCurrency.equals("BTC", true)) 8 else 2
         return BigDecimal.valueOf(value).setScale(scale, RoundingMode.HALF_UP).toDouble()
     }
 
-    internal fun DerivConnectionService.reservedStake(): Double = positions.values
+    internal fun reservedStake(): Double = positions.values
         .filter { it.status == "CHECKING DURATION" || it.status == "REQUESTING PROPOSAL" || it.status == "BUYING" || it.status == "PROPOSAL" }
         .sumOf { it.stake }
 
-    internal fun DerivConnectionService.moneyScale(): Int = if (accountCurrency.equals("BTC", true)) 8 else 2
+    internal fun moneyScale(): Int = if (accountCurrency.equals("BTC", true)) 8 else 2
 
-    internal fun DerivConnectionService.calculatePreviousDailyLevels(symbol: String, sorted: List<DerivApiClient.Candle>) {
+    internal fun calculatePreviousDailyLevels(symbol: String, sorted: List<DerivApiClient.Candle>) {
         if (sorted.isEmpty()) return
         val latestDay = utcDayKey(sorted.last().epoch)
         val prevDayCandles = sorted.filter { utcDayKey(it.epoch) < latestDay }
@@ -2167,19 +2061,19 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.priceInZone(price: Double, low: Double, high: Double): Boolean {
+    internal fun priceInZone(price: Double, low: Double, high: Double): Boolean {
         if (!price.isFinite() || low <= 0.0 || high <= low) return false
         val buffer = ((high - low) * 0.05).coerceAtLeast(0.0)
         return price >= low - buffer && price <= high + buffer
     }
 
-    internal fun DerivConnectionService.candleOverlapsZone(candle: DerivApiClient.Candle, low: Double, high: Double): Boolean {
+    internal fun candleOverlapsZone(candle: DerivApiClient.Candle, low: Double, high: Double): Boolean {
         if (low <= 0.0 || high <= low) return false
         val buffer = ((high - low) * 0.05).coerceAtLeast(0.0)
         return candle.high >= low - buffer && candle.low <= high + buffer
     }
 
-    internal fun DerivConnectionService.isValidH1OrderBlock(ob: DerivConnectionService.OrderBlockState, nowSec: Long): Boolean {
+    internal fun isValidH1OrderBlock(ob: OrderBlockState, nowSec: Long): Boolean {
         return !ob.consumed && !ob.invalidated &&
             (ob.direction == "RISE" || ob.direction == "FALL") &&
             ob.low > 0.0 && ob.high > ob.low &&
@@ -2190,11 +2084,11 @@ import kotlin.math.floor
             nowSec - ob.identifiedEpoch in 0L..activeSetupWindowSec
     }
 
-    internal fun DerivConnectionService.h1TouchCandleEndEpoch(ob: DerivConnectionService.OrderBlockState): Long {
+    internal fun h1TouchCandleEndEpoch(ob: OrderBlockState): Long {
         return if (ob.touchedEpoch > 0L) (ob.touchedEpoch / 3600L) * 3600L + 3600L else 0L
     }
 
-    internal fun DerivConnectionService.clearM15OrderBlock(ob: DerivConnectionService.OrderBlockState, rememberExpired: Boolean = false) {
+    internal fun clearM15OrderBlock(ob: OrderBlockState, rememberExpired: Boolean = false) {
         if (rememberExpired && ob.entryObIdentifiedEpoch > 0L) {
             ob.m15ExpiredIdentifiedEpoch = maxOf(ob.m15ExpiredIdentifiedEpoch, ob.entryObIdentifiedEpoch)
         }
@@ -2210,7 +2104,7 @@ import kotlin.math.floor
         ob.m15ConfirmationClose = 0.0
     }
 
-    internal fun DerivConnectionService.hasValidM15OrderBlock(ob: DerivConnectionService.OrderBlockState): Boolean {
+    internal fun hasValidM15OrderBlock(ob: OrderBlockState): Boolean {
         val h1End = h1TouchCandleEndEpoch(ob)
         return ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
             ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
@@ -2219,7 +2113,7 @@ import kotlin.math.floor
             ob.entryObIdentifiedEpoch in h1End..(h1End + h1ObWindowSec)
     }
 
-    internal fun DerivConnectionService.m15ExecutionDeadlineEpoch(ob: DerivConnectionService.OrderBlockState): Long {
+    internal fun m15ExecutionDeadlineEpoch(ob: OrderBlockState): Long {
         val chochDeadline = ob.entryObIdentifiedEpoch + m15ObWindowSec
         return if (ob.m15ConfirmationEpoch > 0L) {
             minOf(chochDeadline, ob.m15ConfirmationEpoch + m15ExecutionGraceSec)
@@ -2228,17 +2122,17 @@ import kotlin.math.floor
         }
     }
 
-    internal fun DerivConnectionService.m15ExecutionMissed(ob: DerivConnectionService.OrderBlockState, nowSec: Long): Boolean =
+    internal fun m15ExecutionMissed(ob: OrderBlockState, nowSec: Long): Boolean =
         hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L &&
             nowSec > m15ExecutionDeadlineEpoch(ob)
 
-    internal fun DerivConnectionService.lastClosedTradeEpoch(symbol: String, direction: String): Long {
+    internal fun lastClosedTradeEpoch(symbol: String, direction: String): Long {
         return positions.values
             .filter { it.symbol == symbol && it.direction == direction && it.status == "CLOSED" }
             .maxOfOrNull { maxOf(it.closedAt, it.executionEpoch) } ?: 0L
     }
 
-    internal fun DerivConnectionService.m15ExecutionReady(ob: DerivConnectionService.OrderBlockState, nowSec: Long): Boolean {
+    internal fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
         val windowEnd = ob.entryObIdentifiedEpoch + m15ObWindowSec
         val closeBeyond = if (ob.direction == "RISE") {
             ob.m15ConfirmationClose > ob.entryObHigh
@@ -2254,7 +2148,7 @@ import kotlin.math.floor
             nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
     }
 
-    internal fun DerivConnectionService.orderBlockStageRank(ob: DerivConnectionService.OrderBlockState, nowSec: Long): Int = when {
+    internal fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
         m15ExecutionReady(ob, nowSec) -> 6
         m15ExecutionMissed(ob, nowSec) -> 4
         ob.m15ConfirmationEpoch > 0L -> 5
@@ -2264,7 +2158,7 @@ import kotlin.math.floor
         else -> 2
     }
 
-    internal fun DerivConnectionService.orderBlockStageText(ob: DerivConnectionService.OrderBlockState, nowSec: Long): String {
+    internal fun orderBlockStageText(ob: OrderBlockState, nowSec: Long): String {
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
         return when {
             m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY WITHIN 15M GRACE"
@@ -2277,6 +2171,17 @@ import kotlin.math.floor
             else -> "STAGE 3 $dirWord 1H OB IDENTIFIED · WAITING 1H OB TOUCH"
         }
     }
+
+
+    companion object {
+        const val EXTRA_PLATFORM_USER_ID = "za.co.volatilitiesindicator.app.EXTRA_PLATFORM_USER_ID"
+        const val CHANNEL_ID = "deriv_connection_service_silent_v2"
+        const val TRADE_CHANNEL_ID = "trade_execution_alerts"
+        const val NOTIFICATION_ID = 7401
+        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.ACTION_BOOT_RECONNECT"
+        const val ACTION_HEARTBEAT = "za.co.volatilitiesindicator.app.ACTION_HEARTBEAT"
+    }
+        }
 package za.co.volatilitiesindicator.app
 
 import android.app.Notification
@@ -2790,7 +2695,6 @@ import kotlin.math.floor
         }
         return highs to lows
     }
-        private val serviceBootEpochSec = System.currentTimeMillis() / 1000L
 
         internal fun DerivConnectionService.notificationItems(): JSONArray =
         try {
@@ -3206,45 +3110,6 @@ import kotlin.math.floor
     internal fun DerivConnectionService.evaluateOrderBlockTouchState(symbol: String, candles: List<DerivApiClient.Candle>) {
         synchronized(engineLock) { evaluateOrderBlockTouchStateLocked(symbol, candles) }
     }
-package za.co.volatilitiesindicator.app
-
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.os.Binder
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import org.json.JSONArray
-import org.json.JSONObject
-import java.math.BigDecimal
-import java.math.RoundingMode
-import java.text.SimpleDateFormat
-import java.util.Collections
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import java.util.UUID
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-        
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.floor
 
     internal fun DerivConnectionService.evaluateOrderBlockTouchStateLocked(symbol: String, candles: List<DerivApiClient.Candle>) {
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
@@ -4191,6 +4056,21 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {} finally { networkCallback = null }
     }
 
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        scheduleWakeupHeartbeat()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        serviceHandler.removeCallbacks(candleRefreshTask)
+        savePositions()
+        unregisterNetworkCallback()
+        releaseWakeLock()
+        activityCallback = null
+        super.onDestroy()
+    }
 
     internal fun DerivConnectionService.createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
