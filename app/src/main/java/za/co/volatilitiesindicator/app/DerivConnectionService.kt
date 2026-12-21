@@ -54,6 +54,8 @@ class DerivConnectionService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val availableInternetNetworks = Collections.newSetFromMap(ConcurrentHashMap<Network, Boolean>())
+    @Volatile private var internetWasLost = false
     private val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
         private val serviceHandler = Handler(Looper.getMainLooper())
     private var candleRefreshTickCount = 0
@@ -441,6 +443,7 @@ class DerivConnectionService : Service() {
 
         override fun onConnecting(message: String) {
                 accountConnected = false
+                subscribedContracts.clear()
                 updateNotificationText("Reconnecting to Deriv...")
                 activityCallback?.onConnecting(message)
             }
@@ -1228,8 +1231,7 @@ class DerivConnectionService : Service() {
             }
         }.start()
     }
-
-    private fun reconnectStoredSessionIfAllowed() {
+        private fun reconnectStoredSessionIfAllowed(forceReconnect: Boolean = false) {
         if (oauthPrefs.getBoolean("deriv_manual_disconnect", false)) return
         val platformToken = platformPrefs.getString("token", "").orEmpty()
         val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
@@ -1247,11 +1249,13 @@ class DerivConnectionService : Service() {
                     planStatus = settingsPrefs.getString("investor_plan_status", "").orEmpty()
                 )
             }
-            switchExecutionMode(mode)
-            client.ensureConnectedOnResume(derivToken, mode, selectedAcctId)
-        }
-    }
-        // =========================================================================
+                switchExecutionMode(mode)
+            if (forceReconnect) {
+                client.reconnectAfterNetworkChange(derivToken, mode, selectedAcctId)
+            } else {
+                client.ensureConnectedOnResume(derivToken, mode, selectedAcctId)
+            }
+     // =========================================================================
     // TRADE DATA & PROGRESSIVE PROFIT PROTECTION (ROOM SHRINKS AS PROFIT GROWS)
     // =========================================================================
     private fun deriveContractDirection(contract: JSONObject): String? {
@@ -4080,9 +4084,26 @@ client.getAccountType()?.equals(executionMode, true) == true
             val request = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    reconnectStoredSessionIfAllowed()
+                    availableInternetNetworks.add(network)
+                    if (internetWasLost) {
+                        internetWasLost = false
+                        reconnectStoredSessionIfAllowed(forceReconnect = true)
+                    } else {
+                        reconnectStoredSessionIfAllowed()
+                    }
                 }
-            }
+
+                override fun onLost(network: Network) {
+                    availableInternetNetworks.remove(network)
+                    internetWasLost = true
+                    serviceHandler.postDelayed({
+                        if (internetWasLost && availableInternetNetworks.isNotEmpty()) {
+                            internetWasLost = false
+                            reconnectStoredSessionIfAllowed(forceReconnect = true)
+                        }
+                    }, 2_000L)
+                }
+            }          }
             cm.registerNetworkCallback(request, cb)
             networkCallback = cb
         } catch (_: Exception) {}
