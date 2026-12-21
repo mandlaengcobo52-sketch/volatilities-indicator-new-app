@@ -549,7 +549,7 @@ class DerivApiClient(
                         if (marketDataSocket !== webSocket || manuallyDisconnected) return@schedule
                         val h1ReqId = marketDataRequestId++
                         candleRequestSymbols[h1ReqId] = symbol
-                        // H1 is history-only (no subscription): 15 symbols x
+                        // H1 is history-only (no subscription): 13 symbols x
                         // (M15 + ticks) = 30 subscriptions. Subscribing H1 too
                         // made 45 and Deriv rejected the last symbols with
                         // "subscription limit exceeded". H1 is refreshed by
