@@ -65,7 +65,7 @@ class DerivApiClient(
         }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -97,7 +97,7 @@ class DerivApiClient(
         "wss://" + listOf("api", "derivws", "com").joinToString(".") + "/trading/v1/options/ws/public",
         "wss://" + listOf("ws", "binaryws", "com").joinToString(".") + "/websockets/v3?app_id=1089",
         "wss://" + listOf("ws", "binaryws", "com").joinToString(".") + "/websockets/v3"
-    )
+    )    
     private var marketDataRequestId = 1000
     private val candleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
     private val m15CandleRequestSymbols = java.util.concurrent.ConcurrentHashMap<Int, String>()
@@ -107,8 +107,7 @@ class DerivApiClient(
     private val cachedM15Candles = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Long, Candle>>()
     private val candleIndexes = listOf(
         "R_10", "R_25", "R_50", "R_75", "R_100",
-        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
-        "JD10", "JD25", "JD50", "JD75", "JD100"
+        "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
 
     private var accessToken: String? = null
@@ -123,6 +122,8 @@ class DerivApiClient(
     private var accountManuallyDisconnected = false
     private var reconnectScheduled = false
     private var reconnectAttempt = 0
+    @Volatile private var connectionGeneration = 0
+    private val subscriptionSymbols = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Boolean>>()
     fun connectWithAccessToken(
         token: String,
         accountType: String,
@@ -140,6 +141,7 @@ class DerivApiClient(
 
         manuallyDisconnected = false
         accountManuallyDisconnected = false
+        connectionGeneration++
         cancelReconnect()
         stopHeartbeat()
         closeSocketOnly()
@@ -153,6 +155,7 @@ class DerivApiClient(
     }
 
     private fun loadAccountsAndConnect() {
+        val generation = connectionGeneration
         val token = accessToken
         if (token.isNullOrBlank()) {
             callback.onError("No Deriv access token available.")
@@ -169,18 +172,18 @@ class DerivApiClient(
 
         httpClient.newCall(request).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                if (manuallyDisconnected || accountManuallyDisconnected) return
+                if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
                 callback.onError("Unable to load Deriv accounts: ${e.message ?: "network error"}")
                 scheduleReconnect()
             }
          override fun onResponse(call: okhttp3.Call, response: Response) {                       
                 response.use { res ->
-                    if (manuallyDisconnected || accountManuallyDisconnected) return
+                    if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
                     val body = res.body?.string().orEmpty()
                      if (!res.isSuccessful) {
                         val message = formatApiError(res.code, body)
                         if (res.code == 401 || res.code == 403) {
-                            openLegacyAuthorizeWebSocket(token)
+                            openLegacyAuthorizeWebSocket(token, generation)
                             return
                         }
                         callback.onError("Deriv account request failed: $message")
@@ -189,7 +192,7 @@ class DerivApiClient(
                                         }
                                         
                              try {
-                        handleAccountsResponse(JSONObject(body))
+                        handleAccountsResponse(JSONObject(body), generation)
                     } catch (e: Exception) {
                         callback.onError("Invalid Deriv accounts response: ${e.message ?: "invalid response"}")
                         scheduleReconnect()
@@ -198,7 +201,7 @@ class DerivApiClient(
             }
         })
     }
-    private fun handleAccountsResponse(json: JSONObject) {
+    private fun handleAccountsResponse(json: JSONObject, generation: Int = connectionGeneration) {
         val accounts = mutableListOf<JSONObject>()
         val dataArray = json.optJSONArray("data")
         if (dataArray != null) {
@@ -227,13 +230,9 @@ class DerivApiClient(
         val wantedId = preferredAccountId
         if (!wantedId.isNullOrBlank()) {
             selectedAccount = accounts.firstOrNull {
-                it.optString("account_id", "").trim().equals(wantedId, ignoreCase = true)
-            }
-            if (selectedAccount != null) {
-                val matchedType = selectedAccount.optString("account_type", "").trim()
-                if (matchedType.equals("REAL", true) || matchedType.equals("DEMO", true)) {
-                    accountType = matchedType.uppercase()
-                }
+                val itemType = it.optString("account_type", "").trim()
+                it.optString("account_id", "").trim().equals(wantedId, ignoreCase = true) &&
+                    (itemType.isBlank() || itemType.equals(accountType, ignoreCase = true))
             }
         }
 
@@ -262,9 +261,9 @@ class DerivApiClient(
         accountId = selectedId
         preferredAccountId = selectedId
         callback.onConnecting("Opening authenticated Deriv ${accountType.lowercase()} ($selectedId) connection...")
-        requestWebSocketOtp(selectedId)
+        requestWebSocketOtp(selectedId, generation)
     }
-    private fun requestWebSocketOtp(selectedAccountId: String) {
+    private fun requestWebSocketOtp(selectedAccountId: String, generation: Int = connectionGeneration) {
         val token = accessToken
         if (token.isNullOrBlank()) {
             callback.onError("No Deriv access token available for WebSocket authentication.")
@@ -280,17 +279,14 @@ class DerivApiClient(
 
         httpClient.newCall(request).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                if (manuallyDisconnected || accountManuallyDisconnected) return
+                if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
                 callback.onError("Unable to obtain Deriv WebSocket OTP: ${e.message ?: "network error"}")
                 scheduleReconnect()
             }
 
             override fun onResponse(call: okhttp3.Call, response: Response) {
-                if (manuallyDisconnected || accountManuallyDisconnected) {
-                    response.close()
-                    return
-                }
-                val body = response.body?.string().orEmpty()
+                val body = response.use { it.body?.string().orEmpty() }
+                if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
                 if (!response.isSuccessful) {
                     val message = formatApiError(response.code, body)
                     callback.onError("Deriv WebSocket authentication failed: $message")
@@ -305,7 +301,7 @@ class DerivApiClient(
                         scheduleReconnect()
                         return
                     }
-                    openAuthenticatedWebSocket(websocketUrl)
+                    openAuthenticatedWebSocket(websocketUrl, generation)
                 } catch (e: Exception) {
                     callback.onError("Invalid Deriv OTP response: ${e.message ?: "invalid response"}")
                     scheduleReconnect()
@@ -332,8 +328,8 @@ class DerivApiClient(
         if (dataString.startsWith("ws://") || dataString.startsWith("wss://")) return dataString
         return null
     }
-    private fun openAuthenticatedWebSocket(websocketUrl: String) {
-        if (manuallyDisconnected || accountManuallyDisconnected) return
+    private fun openAuthenticatedWebSocket(websocketUrl: String, generation: Int = connectionGeneration) {
+        if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
 
         connecting = true
         connectingStartedAt = System.currentTimeMillis()
@@ -343,6 +339,7 @@ class DerivApiClient(
         val request = Request.Builder().url(websocketUrl).build()
         webSocket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(socket: WebSocket, response: Response) {
+                if (webSocket !== socket) { socket.close(1000, "Superseded socket"); return }
                 if (manuallyDisconnected || accountManuallyDisconnected) {
                     socket.close(1000, "Manual disconnect")
                     return
@@ -396,8 +393,8 @@ class DerivApiClient(
             }
         })
     }
-    private fun openLegacyAuthorizeWebSocket(token: String) {
-        if (manuallyDisconnected || accountManuallyDisconnected) return
+    private fun openLegacyAuthorizeWebSocket(token: String, generation: Int = connectionGeneration) {
+        if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
         connecting = true
         connectingStartedAt = System.currentTimeMillis()
         connected = false
@@ -407,6 +404,7 @@ class DerivApiClient(
         val request = Request.Builder().url(wsUrl).build()
         webSocket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(socket: WebSocket, response: Response) {
+                if (webSocket !== socket) { socket.close(1000, "Superseded socket"); return }
                 if (manuallyDisconnected || accountManuallyDisconnected) {
                     socket.close(1000, "Manual disconnect")
                     return
@@ -418,7 +416,7 @@ class DerivApiClient(
                 if (webSocket !== socket) return
                 lastAuthenticatedMessageAt = System.currentTimeMillis()
                 val json = try { JSONObject(text) } catch (_: Exception) { return }
-                if (json.has("error")) {
+                if (json.has("error") && !connected) {
                     val err = json.optJSONObject("error")?.optString("message", "Authorization failed") ?: "Authorization failed"
                     accountManuallyDisconnected = true
                     connecting = false
@@ -477,6 +475,7 @@ class DerivApiClient(
                 stopHeartbeat()
                 webSocket = null
                 callback.onDisconnected()
+                if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
             }
 
             override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) {
@@ -487,13 +486,13 @@ class DerivApiClient(
                 webSocket = null
                 callback.onError("Deriv WebSocket error: ${t.message ?: "connection failed"}")
                 callback.onDisconnected()
+                if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
             }
         })
     }
         private val liveIndexes = listOf(
         "R_10", "R_25", "R_50", "R_75", "R_100",
-        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
-        "JD10", "JD25", "JD50", "JD75", "JD100"
+        "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
 
     fun subscribeToLiveTicks() {
@@ -518,6 +517,7 @@ class DerivApiClient(
     private fun connectMarketDataEndpoint() {
         if (marketDataSocket != null) return
         val endpoint = marketDataEndpoints[marketDataEndpointIndex]
+        lastMarketDataMessageAt = System.currentTimeMillis()
         val request = Request.Builder().url(endpoint).build()
 
         val socket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
@@ -549,13 +549,20 @@ class DerivApiClient(
                         if (marketDataSocket !== webSocket || manuallyDisconnected) return@schedule
                         val h1ReqId = marketDataRequestId++
                         candleRequestSymbols[h1ReqId] = symbol
+                        // H1 is history-only (no subscription): 13 symbols x
+                        // (M15 + ticks) = 30 subscriptions. Subscribing H1 too
+                        // made 45 and Deriv rejected the last symbols with
+                        // "subscription limit exceeded". H1 is refreshed by
+                        // refreshHistoricalCandles() instead.
                         webSocket.send(JSONObject().apply {
                             put("ticks_history", symbol)
-                            put("count", 500)
+                            // 1,000 H1 candles = 41+ days: full 30-day
+                            // active OB/liquidity discovery plus prior-24H
+                            // context for sweeps near the cutoff.
+                            put("count", 1000)
                             put("end", "latest")
                             put("style", "candles")
                             put("granularity", 3600)
-                            put("subscribe", 1)
                             put("req_id", h1ReqId)
                         }.toString())
 
@@ -563,7 +570,7 @@ class DerivApiClient(
                         m15CandleRequestSymbols[m15ReqId] = symbol
                         webSocket.send(JSONObject().apply {
                             put("ticks_history", symbol)
-                            put("count", 500)
+                            put("count", 1000)
                             put("end", "latest")
                             put("style", "candles")
                             put("granularity", 900)
@@ -580,6 +587,7 @@ class DerivApiClient(
                 }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (marketDataSocket !== webSocket) return
                 try {
                     lastMarketDataMessageAt = System.currentTimeMillis()
                     val json = JSONObject(text)
@@ -597,7 +605,8 @@ class DerivApiClient(
                         m15CandleSubscriptionSymbols.remove(failedReqId)
                         val message = apiError.optString("message", "Deriv market-data request failed")
                         if (failedSymbol in candleIndexes) callback.onMarketDataError(failedSymbol, message)
-                        if (failedSymbol in candleIndexes && marketDataEndpointIndex < marketDataEndpoints.lastIndex) {
+                        val isSubscriptionLimit = message.contains("subscription limit", ignoreCase = true)
+                        if (!isSubscriptionLimit && failedSymbol in candleIndexes && marketDataEndpointIndex < marketDataEndpoints.lastIndex) {
                             try { webSocket.close(1011, "Endpoint does not support candle request") } catch (_: Exception) {}
                         }
                         return
@@ -613,10 +622,13 @@ class DerivApiClient(
 
                     val echoRequest = json.optJSONObject("echo_req")
                     val requestId = json.optInt("req_id", -1)
-                    val isM15Request = m15CandleRequestSymbols.containsKey(requestId) ||
+                    val subscriptionId = json.optJSONObject("subscription")?.optString("id", "").orEmpty()
+                    val subscriptionInfo = if (subscriptionId.isNotBlank()) subscriptionSymbols[subscriptionId] else null
+                    val isM15Request = subscriptionInfo?.second == true ||
+                        m15CandleRequestSymbols.containsKey(requestId) ||
                         m15CandleSubscriptionSymbols.containsKey(requestId) ||
                         echoRequest?.optInt("granularity", 3600) == 900
-                    val trackedSymbol = if (isM15Request) {
+                    val trackedSymbol = subscriptionInfo?.first ?: if (isM15Request) {
                         m15CandleRequestSymbols[requestId] ?: m15CandleSubscriptionSymbols[requestId]
                     } else {
                         candleRequestSymbols[requestId] ?: candleSubscriptionSymbols[requestId]
@@ -651,16 +663,20 @@ class DerivApiClient(
                         if (isM15Request) {
                             m15CandleRequestSymbols.remove(requestId)
                             if (hasOngoingSubscription) m15CandleSubscriptionSymbols[requestId] = symbol
+                            if (subscriptionId.isNotBlank()) subscriptionSymbols[subscriptionId] = symbol to true
                             val cache = cachedM15Candles.getOrPut(symbol) { java.util.concurrent.ConcurrentHashMap() }
-                            if (candles.size > 1) cache.clear()
+                            if (candles.size >= 100) cache.clear()
                             candles.forEach { cache[it.epoch] = it }
+                            if (cache.size > 650) { val cutoff = (cache.keys.maxOrNull() ?: 0L) - 650L * 900L; cache.keys.removeIf { it < cutoff } }
                             callback.onM15Candles(symbol, cache.values.sortedBy { it.epoch })
                         } else {
                             candleRequestSymbols.remove(requestId)
                             if (hasOngoingSubscription) candleSubscriptionSymbols[requestId] = symbol
+                            if (subscriptionId.isNotBlank()) subscriptionSymbols[subscriptionId] = symbol to false
                             val cache = cachedH1Candles.getOrPut(symbol) { java.util.concurrent.ConcurrentHashMap() }
-                            if (candles.size > 1) cache.clear()
+                            if (candles.size >= 100) cache.clear()
                             candles.forEach { cache[it.epoch] = it }
+                            if (cache.size > 1100) { val cutoff = (cache.keys.maxOrNull() ?: 0L) - 1100L * 3600L; cache.keys.removeIf { it < cutoff } }
                             callback.onCandles(symbol, cache.values.sortedBy { it.epoch })
                         }
                         if (candleRequestSymbols.isEmpty() && m15CandleRequestSymbols.isEmpty()) {
@@ -683,6 +699,7 @@ class DerivApiClient(
                 m15CandleRequestSymbols.clear()
                 candleSubscriptionSymbols.clear()
                 m15CandleSubscriptionSymbols.clear()
+                subscriptionSymbols.clear()
                 if (manuallyDisconnected) return
                 if (marketDataAttempt < marketDataEndpoints.size - 1) {
                     marketDataAttempt++
@@ -707,6 +724,7 @@ class DerivApiClient(
                 m15CandleRequestSymbols.clear()
                 candleSubscriptionSymbols.clear()
                 m15CandleSubscriptionSymbols.clear()
+                subscriptionSymbols.clear()
                 if (manuallyDisconnected) return
                 if (code == 1011 && marketDataAttempt < marketDataEndpoints.size - 1) {
                     marketDataAttempt++
@@ -750,6 +768,7 @@ class DerivApiClient(
                     m15CandleRequestSymbols.clear()
                     candleSubscriptionSymbols.clear()
                     m15CandleSubscriptionSymbols.clear()
+                subscriptionSymbols.clear()
                     try { socket.cancel() } catch (_: Exception) {}
                     connectMarketDataEndpoint()
                 }
@@ -776,38 +795,37 @@ class DerivApiClient(
         if (now - lastRefreshRequestedAt < 25_000L) return
         lastRefreshRequestedAt = now
 
-        val activeH1 = candleSubscriptionSymbols.values.toSet()
         val activeM15 = m15CandleSubscriptionSymbols.values.toSet()
-        val missingSymbols = candleIndexes.filter { it !in activeH1 || it !in activeM15 }
-        val targets = if (missingSymbols.isNotEmpty()) missingSymbols else candleIndexes
 
-        targets.forEachIndexed { index, symbol ->
+        candleIndexes.forEachIndexed { index, symbol ->
             val delayMs = index * 160L
             scheduler.schedule({
                 if (marketDataSocket !== socket || manuallyDisconnected) return@schedule
-                if (symbol !in activeH1 || missingSymbols.isEmpty()) {
-                    val h1ReqId = marketDataRequestId++
-                    candleRequestSymbols[h1ReqId] = symbol
-                    socket.send(JSONObject().apply {
-                        put("ticks_history", symbol)
-                        put("count", 500)
-                        put("end", "latest")
-                        put("style", "candles")
-                        put("granularity", 3600)
-                        if (symbol !in activeH1) put("subscribe", 1)
-                        put("req_id", h1ReqId)
-                    }.toString())
-                }
-                if (symbol !in activeM15 || missingSymbols.isEmpty()) {
+                // H1 top-up (history only, never subscribed). Reload the
+                // full 1,000-candle/30-day-plus history whenever the cache
+                // is short (for example after reconnect); otherwise top up
+                // the last 16 hours so offline touches/confirmations are
+                // reconstructed inside the 8-hour execution window.
+                val h1ReqId = marketDataRequestId++
+                candleRequestSymbols[h1ReqId] = symbol
+                socket.send(JSONObject().apply {
+                    put("ticks_history", symbol)
+                    put("count", if ((cachedH1Candles[symbol]?.size ?: 0) < 720) 1000 else 16)
+                    put("end", "latest")
+                    put("style", "candles")
+                    put("granularity", 3600)
+                    put("req_id", h1ReqId)
+                }.toString())
+                if (symbol !in activeM15) {
                     val m15ReqId = marketDataRequestId++
                     m15CandleRequestSymbols[m15ReqId] = symbol
                     socket.send(JSONObject().apply {
                         put("ticks_history", symbol)
-                        put("count", 500)
+                        put("count", 1000)
                         put("end", "latest")
                         put("style", "candles")
                         put("granularity", 900)
-                        if (symbol !in activeM15) put("subscribe", 1)
+                        put("subscribe", 1)
                         put("req_id", m15ReqId)
                     }.toString())
                 }
@@ -961,8 +979,8 @@ class DerivApiClient(
     private fun scheduleReconnect() {
         if (manuallyDisconnected || accountManuallyDisconnected || reconnectScheduled) return
         reconnectScheduled = true
-        val delaySeconds = minOf(5L, 1L + reconnectAttempt.coerceAtMost(3))
-        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(4)
+        val delaySeconds = minOf(60L, 5L shl reconnectAttempt.coerceAtMost(4))
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
         reconnectFuture = scheduler.schedule({
             reconnectScheduled = false
             if (manuallyDisconnected || accountManuallyDisconnected) return@schedule
@@ -989,6 +1007,7 @@ class DerivApiClient(
         connecting = false
     }
     fun disconnect() {
+        connectionGeneration++
         manuallyDisconnected = true
         accountManuallyDisconnected = true
         cancelReconnect()
@@ -1005,6 +1024,7 @@ class DerivApiClient(
         m15CandleRequestSymbols.clear()
         candleSubscriptionSymbols.clear()
         m15CandleSubscriptionSymbols.clear()
+                subscriptionSymbols.clear()
         connected = false
         connecting = false
         accountId = null
@@ -1012,6 +1032,7 @@ class DerivApiClient(
     }
 
     fun disconnectAccount() {
+        connectionGeneration++
         accountManuallyDisconnected = true
         cancelReconnect()
         stopHeartbeat()
@@ -1028,7 +1049,7 @@ class DerivApiClient(
     fun isConnected(): Boolean = connected
 
     fun ensureConnectedOnResume(token: String, selectedAccountType: String, targetAccountId: String? = null) {
-    if (manuallyDisconnected || token.isBlank()) return
+    if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
             
         if (marketDataSocket == null && !manuallyDisconnected) connectMarketDataEndpoint()
         val now = System.currentTimeMillis()
@@ -1061,6 +1082,7 @@ class DerivApiClient(
         }
         accountType = normalized
         if (cleanTarget != null) preferredAccountId = cleanTarget
+        connectionGeneration++
         manuallyDisconnected = false
         accountManuallyDisconnected = false
         marketDataReconnectFuture?.cancel(false)
@@ -1111,6 +1133,7 @@ class DerivApiClient(
     }
 
     fun destroy() {
+        connectionGeneration++
         manuallyDisconnected = true
         accountManuallyDisconnected = true
         cancelReconnect()
@@ -1127,6 +1150,7 @@ class DerivApiClient(
         m15CandleRequestSymbols.clear()
         candleSubscriptionSymbols.clear()
         m15CandleSubscriptionSymbols.clear()
+                subscriptionSymbols.clear()
         connected = false
         connecting = false
         accountId = null
