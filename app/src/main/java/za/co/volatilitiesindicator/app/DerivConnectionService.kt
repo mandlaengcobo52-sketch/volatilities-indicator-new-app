@@ -68,6 +68,17 @@ class DerivConnectionService : Service() {
             if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
                 reconnectStoredSessionIfAllowed()
             } else if (accountConnected) {
+                val nowEpoch = System.currentTimeMillis() / 1000L
+                positions.values
+                    .filter { it.status == "CLOSING" && it.lastSellAttemptEpoch > 0L && nowEpoch - it.lastSellAttemptEpoch > 30L }
+                    .forEach { pos ->
+                        pos.status = "OPEN"
+                        pos.trailingClosePending = false
+                        pos.trailingCloseRejected = true
+                        pos.lastSellError = "Sell response timeout; retrying at market"
+                        savePositions()
+                        pollPositionSnapshot(pos.contractId)
+                    }
                 positions.values
                     .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
                     .forEach { pos ->
@@ -86,8 +97,7 @@ class DerivConnectionService : Service() {
    // --- THREAD-SAFE SHARED ENGINE STATE ---
         val indexes = listOf(
         "R_10", "R_25", "R_50", "R_75", "R_100",
-        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
-        "JD10", "JD25", "JD50", "JD75", "JD100"
+        "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
     val latestPrices = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val latestTickEpochs = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -260,6 +270,8 @@ class DerivConnectionService : Service() {
         var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0,
         var trailingCloseAttempts: Int = 0,
+        var lastSellAttemptEpoch: Long = 0L,
+        var lastSellError: String = "",
         var basketClosePending: Boolean = false,
         var basketCloseAtMarket: Boolean = false,
         var scale20Triggered: Boolean = false,
@@ -890,11 +902,15 @@ class DerivConnectionService : Service() {
                             .put("initial_stake", p.initialStake)
                             .put("exit_price", p.exitPrice)
                             .put("can_sell", p.canSell)
+                            .put("contract_type", p.contractType)
+                            .put("duration_seconds", p.durationSeconds)
                             .put("trailing_activated", p.trailingActivated)
                             .put("trailing_peak_percent", p.trailingPeakPercent)
                             .put("trailing_stop_percent", p.trailingStopPercent)
                             .put("basket_close_pending", p.basketClosePending)
                             .put("basket_close_at_market", p.basketCloseAtMarket)
+                            .put("trailing_close_attempts", p.trailingCloseAttempts)
+                            .put("last_sell_error", p.lastSellError)
                             .put("audit_stage1", p.auditStage1Text)
                             .put("audit_stage2", p.auditStage2Text)
                             .put("audit_stage3", p.auditStage3Text)
@@ -1272,7 +1288,9 @@ class DerivConnectionService : Service() {
 
     private fun handleServiceTradeData(json: JSONObject) {
         val reqId = json.optInt("req_id", -1)
+        val echoSellContractId = json.optJSONObject("echo_req")?.optLong("sell", 0L) ?: 0L
         val localId = pendingRequests[reqId] ?: pendingContractsForRequests[reqId]
+            ?: positions.values.firstOrNull { echoSellContractId > 0L && it.contractId == echoSellContractId }?.localId
         val error = json.optJSONObject("error")
         if (error != null) {
             if (localId != null) {
@@ -1280,7 +1298,8 @@ class DerivConnectionService : Service() {
                 pendingContractsForRequests.remove(reqId)
                 val failedPosition = positions[localId]
                 if (failedPosition != null) {
-                    val wasTrailingClose = failedPosition.trailingClosePending
+                    val wasTrailingClose = failedPosition.trailingClosePending || failedPosition.status == "CLOSING"
+                    failedPosition.lastSellError = error.optString("message", "Deriv request failed")
                     if (failedPosition.contractId > 0L) {
                         failedPosition.status = "OPEN"
                     } else {
@@ -1452,6 +1471,7 @@ class DerivConnectionService : Service() {
                     closingPosition.canSell = false
                     closingPosition.trailingClosePending = false
                     closingPosition.trailingCloseRejected = false
+                    closingPosition.lastSellError = ""
                     closingPosition.basketClosePending = false
                     closingPosition.basketCloseAtMarket = false
                     closingPosition.closedAt = System.currentTimeMillis() / 1000L
@@ -1474,7 +1494,7 @@ class DerivConnectionService : Service() {
                     val id = c.optLong("contract_id", 0L)
                     if (id <= 0L) continue
                     val symbol = c.optString("underlying_symbol", c.optString("symbol", ""))
-                    if (symbol !in indexes) continue
+                    if (symbol !in indexes && !symbol.startsWith("JD")) continue
                     val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
                     if (ctUpper !in setOf("CALL", "HIGHER", "PUT", "LOWER", "ONETOUCH") &&
                         !ctUpper.startsWith("EXPIRYMISS")) continue
@@ -1567,7 +1587,7 @@ class DerivConnectionService : Service() {
         var position = positions.values.firstOrNull { it.contractId == contractId }
         if (position == null) {
             val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
-            if (symbol !in indexes) return
+            if (symbol !in indexes && !symbol.startsWith("JD")) return
             val ctUpper = contract.optString("contract_type", "").uppercase(Locale.US)
             if (ctUpper !in setOf("CALL", "HIGHER", "PUT", "LOWER", "ONETOUCH") &&
                 !ctUpper.startsWith("EXPIRYMISS")) return
@@ -1697,6 +1717,8 @@ class DerivConnectionService : Service() {
 
         position.trailingCloseAttempts += 1
         position.trailingClosePending = true
+        position.lastSellAttemptEpoch = System.currentTimeMillis() / 1000L
+        position.lastSellError = ""
         position.trailingCloseFloorPrice = minimumPayout
         position.status = "CLOSING"
         savePositions()
@@ -1753,6 +1775,9 @@ class DerivConnectionService : Service() {
 
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
+        if (!position.canSell && position.openedAtEpoch > 0L && nowEpoch - position.openedAtEpoch > 120L) return
+        val pyramidDurationSeconds = if (position.expiryEpoch > nowEpoch) position.expiryEpoch - nowEpoch else 0L
+        if (position.expiryEpoch > 0L && pyramidDurationSeconds < 900L) return
         if (!currentPercent.isFinite() || currentPercent >= 90.0 || position.basketClosePending) return
         if (!canOpenNewTradeByPolicy()) return
         val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
@@ -1829,7 +1854,8 @@ class DerivConnectionService : Service() {
                 entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
                 entryLastCandleCloseEpoch = nowEpoch,
                 engineType = "SCALE_IN_+${triggerPct.toInt()}%",
-                setupKey = (position.setupKey.ifBlank { parentOriginalId }) + "|" + role
+                setupKey = (position.setupKey.ifBlank { parentOriginalId }) + "|" + role,
+                durationSecondsOverride = pyramidDurationSeconds
             )
             if (submitted) {
                 pyramidCount += 1
@@ -1843,7 +1869,7 @@ class DerivConnectionService : Service() {
                 positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == role }?.apply {
                     direction = lockedDirection
                     originalSignalDirection = lockedDirection
-                    auditStage1Text = "PYRAMID SCALE-IN (+${triggerPct.toInt()}% PROFIT TRIGGERED ON ORIGINAL)"
+                    auditStage1Text = "PYRAMID SCALE-IN (+${triggerPct.toInt()}% PROFIT TRIGGERED ON ORIGINAL · EXPIRES WITH ORIGINAL)"
                     auditStage2Text = position.auditStage1Text
                     auditStage3Text = position.auditStage3Text
                     auditStage4Text = position.auditStage4Text
@@ -1980,6 +2006,10 @@ class DerivConnectionService : Service() {
             return false
         }
         position.status = "CLOSING"
+        position.trailingClosePending = true
+        position.trailingCloseAttempts += 1
+        position.lastSellAttemptEpoch = System.currentTimeMillis() / 1000L
+        position.lastSellError = ""
         savePositions()
         val req = ++requestCounter
         pendingRequests[req] = position.localId
@@ -1987,6 +2017,9 @@ class DerivConnectionService : Service() {
         if (!sent) {
             pendingRequests.remove(req)
             position.status = "OPEN"
+            position.trailingClosePending = false
+            position.trailingCloseRejected = true
+            position.lastSellError = "Sell request could not be sent"
             savePositions()
         }
         return sent
@@ -2679,9 +2712,12 @@ class DerivConnectionService : Service() {
             "R_75" -> "VIX 75"
             "R_100" -> "VIX 100"
             "1HZ10V" -> "VIX 10 (1s)"
+            "1HZ15V" -> "VIX 15 (1s)"
             "1HZ25V" -> "VIX 25 (1s)"
+            "1HZ30V" -> "VIX 30 (1s)"
             "1HZ50V" -> "VIX 50 (1s)"
             "1HZ75V" -> "VIX 75 (1s)"
+            "1HZ90V" -> "VIX 90 (1s)"
             "1HZ100V" -> "VIX 100 (1s)"
             "JD10" -> "JUMP 10"
             "JD25" -> "JUMP 25"
@@ -3245,15 +3281,11 @@ class DerivConnectionService : Service() {
     }
 
 
-    private fun isJumpSymbol(symbol: String): Boolean = symbol.startsWith("JD")
-
-    // Jump indices do not offer Touch/No Touch. They execute the same SMC
-    // direction as Rise/Fall: RISE = CALL, FALL = PUT, with no barrier.
-    // Volatility and 1s indices keep ONETOUCH. Legacy Ends Outside is unchanged.
+    // Jump indices are removed: they do not offer Touch/No Touch and forced
+    // Rise/Fall CALL/PUT. The engine intention is Touch, so new trades are
+    // ONETOUCH only. Legacy Ends Outside is unchanged.
     private fun contractTypeFor(symbol: String, direction: String, role: String): String = when {
         role == "ENDS_OUTSIDE" || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
-        isJumpSymbol(symbol) && direction == "RISE" -> "CALL"
-        isJumpSymbol(symbol) && direction == "FALL" -> "PUT"
         else -> "ONETOUCH"
     }
 
@@ -3425,8 +3457,10 @@ class DerivConnectionService : Service() {
         entryLastCandleClosePrice: Double = 0.0,
         entryLastCandleCloseEpoch: Long = 0L,
         engineType: String = "",
-        setupKey: String = ""
+        setupKey: String = "",
+        durationSecondsOverride: Long = 0L
     ): Boolean {
+        if (symbol.startsWith("JD")) return false
         val roundedStake = roundStake(stake)
         if (!accountConnected || !roundedStake.isFinite() || roundedStake <= 0.0) return false
         val localId = UUID.randomUUID().toString()
@@ -3477,14 +3511,21 @@ class DerivConnectionService : Service() {
             p.status = "CHECKING DURATION"
             p.executionEpoch = nowSec
             p.openedAtEpoch = p.executionEpoch
+            if (durationSecondsOverride > 0L) {
+                p.durationSeconds = durationSecondsOverride
+                p.expiryEpoch = p.executionEpoch + durationSecondsOverride
+            }
             positions[localId] = p
         }
         val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
         val defaultPct = when (symbol) {
             "R_10", "1HZ10V", "JD10" -> if (contractType == "EXPIRYMISS") 0.0010 else 0.0025
+            "1HZ15V" -> if (contractType == "EXPIRYMISS") 0.0014 else 0.0035
             "R_25", "1HZ25V", "JD25" -> if (contractType == "EXPIRYMISS") 0.0022 else 0.0055
+            "1HZ30V" -> if (contractType == "EXPIRYMISS") 0.0026 else 0.0066
             "R_50", "1HZ50V", "JD50" -> if (contractType == "EXPIRYMISS") 0.0044 else 0.0110
             "R_75", "1HZ75V", "JD75" -> if (contractType == "EXPIRYMISS") 0.0068 else 0.0170
+            "1HZ90V" -> if (contractType == "EXPIRYMISS") 0.0080 else 0.0200
             else -> if (contractType == "EXPIRYMISS") 0.0090 else 0.0220
         }
         val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
@@ -3492,7 +3533,9 @@ class DerivConnectionService : Service() {
         p.trailingCloseAttempts = 1
 
         val cachedDuration = cachedContractDurationSeconds(symbol, contractType)
-        val submitted = if (cachedDuration != null) {
+        val submitted = if (durationSecondsOverride > 0L) {
+            sendProposalForPosition(p)
+        } else if (cachedDuration != null) {
             p.durationSeconds = cachedDuration
             p.expiryEpoch = p.executionEpoch + cachedDuration
             sendProposalForPosition(p)
@@ -3800,6 +3843,8 @@ class DerivConnectionService : Service() {
                 .put("trailingCloseRejected", p.trailingCloseRejected)
                 .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice)
                 .put("trailingCloseAttempts", p.trailingCloseAttempts)
+                .put("lastSellAttemptEpoch", p.lastSellAttemptEpoch)
+                .put("lastSellError", p.lastSellError)
                 .put("basketClosePending", p.basketClosePending)
                 .put("basketCloseAtMarket", p.basketCloseAtMarket)
                 .put("scale20Triggered", p.scale20Triggered)
@@ -3863,6 +3908,8 @@ class DerivConnectionService : Service() {
 trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
 trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
 trailingCloseAttempts = o.optInt("trailingCloseAttempts", 0)
+lastSellAttemptEpoch = o.optLong("lastSellAttemptEpoch", 0L)
+lastSellError = o.optString("lastSellError", "")
 basketClosePending = o.optBoolean("basketClosePending", false)
 basketCloseAtMarket = o.optBoolean("basketCloseAtMarket", false)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
@@ -4169,4 +4216,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
