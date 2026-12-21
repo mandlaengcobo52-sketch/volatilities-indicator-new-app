@@ -107,8 +107,7 @@ class DerivApiClient(
     private val cachedM15Candles = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Long, Candle>>()
     private val candleIndexes = listOf(
         "R_10", "R_25", "R_50", "R_75", "R_100",
-        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
-        "JD10", "JD25", "JD50", "JD75", "JD100"
+        "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
 
     private var accessToken: String? = null
@@ -417,7 +416,7 @@ class DerivApiClient(
                 if (webSocket !== socket) return
                 lastAuthenticatedMessageAt = System.currentTimeMillis()
                 val json = try { JSONObject(text) } catch (_: Exception) { return }
-                if (json.has("error")) {
+                if (json.has("error") && !connected) {
                     val err = json.optJSONObject("error")?.optString("message", "Authorization failed") ?: "Authorization failed"
                     accountManuallyDisconnected = true
                     connecting = false
@@ -493,8 +492,7 @@ class DerivApiClient(
     }
         private val liveIndexes = listOf(
         "R_10", "R_25", "R_50", "R_75", "R_100",
-        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
-        "JD10", "JD25", "JD50", "JD75", "JD100"
+        "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
 
     fun subscribeToLiveTicks() {
