@@ -4188,14 +4188,7 @@ client.getAccountType()?.equals(executionMode, true) == true
     }
 
     private fun notifyTradeExecuted(position: Position) {
-        val label = when (position.symbol) {
-            "R_10" -> "VIX 10"
-            "R_25" -> "VIX 25"
-            "R_50" -> "VIX 50"
-            "R_75" -> "VIX 75"
-            "R_100" -> "VIX 100"
-            else -> position.symbol
-        }
+        val label = indexLabel(position.symbol)
         val title = "$label · ${position.direction} EXECUTED"
         val body = "Stake: ${String.format(Locale.US, "%.${moneyScale()}f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "5-STAGE H1 OB CLOSE" }}"
         postSystemNotification(
@@ -4208,14 +4201,7 @@ client.getAccountType()?.equals(executionMode, true) == true
     }
 
     private fun notifyTradeClosed(position: Position) {
-        val label = when (position.symbol) {
-            "R_10" -> "VIX 10"
-            "R_25" -> "VIX 25"
-            "R_50" -> "VIX 50"
-            "R_75" -> "VIX 75"
-            "R_100" -> "VIX 100"
-            else -> position.symbol
-        }
+        val label = indexLabel(position.symbol)
         val sign = if (position.profit > 0.0) "+" else ""
         val title = "$label · ${position.direction} CLOSED"
         val body = "Final P/L: $sign${String.format(Locale.US, "%.${moneyScale()}f", position.profit)} $accountCurrency ($executionMode)"
