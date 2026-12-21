@@ -60,8 +60,7 @@ class MainActivity : Activity() {
 
         private val indexes = listOf(
         "R_10", "R_25", "R_50", "R_75", "R_100",
-        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
-        "JD10", "JD25", "JD50", "JD75", "JD100"
+        "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
     private val latestPrices = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
     private val candlesByIndex = HashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
@@ -369,7 +368,7 @@ class MainActivity : Activity() {
     private fun runningTradeSignature(): String =
         positions.values.filter { isRunningTrade(it) }
             .sortedBy { it.localId }
-            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}" }
+            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
 
     private fun tradeListSignature(): String {
         val running = runningTradeSignature()
@@ -1709,11 +1708,8 @@ render()
             else -> green
         })
 
-        qualificationViews[symbol]?.text = if (symbol.startsWith("JD")) {
-            "MODE: DUAL-SIDED REVERSAL · BULLISH RISE & BEARISH FALL"
-        } else {
+        qualificationViews[symbol]?.text =
             "MODE: DUAL-SIDED REVERSAL · BULLISH TOUCH & BEARISH TOUCH"
-        }
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1773,7 +1769,7 @@ render()
         }
 
         addSideSection(
-            headerTitle = if (symbol.startsWith("JD")) "▲ BULLISH PIPELINE (BULLISH RISE)" else "▲ BULLISH PIPELINE (BULLISH TOUCH)",
+            headerTitle = "▲ BULLISH PIPELINE (BULLISH TOUCH)",
             accentColor = green,
             isRunningSide = bullRunning,
             s1 = bullS1, sweepLvl = bullSweepLvl, sweepEp = bullSweepEp,
@@ -1785,7 +1781,7 @@ render()
         )
 
         addSideSection(
-            headerTitle = if (symbol.startsWith("JD")) "▼ BEARISH PIPELINE (BEARISH FALL)" else "▼ BEARISH PIPELINE (BEARISH TOUCH)",
+            headerTitle = "▼ BEARISH PIPELINE (BEARISH TOUCH)",
             accentColor = red,
             isRunningSide = bearRunning,
             s1 = bearS1, sweepLvl = bearSweepLvl, sweepEp = bearSweepEp,
@@ -2255,8 +2251,8 @@ render()
             running.forEach { p ->
                 val pc = card()
                 val dirTitle = when {
-                    p.contractType == "CALL" || (p.symbol.startsWith("JD") && p.direction == "RISE") -> "BULLISH RISE"
-                    p.contractType == "PUT" || (p.symbol.startsWith("JD") && p.direction == "FALL") -> "BEARISH FALL"
+                    p.contractType == "CALL" -> "BULLISH RISE"
+                    p.contractType == "PUT" -> "BEARISH FALL"
                     p.direction == "RISE" -> "BULLISH TOUCH"
                     p.direction == "FALL" -> "BEARISH TOUCH"
                     else -> p.direction
@@ -2318,8 +2314,8 @@ render()
                 val hc = card()
                 val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
                 val dirTitle = when {
-                    p.contractType == "CALL" || (p.symbol.startsWith("JD") && p.direction == "RISE") -> "BULLISH RISE"
-                    p.contractType == "PUT" || (p.symbol.startsWith("JD") && p.direction == "FALL") -> "BEARISH FALL"
+                    p.contractType == "CALL" -> "BULLISH RISE"
+                    p.contractType == "PUT" -> "BEARISH FALL"
                     p.direction == "RISE" -> "BULLISH TOUCH"
                     p.direction == "FALL" -> "BEARISH TOUCH"
                     else -> p.direction
@@ -2387,7 +2383,15 @@ render()
             } else {
                 "Syncing..."
             }
+            val durationSec = if (execEp > 0L && expEp > execEp) expEp - execEp else p.durationSeconds
+            val durationStr = if (durationSec > 0L) {
+                String.format(Locale.US, "%d:%02d:%02d", durationSec / 3600L, (durationSec % 3600L) / 60L, durationSec % 60L)
+            } else {
+                "Syncing..."
+            }
             tradeTimeViews[p.localId]?.text = buildString {
+                appendLine("Contract Type: ${p.contractType.ifBlank { "ONETOUCH" }}")
+                appendLine("Duration: $durationStr")
                 appendLine("Execution Time: ${if (execEp > 0L) formatDateTime(execEp) else "Syncing..."}")
                 appendLine("Expiry Time: ${if (expEp > 0L) formatDateTime(expEp) else "Syncing..."}")
                 append("Countdown: $countdownStr")
@@ -2404,10 +2408,14 @@ render()
             val triggerLabel = "+30.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
-                    text = "Basket Exit: PENDING · Closing with original"
+                    text = if (!p.canSell) {
+                        "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
+                    } else {
+                        "Basket Exit: PENDING · Closing with original" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                    }
                 } else if (p.basketClosePending) {
                     setTextColor(red)
-                    text = "Profit Protection: EXIT TRIGGERED · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}"
+                    text = "Profit Protection: EXIT TRIGGERED" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                 } else if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
@@ -3728,24 +3736,22 @@ Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         "R_75" -> "VIX 75"
         "R_100" -> "VIX 100"
         "1HZ10V" -> "VIX 10 (1s)"
+        "1HZ15V" -> "VIX 15 (1s)"
         "1HZ25V" -> "VIX 25 (1s)"
+        "1HZ30V" -> "VIX 30 (1s)"
         "1HZ50V" -> "VIX 50 (1s)"
         "1HZ75V" -> "VIX 75 (1s)"
+        "1HZ90V" -> "VIX 90 (1s)"
         "1HZ100V" -> "VIX 100 (1s)"
-        "JD10" -> "JUMP 10"
-        "JD25" -> "JUMP 25"
-        "JD50" -> "JUMP 50"
-        "JD75" -> "JUMP 75"
-        "JD100" -> "JUMP 100"
         else -> symbol
     }
 
     private fun indexColor(symbol: String): Int = when (symbol) {
-        "R_10", "1HZ10V", "JD10" -> blue
-        "R_25", "1HZ25V", "JD25" -> green
-        "R_50", "1HZ50V", "JD50" -> cyan
-        "R_75", "1HZ75V", "JD75" -> red
-        "R_100", "1HZ100V", "JD100" -> purple
+        "R_10", "1HZ10V", "1HZ15V" -> blue
+        "R_25", "1HZ25V", "1HZ30V" -> green
+        "R_50", "1HZ50V" -> cyan
+        "R_75", "1HZ75V", "1HZ90V" -> red
+        "R_100", "1HZ100V" -> purple
         else -> yellow
     }
 private fun formatPrice(symbol: String, value: Double): String {
