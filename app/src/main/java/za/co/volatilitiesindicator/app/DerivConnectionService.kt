@@ -1231,7 +1231,8 @@ class DerivConnectionService : Service() {
             }
         }.start()
     }
-        private fun reconnectStoredSessionIfAllowed(forceReconnect: Boolean = false) {
+
+    private fun reconnectStoredSessionIfAllowed(forceReconnect: Boolean = false) {
         if (oauthPrefs.getBoolean("deriv_manual_disconnect", false)) return
         val platformToken = platformPrefs.getString("token", "").orEmpty()
         val mode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
@@ -1249,13 +1250,15 @@ class DerivConnectionService : Service() {
                     planStatus = settingsPrefs.getString("investor_plan_status", "").orEmpty()
                 )
             }
-                switchExecutionMode(mode)
+            switchExecutionMode(mode)
             if (forceReconnect) {
                 client.reconnectAfterNetworkChange(derivToken, mode, selectedAcctId)
             } else {
                 client.ensureConnectedOnResume(derivToken, mode, selectedAcctId)
             }
-     // =========================================================================
+        }
+    }
+        // =========================================================================
     // TRADE DATA & PROGRESSIVE PROFIT PROTECTION (ROOM SHRINKS AS PROFIT GROWS)
     // =========================================================================
     private fun deriveContractDirection(contract: JSONObject): String? {
@@ -4103,7 +4106,7 @@ client.getAccountType()?.equals(executionMode, true) == true
                         }
                     }, 2_000L)
                 }
-            }          }
+            }
             cm.registerNetworkCallback(request, cb)
             networkCallback = cb
         } catch (_: Exception) {}
