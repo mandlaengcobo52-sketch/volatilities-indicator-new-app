@@ -2291,24 +2291,7 @@ class DerivConnectionService : Service() {
             reasons.add("WEAK CHoCH MARGIN")
         }
 
-        if (ob.originEpoch > 0L && ob.touchedEpoch > ob.originEpoch + 72L * 3600L) {
-            score += 1
-            reasons.add("1H OB ORIGIN >72H AT TOUCH")
-        }
-
         val nowSec = System.currentTimeMillis() / 1000L
-        val supersededByOppositeChoch = activeOrderBlocksByIndex[symbol].orEmpty().any { other ->
-            other !== ob &&
-                other.direction != ob.direction &&
-                other.h1ChochEpoch > ob.identifiedEpoch &&
-                other.h1ChochEpoch <= nowSec &&
-                isValidH1OrderBlock(other, nowSec)
-        }
-        if (supersededByOppositeChoch) {
-            score += 2
-            reasons.add("SUPERSEDED BY FRESHER OPPOSITE H1 CHoCH")
-        }
-
         val volatility = when (symbol) {
             "R_10", "1HZ10V" -> 10.0
             "1HZ15V" -> 15.0
@@ -2320,6 +2303,60 @@ class DerivConnectionService : Service() {
             "R_100", "1HZ100V" -> 100.0
             else -> 0.0
         }
+        val activeObs = activeOrderBlocksByIndex[symbol].orEmpty()
+            .filter { isValidH1OrderBlock(it, nowSec) }
+        val onlyObInDirection = activeObs.count { it.direction == ob.direction } <= 1
+        val oppositeExtreme = activeObs
+            .filter { it.direction != ob.direction }
+            .mapNotNull { other ->
+                val extreme = if (ob.direction == "RISE") {
+                    maxOf(other.high, other.h1SweepPrice)
+                } else {
+                    listOf(other.low, other.h1SweepPrice)
+                        .filter { it > 0.0 }
+                        .minOrNull() ?: 0.0
+                }
+                extreme.takeIf { it > 0.0 }
+            }
+            .let { extremes ->
+                if (ob.direction == "RISE") extremes.maxOrNull() else extremes.minOrNull()
+            } ?: 0.0
+        val travelPct = when {
+            oppositeExtreme <= 0.0 -> 0.0
+            ob.direction == "RISE" ->
+                ((oppositeExtreme - ob.high) / oppositeExtreme * 100.0).coerceAtLeast(0.0)
+            else ->
+                ((ob.low - oppositeExtreme) / oppositeExtreme * 100.0).coerceAtLeast(0.0)
+        }
+        // Five times the expected 3-hour move is a long journey into the OB.
+        // Example: VIX 100 threshold is about 9.25%; this setup travelled
+        // from the 521 area to the 361 bullish OB, about 30%.
+        val longTravelToOb = volatility > 0.0 &&
+            travelPct >= volatility * 0.092529
+
+        // Age alone is not weakness when this is the only active OB in its
+        // direction and price has travelled a long distance to reach it.
+        if (ob.originEpoch > 0L && ob.touchedEpoch > ob.originEpoch + 72L * 3600L &&
+            !(onlyObInDirection && longTravelToOb)
+        ) {
+            score += 1
+            reasons.add("1H OB ORIGIN >72H AT TOUCH")
+        }
+
+        // An opposite CHoCH before touch is the move that delivered price
+        // to this OB. It only supersedes this setup if it occurs after the
+        // OB has been touched and confirmation is already in progress.
+        val supersededByOppositeChoch = activeObs.any { other ->
+            other !== ob &&
+                other.direction != ob.direction &&
+                other.h1ChochEpoch > maxOf(ob.identifiedEpoch, ob.touchedEpoch) &&
+                other.h1ChochEpoch <= nowSec
+        }
+        if (supersededByOppositeChoch) {
+            score += 2
+            reasons.add("SUPERSEDED BY FRESHER OPPOSITE H1 CHoCH")
+        }
+
         val referencePrice = ob.m15ConfirmationClose.takeIf { it > 0.0 } ?: quote
         if (volatility > 0.0 && referencePrice > 0.0) {
             val h1ObWidthPct = ((ob.high - ob.low) / referencePrice) * 100.0
