@@ -2333,26 +2333,6 @@ render()
                 } else {
                     hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                 }
-                val finalPercent = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
-val peakPercent = maxOf(p.trailingPeakPercent, finalPercent, 0.0)
-val growthLabel = when {
-    peakPercent <= 0.0 -> "NEVER GREW"
-    peakPercent < 10.0 -> "WEAK GROWTH"
-    peakPercent < 20.0 -> "GREW 10-19%"
-    peakPercent < 30.0 -> "GREW 20-29%"
-    else -> "GREW 30%+"
-}
-val peakText = if (!p.peakProfitRecorded && peakPercent < 30.0) {
-    "Peak profit: NOT RECORDED BELOW OLD +30% TRIGGER"
-} else {
-    "Peak profit: +${String.format(Locale.US, "%.1f", peakPercent)}% · $growthLabel"
-}
-hc.addView(text(peakText, 12f, when {
-    !p.peakProfitRecorded && peakPercent < 30.0 -> yellow
-    peakPercent >= 20.0 -> green
-    peakPercent > 0.0 -> yellow
-    else -> red
-}, true))
                 hc.addView(text("Executed: ${formatDateTime(p.executionEpoch)}", 11f, cyan))
                 hc.addView(text("Exited: ${formatDateTime(maxOf(p.closedAt, p.executionEpoch))}${if (p.exitPrice > 0.0) " @ ${formatPrice(p.symbol, p.exitPrice)}" else ""}", 11f, cyan))
                 val auditLines = listOf(p.auditStage1Text, p.auditStage2Text, p.auditStage3Text, p.auditStage4Text, p.auditStage5Text, p.auditStage6Text).filter { it.isNotBlank() }
@@ -2431,7 +2411,7 @@ hc.addView(text(peakText, 12f, when {
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
             // Original and every pyramid leg use the same progressive ladder.
-            val triggerLabel = "+30.0%"
+            val triggerLabel = "+20.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (!p.canSell) {
@@ -2450,7 +2430,7 @@ hc.addView(text(peakText, 12f, when {
                     text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
                 } else {
                     setTextColor(yellow)
-                    text = "Profit Protection: ON · Peak +${String.format(Locale.US, "%.1f", p.trailingPeakPercent)}% · Waiting trigger at $triggerLabel profit"
+                    text = "Profit Protection: ON · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Waiting trigger at $triggerLabel profit"
                 }
             }
         }
@@ -2473,7 +2453,7 @@ hc.addView(text(peakText, 12f, when {
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB → 1H touch → 15M OB → 15M touch") {})
-sCard.addView(settingRow("Profit Protection", "ON · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramids at original +30%/+60% and close with original") {})
+sCard.addView(settingRow("Profit Protection", "ON · +20%→+5% · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramids disabled") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
