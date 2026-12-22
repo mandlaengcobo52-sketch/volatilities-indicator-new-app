@@ -67,10 +67,37 @@ class DerivConnectionService : Service() {
                 client.refreshHistoricalCandles()
             }
             candleRefreshTickCount++
+            val nowEpoch = System.currentTimeMillis() / 1000L
+            val expiredPositions = positions.values.mapNotNull { pos ->
+                val effectiveExpiry = pos.expiryEpoch.takeIf { it > 0L }
+                    ?: if (pos.executionEpoch > 0L && pos.durationSeconds > 0L) {
+                        pos.executionEpoch + pos.durationSeconds
+                    } else 0L
+                if ((pos.status == "OPEN" || pos.status == "CLOSING") &&
+                    effectiveExpiry > 0L && nowEpoch > effectiveExpiry + 120L
+                ) pos to effectiveExpiry else null
+            }
+            if (expiredPositions.isNotEmpty()) {
+                if (accountConnected) {
+                    expiredPositions.forEach { (pos, _) -> pollPositionSnapshot(pos.contractId) }
+                    client.requestTradeHistory()
+                }
+                expiredPositions.forEach { (pos, effectiveExpiry) ->
+                    subscribedContracts.remove(pos.contractId)
+                    pos.status = "CLOSED"
+                    pos.canSell = false
+                    pos.trailingClosePending = false
+                    pos.trailingCloseRejected = false
+                    pos.basketClosePending = false
+                    pos.basketCloseAtMarket = false
+                    pos.closedAt = effectiveExpiry
+                    notifyTradeClosed(pos)
+                }
+                savePositions()
+            }
             if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
                 reconnectStoredSessionIfAllowed()
             } else if (accountConnected) {
-                val nowEpoch = System.currentTimeMillis() / 1000L
                 positions.values
                     .filter { it.status == "CLOSING" && it.lastSellAttemptEpoch > 0L && nowEpoch - it.lastSellAttemptEpoch > 30L }
                     .forEach { pos ->
@@ -470,6 +497,7 @@ class DerivConnectionService : Service() {
                 updateNotificationText("Connected $accountId ($executionMode) · Engine Active 24/7")
                 client.requestBalance()
                 client.requestOpenTrades()
+                client.requestTradeHistory()
                 m15CandlesByIndex.forEach { (symbol, candles) -> evaluateOrderBlockTouchState(symbol, candles) }
                 if (autoTradingEnabled) {
                     indexes.forEach { sym -> latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) } }
@@ -1534,6 +1562,42 @@ class DerivConnectionService : Service() {
                 if (contractsLocalId != null) handleContractsFor(json, contractsLocalId)
             }
             "proposal_open_contract" -> handleOpenContract(json.optJSONObject("proposal_open_contract") ?: return)
+            "profit_table" -> {
+                if (!accountConnected || client.getAccountType()?.equals(executionMode, true) != true) return
+                val transactions = json.optJSONObject("profit_table")?.optJSONArray("transactions") ?: return
+                var changed = false
+                for (i in 0 until transactions.length()) {
+                    val txn = transactions.optJSONObject(i) ?: continue
+                    val contractId = txn.optLong("contract_id", 0L)
+                    if (contractId <= 0L) continue
+                    val position = positions.values.firstOrNull { it.contractId == contractId } ?: continue
+                    val sellTime = txn.optLong("sell_time", 0L)
+                    val sellPrice = txn.optDouble("sell_price", Double.NaN)
+                    val buyPrice = txn.optDouble("buy_price", Double.NaN)
+                    if (sellTime <= 0L && !sellPrice.isFinite()) continue
+                    val wasClosed = position.status == "CLOSED"
+                    if (buyPrice.isFinite() && buyPrice > 0.0) {
+                        if (position.initialStake <= 0.0) position.initialStake = buyPrice
+                        position.stake = buyPrice
+                    }
+                    if (sellPrice.isFinite() && buyPrice.isFinite() && buyPrice > 0.0) {
+                        position.profit = sellPrice - buyPrice
+                    }
+                    subscribedContracts.remove(contractId)
+                    position.status = "CLOSED"
+                    position.canSell = false
+                    position.trailingClosePending = false
+                    position.trailingCloseRejected = false
+                    position.basketClosePending = false
+                    position.basketCloseAtMarket = false
+                    position.closedAt = sellTime.takeIf { it > 0L }
+                        ?: position.expiryEpoch.takeIf { it > 0L }
+                        ?: (System.currentTimeMillis() / 1000L)
+                    if (!wasClosed) notifyTradeClosed(position)
+                    changed = true
+                }
+                if (changed) savePositions()
+            }
             "portfolio" -> {
                 if (!accountConnected || client.getAccountType()?.equals(executionMode, true) != true) return
                 val list = json.optJSONObject("portfolio")?.optJSONArray("contracts") ?: return
@@ -1576,7 +1640,8 @@ class DerivConnectionService : Service() {
                             existing.openedAtEpoch = portfolioPurchase
                             if (existing.executionEpoch <= 0L) existing.executionEpoch = portfolioPurchase
                         }
-                        if (existing.status != "CLOSING") existing.status = "OPEN"
+                        if (existing.status != "CLOSING" && existing.status != "CLOSED" &&
+                            !existing.status.startsWith("ERROR")) existing.status = "OPEN"
                     } else {
                         val restored = Position("DERIV-$id", symbol, direction ?: "UNKNOWN", "EXISTING", stake).apply {
                             contractType = ctUpper
@@ -1590,7 +1655,8 @@ class DerivConnectionService : Service() {
                         }
                         positions[restored.localId] = restored
                     }
-                    subscribePosition(id)
+                    if (existing?.status != "CLOSED" &&
+                        existing?.status?.startsWith("ERROR") != true) subscribePosition(id)
                 }
                 val nowSec2 = System.currentTimeMillis() / 1000L
                 positions.values.filter {
@@ -1666,7 +1732,6 @@ class DerivConnectionService : Service() {
                     }
                     ?: ""
         }
-        if (position.status == "CLOSED") return
         position.expiryEpoch = contract.optLong("date_expiry", position.expiryEpoch)
         val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
             ?: contract.optLong("date_start", 0L).takeIf { it > 0L } ?: 0L
@@ -1679,18 +1744,6 @@ class DerivConnectionService : Service() {
             if (position.initialStake <= 0.0) position.initialStake = confirmedStake
             position.stake = confirmedStake
         }
-        position.profit = contract.optDouble("profit", position.profit)
-        val entryTick = contract.optDouble("entry_spot", contract.optDouble("entry_tick", 0.0))
-        if (entryTick.isFinite() && entryTick > 0.0 && position.entryLastCandleClosePrice <= 0.0) {
-            position.entryLastCandleClosePrice = entryTick
-        }
-        val validToSell = contract.opt("is_valid_to_sell")
-        position.canSell = when (validToSell) {
-            is Boolean -> validToSell
-            is Number -> validToSell.toInt() == 1
-            is String -> validToSell.equals("true", true) || validToSell == "1"
-            else -> false
-        }
         val isSold = listOf(contract.opt("is_sold"), contract.opt("is_expired")).any { v ->
             when (v) {
                 is Boolean -> v
@@ -1699,6 +1752,21 @@ class DerivConnectionService : Service() {
                 else -> false
             }
         }
+        if (position.status != "CLOSED" || isSold) {
+            position.profit = contract.optDouble("profit", position.profit)
+        }
+        val entryTick = contract.optDouble("entry_spot", contract.optDouble("entry_tick", 0.0))
+        if (entryTick.isFinite() && entryTick > 0.0 && position.entryLastCandleClosePrice <= 0.0) {
+            position.entryLastCandleClosePrice = entryTick
+        }
+        val validToSell = contract.opt("is_valid_to_sell")
+        position.canSell = if (position.status == "CLOSED" && !isSold) false else when (validToSell) {
+            is Boolean -> validToSell
+            is Number -> validToSell.toInt() == 1
+            is String -> validToSell.equals("true", true) || validToSell == "1"
+            else -> false
+        }
+        val wasClosed = position.status == "CLOSED"
         if (isSold) {
             subscribedContracts.remove(contractId)
             position.status = "CLOSED"
@@ -1712,12 +1780,12 @@ class DerivConnectionService : Service() {
             position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
                 ?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
                 ?: (System.currentTimeMillis() / 1000L)
-            notifyTradeClosed(position)
+            if (!wasClosed) notifyTradeClosed(position)
             savePositions()
             m15CandlesByIndex[position.symbol]?.let { evaluateOrderBlockTouchState(position.symbol, it) }
             latestPrices[position.symbol]?.let { evaluateOriginalEntries(position.symbol, it) }
             return
-        } else if (position.status != "CLOSING") {
+        } else if (position.status != "CLOSING" && position.status != "CLOSED") {
             position.status = "OPEN"
         }
         if (position.status == "OPEN" && !isSold) {
