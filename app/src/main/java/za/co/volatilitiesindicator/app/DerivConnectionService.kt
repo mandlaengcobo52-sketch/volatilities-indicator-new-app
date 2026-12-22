@@ -1344,6 +1344,10 @@ class DerivConnectionService : Service() {
                 val proposalObj = json.optJSONObject("proposal")
                 val proposalId = proposalObj?.optString("id", "").orEmpty()
                 val position = positions[localId] ?: return
+                if (position.contractId > 0L || position.status == "BUYING" ||
+                    position.status == "OPEN" || position.status == "CLOSING" ||
+                    position.status == "CLOSED"
+                ) return
                 if (position.basketClosePending && position.contractId <= 0L) {
                     position.status = "CLOSED"
                     position.closedAt = System.currentTimeMillis() / 1000L
@@ -1447,7 +1451,32 @@ class DerivConnectionService : Service() {
                 pendingRequests.remove(reqId)
                 val buy = json.optJSONObject("buy") ?: return
                 val position = positions[localId] ?: return
-                position.contractId = buy.optLong("contract_id", 0L)
+                val boughtContractId = buy.optLong("contract_id", 0L)
+                if (position.contractId > 0L && boughtContractId > 0L &&
+                    boughtContractId != position.contractId
+                ) {
+                    val duplicate = Position(
+                        "DERIV-$boughtContractId", position.symbol, position.direction,
+                        "EXISTING", position.stake
+                    ).apply {
+                        contractType = position.contractType
+                        contractId = boughtContractId
+                        initialStake = position.stake
+                        expiryEpoch = position.expiryEpoch
+                        openedAtEpoch = buy.optLong(
+                            "purchase_time", System.currentTimeMillis() / 1000L
+                        )
+                        executionEpoch = openedAtEpoch
+                        status = "OPEN"
+                        basketClosePending = true
+                        basketCloseAtMarket = true
+                    }
+                    positions[duplicate.localId] = duplicate
+                    subscribePosition(boughtContractId)
+                    savePositions()
+                    return
+                }
+                position.contractId = boughtContractId
                 if (position.contractId <= 0L) {
                     position.status = "ERROR: Buy failed"
                     position.closedAt = System.currentTimeMillis() / 1000L
@@ -1715,7 +1744,8 @@ class DerivConnectionService : Service() {
     // A pyramid reaching its own floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
-    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
+        if (isEndsOutside) 30.0 else 20.0
 
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
@@ -1727,7 +1757,7 @@ class DerivConnectionService : Service() {
         return when {
             peakPercent >= 90.0 -> 90.0
             peakPercent >= 75.0 -> floor(peakPercent - 10.0)
-            peakPercent >= 30.0 -> floor(peakPercent - 15.0)
+            peakPercent >= 20.0 -> floor(peakPercent - 15.0)
             else -> 0.0
         }
     }
@@ -1785,10 +1815,15 @@ class DerivConnectionService : Service() {
         positions.values
             .filter { sibling ->
                 sibling.localId != original.localId &&
-                    sibling.originalId == parentOriginalId &&
-                    sibling.role.startsWith("SCALE_") &&
                     sibling.status != "CLOSED" &&
-                    !sibling.status.startsWith("ERROR")
+                    !sibling.status.startsWith("ERROR") && (
+                        (sibling.originalId == parentOriginalId &&
+                            sibling.role.startsWith("SCALE_")) ||
+                        (sibling.symbol == original.symbol &&
+                            sibling.direction == original.direction &&
+                            sibling.expiryEpoch > 0L && original.expiryEpoch > 0L &&
+                            kotlin.math.abs(sibling.expiryEpoch - original.expiryEpoch) <= 60L)
+                    )
             }
             .sortedBy { it.role }
             .forEach { requestBasketLegClose(it) }
@@ -2045,7 +2080,8 @@ class DerivConnectionService : Service() {
             position.profit > 0.0 &&
             position.role == "ORIGINAL"
         ) {
-            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
+            // Pyramids disabled: original trade works alone.
+            // evaluateProfitPyramiding(position, currentPercent, nowEpoch)
         }
 
         if (!position.basketClosePending) {
@@ -2262,6 +2298,19 @@ class DerivConnectionService : Service() {
         if (ob.originEpoch > 0L && ob.touchedEpoch > ob.originEpoch + 72L * 3600L) {
             score += 1
             reasons.add("1H OB ORIGIN >72H AT TOUCH")
+        }
+
+        val nowSec = System.currentTimeMillis() / 1000L
+        val supersededByOppositeChoch = activeOrderBlocksByIndex[symbol].orEmpty().any { other ->
+            other !== ob &&
+                other.direction != ob.direction &&
+                other.h1ChochEpoch > ob.identifiedEpoch &&
+                other.h1ChochEpoch <= nowSec &&
+                isValidH1OrderBlock(other, nowSec)
+        }
+        if (supersededByOppositeChoch) {
+            score += 2
+            reasons.add("SUPERSEDED BY FRESHER OPPOSITE H1 CHoCH")
         }
 
         val volatility = when (symbol) {
@@ -3670,7 +3719,8 @@ class DerivConnectionService : Service() {
                     it.status != "CLOSED" &&
                     !it.status.startsWith("ERROR") &&
                     it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") &&
-                    (it.role == role && it.direction == direction)
+                    (role == "ORIGINAL" || (it.role == role && it.direction == direction) ||
+                        (role.startsWith("SCALE_") && it.role == "EXISTING" && it.direction == direction))
             }
             val sameSetupBlocked = setupKey.isNotBlank() && positions.values.any {
                 it.setupKey == setupKey && (
