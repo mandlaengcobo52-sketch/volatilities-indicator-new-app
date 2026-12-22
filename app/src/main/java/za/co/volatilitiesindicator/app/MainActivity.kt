@@ -2362,8 +2362,12 @@ render()
     private val countdownHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val countdownRunnable = object : Runnable {
         override fun run() {
-            if (isActivityVisible && selectedTab == "Trade" && tradeTimeViews.isNotEmpty()) {
-                updateTradeTabLive()
+            if (isActivityVisible && selectedTab == "Trade") {
+                if (lastRenderedTradeSignature != tradeListSignature()) {
+                    render()
+                } else if (tradeTimeViews.isNotEmpty()) {
+                    updateTradeTabLive()
+                }
             }
             countdownHandler.postDelayed(this, 1000L)
         }
