@@ -1712,8 +1712,7 @@ class DerivConnectionService : Service() {
     // A pyramid reaching its own floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
-    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
-
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = if (isEndsOutside || role != "ORIGINAL") 30.0 else 20.0
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         if (isEndsOutside) {
@@ -1724,7 +1723,7 @@ class DerivConnectionService : Service() {
         return when {
             peakPercent >= 90.0 -> 90.0
             peakPercent >= 75.0 -> floor(peakPercent - 10.0)
-            peakPercent >= 30.0 -> floor(peakPercent - 15.0)
+            peakPercent >= 30.0 || (role == "ORIGINAL" && peakPercent >= 20.0) -> floor(peakPercent - 15.0)
             else -> 0.0
         }
     }
