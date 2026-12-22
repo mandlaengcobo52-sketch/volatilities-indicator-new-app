@@ -191,10 +191,10 @@ class DerivConnectionService : Service() {
     )
         data class OrderBlockState(
         val direction: String,
-        val low: Double,
-        val high: Double,
-        val identifiedEpoch: Long,
-        val originEpoch: Long = identifiedEpoch,
+        var low: Double,
+        var high: Double,
+        var identifiedEpoch: Long,
+        var originEpoch: Long = identifiedEpoch,
         val setupMode: String = "REVERSAL",
         var marketStructure: String = "",
         var h1SweepPrice: Double = 0.0,
