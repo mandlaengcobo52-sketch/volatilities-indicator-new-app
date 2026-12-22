@@ -133,6 +133,7 @@ class DerivConnectionService : Service() {
     val h1SwingLowEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val h1StructureEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val obStatus = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
+    val weakRejectedStatus = ConcurrentHashMap<String, String>()
     val freshChochDirection = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val freshChochEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val freshChochPrice = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
@@ -267,7 +268,6 @@ class DerivConnectionService : Service() {
         var executionEpoch: Long = 0L,
         var trailingActivated: Boolean = false,
         var trailingPeakPercent: Double = 0.0,
-        var peakProfitRecorded: Boolean = false,
         var trailingStopPercent: Double = 0.0,
         var trailingClosePending: Boolean = false,
         var trailingCloseRejected: Boolean = false,
@@ -1713,7 +1713,8 @@ class DerivConnectionService : Service() {
     // A pyramid reaching its own floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
-    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = if (isEndsOutside || role != "ORIGINAL") 30.0 else 20.0
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
+
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         if (isEndsOutside) {
@@ -1724,7 +1725,7 @@ class DerivConnectionService : Service() {
         return when {
             peakPercent >= 90.0 -> 90.0
             peakPercent >= 75.0 -> floor(peakPercent - 10.0)
-            peakPercent >= 30.0 || (role == "ORIGINAL" && peakPercent >= 20.0) -> floor(peakPercent - 15.0)
+            peakPercent >= 30.0 -> floor(peakPercent - 15.0)
             else -> 0.0
         }
     }
@@ -1970,11 +1971,7 @@ class DerivConnectionService : Service() {
         val wasActivated = position.trailingActivated
         val oldPeakPercent = position.trailingPeakPercent
         val oldStopPercent = position.trailingStopPercent
-position.peakProfitRecorded = true
-if (currentPercent > position.trailingPeakPercent) {
-    position.trailingPeakPercent = currentPercent
-}
-        val peakPercent = position.trailingPeakPercent
+        val peakPercent = maxOf(position.trailingPeakPercent, currentPercent)
 
         // Record peak and floor even when the contract is not sellable yet.
         // Otherwise a move to +30%/+60% and reversal before sell becomes
@@ -2042,12 +2039,12 @@ if (currentPercent > position.trailingPeakPercent) {
             position.profit > 0.0 &&
             position.role == "ORIGINAL"
         ) {
-         // Pyramid entries disabled: evaluateProfitPyramiding(position, currentPercent, nowEpoch)
+            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
         }
 
         if (!position.basketClosePending) {
             if (position.trailingActivated != wasActivated ||
-                floor(position.trailingPeakPercent) != floor(oldPeakPercent) ||
+                position.trailingPeakPercent != oldPeakPercent ||
                 position.trailingStopPercent != oldStopPercent
             ) {
                 savePositions()
@@ -2239,6 +2236,74 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
             ob.m15ConfirmationEpoch <= windowEnd &&
             nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
+    }
+
+    private fun weakSetupScore(symbol: String, ob: OrderBlockState, quote: Double): Pair<Int, String> {
+        var score = 0
+        val reasons = mutableListOf<String>()
+
+        val pinkObWidth = ob.entryObHigh - ob.entryObLow
+        val chochMargin = if (ob.direction == "RISE") {
+            ob.m15ConfirmationClose - ob.entryObHigh
+        } else {
+            ob.entryObLow - ob.m15ConfirmationClose
+        }
+        if (pinkObWidth > 0.0 && chochMargin < pinkObWidth * 0.15) {
+            score += 2
+            reasons.add("WEAK CHoCH MARGIN")
+        }
+
+        if (ob.originEpoch > 0L && ob.touchedEpoch > ob.originEpoch + 72L * 3600L) {
+            score += 1
+            reasons.add("1H OB ORIGIN >72H AT TOUCH")
+        }
+
+        val volatility = when (symbol) {
+            "R_10", "1HZ10V" -> 10.0
+            "1HZ15V" -> 15.0
+            "R_25", "1HZ25V" -> 25.0
+            "1HZ30V" -> 30.0
+            "R_50", "1HZ50V" -> 50.0
+            "R_75", "1HZ75V" -> 75.0
+            "1HZ90V" -> 90.0
+            "R_100", "1HZ100V" -> 100.0
+            else -> 0.0
+        }
+        val referencePrice = ob.m15ConfirmationClose.takeIf { it > 0.0 } ?: quote
+        if (volatility > 0.0 && referencePrice > 0.0) {
+            val h1ObWidthPct = ((ob.high - ob.low) / referencePrice) * 100.0
+            val expected3hMovePct = volatility * 0.0185058
+            if (h1ObWidthPct > expected3hMovePct) {
+                score += 1
+                reasons.add("1H OB WIDER THAN 3H VOLATILITY")
+            }
+
+            val estimatedBarrier = if (ob.direction == "RISE") {
+                referencePrice * (1.0 + volatility * 0.0001)
+            } else {
+                referencePrice * (1.0 - volatility * 0.0001)
+            }
+            if (estimatedBarrier in ob.low..ob.high) {
+                score += 1
+                reasons.add("ESTIMATED BARRIER INSIDE 1H OB")
+            }
+        }
+
+        val h1TouchEnd = h1TouchCandleEndEpoch(ob)
+        if (h1TouchEnd > 0L && ob.entryObIdentifiedEpoch > h1TouchEnd + 3L * 3600L) {
+            score += 1
+            reasons.add("15M OB IDENTIFIED >3H AFTER 1H TOUCH")
+        }
+
+        val openStake = positions.values
+            .filter { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
+            .sumOf { it.stake }
+        if (dailyCapital > 0.0 && openStake >= dailyCapital * 0.06 - 0.01) {
+            score += 1
+            reasons.add("ALREADY 6%+ STAKE OPEN")
+        }
+
+        return score to reasons.joinToString(" · ")
     }
 
     private fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
@@ -2464,14 +2529,6 @@ if (currentPercent > position.trailingPeakPercent) {
             val executionDeadline = m15ExecutionDeadlineEpoch(ob)
             val direction = ob.direction
             val identifiedEpoch = ob.entryObIdentifiedEpoch
-            val alreadyExecuted = positions.values.any {
-                it.symbol == symbol && it.direction == direction && it.role == "ORIGINAL" &&
-                    it.entryChochCloseEpoch == ob.m15ObTouchEpoch &&
-                    it.executionEpoch >= confirmationEpoch
-            } || consumedEngineSignals.any {
-                it.startsWith("$symbol|$direction|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|") &&
-                    it.endsWith("|$confirmationEpoch")
-                            }
             val wasPrimary = primaryOrderBlock(
                 activeOrderBlocksByIndex[symbol].orEmpty(),
                 direction,
@@ -2479,7 +2536,7 @@ if (currentPercent > position.trailingPeakPercent) {
             ) === ob
             clearM15OrderBlock(ob, rememberExpired = true)
             changed = true
-         if (wasPrimary && !alreadyExecuted) {
+            if (wasPrimary) {
                 reportMissedExecution(
                     symbol,
                     direction,
@@ -2551,7 +2608,13 @@ if (currentPercent > position.trailingPeakPercent) {
     private fun updateObStatus(symbol: String) {
         val nowSec = System.currentTimeMillis() / 1000L
         val primary = primaryOrderBlock(activeOrderBlocksByIndex[symbol].orEmpty(), null, nowSec)
+        val rejected = weakRejectedStatus[symbol].orEmpty()
         obStatus[symbol] = when {
+            primary != null && orderBlockStageRank(primary, nowSec) >= 5 -> {
+                weakRejectedStatus.remove(symbol)
+                orderBlockStageText(primary, nowSec)
+            }
+            rejected.isNotBlank() -> rejected
             primary != null -> orderBlockStageText(primary, nowSec)
             activeLiquiditySweepsByIndex[symbol].orEmpty().isNotEmpty() ->
                 "STAGE 1-2 · MONITORING H1 LIQUIDITY SWEEPS AND CHoCH"
@@ -3299,9 +3362,7 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             val setupKey = "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|" +
                 "${ob.touchedEpoch}|${ob.entryObIdentifiedEpoch}|${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
-            val consumedPrefix = "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|"
-            val consumedSuffix = "|${ob.m15ConfirmationEpoch}"
-            if (consumedEngineSignals.any { it.startsWith(consumedPrefix) && it.endsWith(consumedSuffix) }) {
+            if (setupKey in consumedEngineSignals) {
                 ob.consumed = true
                 activeList.remove(ob)
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
@@ -3327,6 +3388,27 @@ if (currentPercent > position.trailingPeakPercent) {
             val today = utcDayKey(nowSec)
             val stake = roundStake(dailyCapital * 0.03)
             if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
+
+            val (weakScore, weakReasons) = weakSetupScore(symbol, ob, quote)
+            if (weakScore >= 2) {
+                ob.consumed = true
+                consumedEngineSignals.add(setupKey)
+                activeList.remove(ob)
+                activeLiquiditySweepsByIndex[symbol]?.removeAll {
+                    it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
+                }
+                freshChochDirection.remove(symbol)
+                freshChochEpoch.remove(symbol)
+                freshChochPrice.remove(symbol)
+                syncPrimaryOrderBlock(symbol)
+                val rejectedStatus = "WEAK SETUP REJECTED · " +
+                    "${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} · " +
+                    "SCORE $weakScore · $weakReasons · SCANNING NEXT SETUP"
+                weakRejectedStatus[symbol] = rejectedStatus
+                obStatus[symbol] = rejectedStatus
+                saveOrderBlockState(symbol)
+                continue
+            }
             val originalId = "SMC-M15-$today-$symbol-${UUID.randomUUID()}"
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
@@ -3822,6 +3904,7 @@ if (currentPercent > position.trailingPeakPercent) {
             e.putString("sweep_list_$symbol", sweepArr.toString())
         }
         e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
+            .putString("weak_rejected_status_$symbol", weakRejectedStatus[symbol] ?: "")
             .putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
             .putLong("choch_epoch_$symbol", freshChochEpoch[symbol] ?: 0L)
             .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
@@ -3843,6 +3926,7 @@ if (currentPercent > position.trailingPeakPercent) {
         bullishOrderBlocks.clear()
         bearishOrderBlocks.clear()
         invalidatedSweepEpochs.clear()
+        weakRejectedStatus.clear()
         indexes.forEach { symbol ->
             val restoredList = mutableListOf<OrderBlockState>()
             val rawList = obPrefs.getString("ob_list_$symbol", null)
@@ -3894,6 +3978,7 @@ if (currentPercent > position.trailingPeakPercent) {
             syncPrimaryOrderBlock(symbol)
             updateObStatus(symbol)
             obPrefs.getString("ob_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { obStatus[symbol] = it }
+            obPrefs.getString("weak_rejected_status_$symbol", null)?.takeIf { it.isNotBlank() }?.let { weakRejectedStatus[symbol] = it }
             obPrefs.getString("choch_direction_$symbol", null)?.takeIf { it.isNotBlank() }?.let { freshChochDirection[symbol] = it }
             obPrefs.getLong("choch_epoch_$symbol", 0L).takeIf { it > 0L }?.let { freshChochEpoch[symbol] = it }
             obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
@@ -3935,7 +4020,6 @@ if (currentPercent > position.trailingPeakPercent) {
                 .put("executionEpoch", p.executionEpoch)
                 .put("trailingActivated", p.trailingActivated)
                 .put("trailingPeakPercent", p.trailingPeakPercent)
-                .put("peakProfitRecorded", p.peakProfitRecorded)
                 .put("trailingStopPercent", p.trailingStopPercent)
                 .put("trailingClosePending", p.trailingClosePending)
                 .put("trailingCloseRejected", p.trailingCloseRejected)
@@ -4004,7 +4088,6 @@ if (currentPercent > position.trailingPeakPercent) {
                     executionEpoch = o.optLong("executionEpoch", openedAtEpoch)
                     trailingActivated = o.optBoolean("trailingActivated", false)
                     trailingPeakPercent = o.optDouble("trailingPeakPercent", 0.0)
-                    peakProfitRecorded = o.optBoolean("peakProfitRecorded", false)
                     trailingStopPercent = o.optDouble("trailingStopPercent", 0.0)
                     trailingClosePending = o.optBoolean("trailingClosePending", false)
 trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
@@ -4204,7 +4287,14 @@ client.getAccountType()?.equals(executionMode, true) == true
     }
 
     private fun notifyTradeExecuted(position: Position) {
-        val label = indexLabel(position.symbol)
+        val label = when (position.symbol) {
+            "R_10" -> "VIX 10"
+            "R_25" -> "VIX 25"
+            "R_50" -> "VIX 50"
+            "R_75" -> "VIX 75"
+            "R_100" -> "VIX 100"
+            else -> position.symbol
+        }
         val title = "$label · ${position.direction} EXECUTED"
         val body = "Stake: ${String.format(Locale.US, "%.${moneyScale()}f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "5-STAGE H1 OB CLOSE" }}"
         postSystemNotification(
@@ -4217,7 +4307,14 @@ client.getAccountType()?.equals(executionMode, true) == true
     }
 
     private fun notifyTradeClosed(position: Position) {
-        val label = indexLabel(position.symbol)
+        val label = when (position.symbol) {
+            "R_10" -> "VIX 10"
+            "R_25" -> "VIX 25"
+            "R_50" -> "VIX 50"
+            "R_75" -> "VIX 75"
+            "R_100" -> "VIX 100"
+            else -> position.symbol
+        }
         val sign = if (position.profit > 0.0) "+" else ""
         val title = "$label · ${position.direction} CLOSED"
         val body = "Final P/L: $sign${String.format(Locale.US, "%.${moneyScale()}f", position.profit)} $accountCurrency ($executionMode)"
