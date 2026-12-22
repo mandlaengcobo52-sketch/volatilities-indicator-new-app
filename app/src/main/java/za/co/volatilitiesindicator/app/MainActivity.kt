@@ -2406,8 +2406,8 @@ render()
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            // Original and every pyramid leg use the same progressive ladder.
-            val triggerLabel = "+30.0%"
+            // Original and pyramid legs use the same progressive ladder.
+            val triggerLabel = "+20.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (!p.canSell) {
@@ -2420,7 +2420,7 @@ render()
                     text = "Profit Protection: EXIT TRIGGERED" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                 } else if (p.role == "ORIGINAL" && p.basketStopPercent > 0.0) {
                     setTextColor(green)
-                    text = "Basket Net Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}"
+                    text = "Basket Net Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}
                 } else if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
@@ -2448,8 +2448,8 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB → 1H touch → 15M OB → 15M touch") {})
-sCard.addView(settingRow("Profit Protection", "ON · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramids at original +30%/+60% and close with original") {})
+sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → H1 CHoCH → 1H OB → 1H touch + close beyond → 15M OB → 15M close beyond within 60M") {})
+sCard.addView(settingRow("Profit Protection", "ON · Peak +20%→floor +5% · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramids 1% at original +30%/+60% · Basket-net floor peak−15% (minimum +15%)") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -3785,4 +3785,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
