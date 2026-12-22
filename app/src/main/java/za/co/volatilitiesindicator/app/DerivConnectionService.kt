@@ -1726,23 +1726,21 @@ class DerivConnectionService : Service() {
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
-    // Progressive profit-protection rule for ORIGINAL and every pyramid leg.
-    // Room is larger while profit is developing and smaller when substantial
-    // profit is already available and little upside remains:
-    //   peak +30% -> floor +15%   peak +45% -> floor +30%
-    //   peak +60% -> floor +45%   peak +75% -> floor +65%
-    //   peak +85% -> floor +75%   peak +90% -> close
+    // Progressive profit-protection rule for the ORIGINAL and pyramid legs.
+    //   peak +20% -> floor +5%    peak +30% -> floor +15%
+    //   peak +45% -> floor +30%   peak +60% -> floor +45%
+    //   peak +75% -> floor +65%   peak +85% -> floor +75%
+    //   peak +90% -> close
     // Between those anchors the floor moves in 1-point steps: 15 points of
     // room below +75% peak, then 10 points of room from +75% to +90%.
-    // Pyramid legs execute only when the ORIGINAL reaches +30% and +60%.
+    // Pyramid legs are 1% each and execute only when the ORIGINAL reaches
+    // +30% and +60%. Maximum planned exposure is therefore 3%.
     // Once a pyramid leg is bought, basket-net protection also applies:
     // combined original + pyramid profit is measured in percent of one
-    // execution stake, with a minimum +15% net floor and then a floor
-    // 15 points below the basket net peak. This stops an equal-size
-    // pyramid loss from wiping out the original's protected profit.
+    // 1% execution stake, with a minimum +15% net floor and then a floor
+    // 15 points below the basket net peak.
     // When the ORIGINAL reaches its floor, the basket net floor or +90%,
     // its pyramid legs close as one basket instead of being left exposed.
-    // A pyramid reaching its own floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
@@ -1833,7 +1831,7 @@ class DerivConnectionService : Service() {
     // Basket-net protection: after a pyramid leg is bought, protect the
     // combined profit, not only the original. Net percent is combined
     // profit divided by one execution stake (the original stake), so
-    // +15% means +15% of one 3% execution. The floor starts at +15%
+    // +15% means +15% of one 1% execution. The floor starts at +15%
     // and rises to basket peak minus 15 points.
     private fun evaluateBasketNetProtection(original: Position): Boolean {
         if (original.role != "ORIGINAL" || original.status != "OPEN" ||
@@ -2016,13 +2014,13 @@ class DerivConnectionService : Service() {
         }
 
         // Record peak and floor even when the contract is not sellable yet.
-        // Otherwise a move to +30%/+60% and reversal before sell becomes
+        // Otherwise a profit peak and reversal before sell becomes
         // available would lose the protection that was already earned.
         if (peakPercent >= trailingActivationPercent(position.role, isEndsOutside)) {
             position.trailingActivated = true
             if (currentPercent > position.trailingPeakPercent) {
                 position.trailingPeakPercent = currentPercent
-                if (!position.basketClosePending) {
+        if (!position.basketClosePending) {
                     position.trailingCloseRejected = false
                     position.trailingCloseAttempts = 0
                 }
@@ -2073,16 +2071,14 @@ class DerivConnectionService : Service() {
             }
         }
 
-        // Pyramids are new contracts, so do not block them merely because the
-        // original is not yet valid to sell or is inside the 5-second
-        // trailing-close age guard. They are blocked once an exit has latched
-        // or the original has reached the +90% hard close.
+        // Pyramid legs are new contracts, so do not block them merely
+        // because the original is not yet valid to sell. They are blocked
+        // once an exit has latched or the original has reached +90%.
         if (!position.basketClosePending &&
             position.profit > 0.0 &&
             position.role == "ORIGINAL"
         ) {
-            // Pyramids disabled: original trade works alone.
-            // evaluateProfitPyramiding(position, currentPercent, nowEpoch)
+            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
         }
 
         if (!position.basketClosePending) {
@@ -3046,6 +3042,9 @@ class DerivConnectionService : Service() {
                         existing.identifiedEpoch == breakEpoch &&
                         existing.h1ChochEpoch == breakEpoch
                     if (!matches) {
+                        touchedOrderBlockEpochs.remove(
+                            "$symbol|${existing.identifiedEpoch}"
+                        )
                         existing.low = obCandle.low
                         existing.high = obCandle.high
                         existing.originEpoch = obCandle.epoch
@@ -3063,9 +3062,6 @@ class DerivConnectionService : Service() {
                         clearM15OrderBlock(existing)
                         existing.h1ObRearmRequired = false
                         existing.m15ExpiredIdentifiedEpoch = 0L
-                        touchedOrderBlockEpochs.remove(
-                            "$symbol|${existing.identifiedEpoch}"
-                        )
                     }
                     target = existing
                 } else {
@@ -4535,4 +4531,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
