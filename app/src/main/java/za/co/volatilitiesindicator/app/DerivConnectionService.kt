@@ -267,6 +267,7 @@ class DerivConnectionService : Service() {
         var executionEpoch: Long = 0L,
         var trailingActivated: Boolean = false,
         var trailingPeakPercent: Double = 0.0,
+        var peakProfitRecorded: Boolean = false,
         var trailingStopPercent: Double = 0.0,
         var trailingClosePending: Boolean = false,
         var trailingCloseRejected: Boolean = false,
@@ -1969,7 +1970,11 @@ class DerivConnectionService : Service() {
         val wasActivated = position.trailingActivated
         val oldPeakPercent = position.trailingPeakPercent
         val oldStopPercent = position.trailingStopPercent
-        val peakPercent = maxOf(position.trailingPeakPercent, currentPercent)
+position.peakProfitRecorded = true
+if (currentPercent > position.trailingPeakPercent) {
+    position.trailingPeakPercent = currentPercent
+}
+        val peakPercent = position.trailingPeakPercent
 
         // Record peak and floor even when the contract is not sellable yet.
         // Otherwise a move to +30%/+60% and reversal before sell becomes
@@ -2042,7 +2047,7 @@ class DerivConnectionService : Service() {
 
         if (!position.basketClosePending) {
             if (position.trailingActivated != wasActivated ||
-                position.trailingPeakPercent != oldPeakPercent ||
+                floor(position.trailingPeakPercent) != floor(oldPeakPercent) ||
                 position.trailingStopPercent != oldStopPercent
             ) {
                 savePositions()
@@ -3930,6 +3935,7 @@ class DerivConnectionService : Service() {
                 .put("executionEpoch", p.executionEpoch)
                 .put("trailingActivated", p.trailingActivated)
                 .put("trailingPeakPercent", p.trailingPeakPercent)
+                .put("peakProfitRecorded", p.peakProfitRecorded)
                 .put("trailingStopPercent", p.trailingStopPercent)
                 .put("trailingClosePending", p.trailingClosePending)
                 .put("trailingCloseRejected", p.trailingCloseRejected)
@@ -3998,6 +4004,7 @@ class DerivConnectionService : Service() {
                     executionEpoch = o.optLong("executionEpoch", openedAtEpoch)
                     trailingActivated = o.optBoolean("trailingActivated", false)
                     trailingPeakPercent = o.optDouble("trailingPeakPercent", 0.0)
+                    peakProfitRecorded = o.optBoolean("peakProfitRecorded", false)
                     trailingStopPercent = o.optDouble("trailingStopPercent", 0.0)
                     trailingClosePending = o.optBoolean("trailingClosePending", false)
 trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
