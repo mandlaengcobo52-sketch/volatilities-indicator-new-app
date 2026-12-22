@@ -1634,6 +1634,7 @@ render()
             append(validLiquiditySweeps.size).append('|')
             append(validLiquiditySweeps.maxOfOrNull { it.sweepEpoch } ?: 0L).append('|')
             append(orderBlocksExpanded).append('|').append(liquiditySweepsExpanded)
+            append('|').append(svc?.weakRejectedStatus?.get(symbol).orEmpty())
             // Collapsed lists need only their counts. Expanded lists include
             // every row in the signature so a stage change refreshes them.
             if (orderBlocksExpanded) {
@@ -1708,8 +1709,12 @@ render()
             else -> green
         })
 
-        qualificationViews[symbol]?.text =
-            "MODE: DUAL-SIDED REVERSAL · BULLISH TOUCH & BEARISH TOUCH"
+        val weakRejection = svc?.weakRejectedStatus?.get(symbol).orEmpty()
+        qualificationViews[symbol]?.apply {
+            text = "MODE: DUAL-SIDED REVERSAL · BULLISH TOUCH & BEARISH TOUCH" +
+                if (weakRejection.isNotBlank()) "\nLAST REJECTION: $weakRejection" else ""
+            setTextColor(if (weakRejection.isNotBlank()) red else green)
+        }
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1809,7 +1814,7 @@ render()
             if (validOrderBlocks.isEmpty()) {
                 box.addView(text("No active Order Blocks.", 10.5f, muted))
             } else {
-                validOrderBlocks.sortedByDescending { it.identifiedEpoch }
+                validOrderBlocks.sortedWith(compareByDescending<OrderBlockState> { it.originEpoch }.thenByDescending { it.identifiedEpoch })
                     .forEachIndexed { index, ob ->
                         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                         val color = if (ob.direction == "RISE") green else red
