@@ -2460,6 +2460,14 @@ class DerivConnectionService : Service() {
             val executionDeadline = m15ExecutionDeadlineEpoch(ob)
             val direction = ob.direction
             val identifiedEpoch = ob.entryObIdentifiedEpoch
+            val alreadyExecuted = positions.values.any {
+                it.symbol == symbol && it.direction == direction && it.role == "ORIGINAL" &&
+                    it.entryChochCloseEpoch == ob.m15ObTouchEpoch &&
+                    it.executionEpoch >= confirmationEpoch
+            } || consumedEngineSignals.any {
+                it.startsWith("$symbol|$direction|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|") &&
+                    it.endsWith("|$confirmationEpoch")
+                            }
             val wasPrimary = primaryOrderBlock(
                 activeOrderBlocksByIndex[symbol].orEmpty(),
                 direction,
@@ -2467,7 +2475,7 @@ class DerivConnectionService : Service() {
             ) === ob
             clearM15OrderBlock(ob, rememberExpired = true)
             changed = true
-            if (wasPrimary) {
+         if (wasPrimary && !alreadyExecuted) {
                 reportMissedExecution(
                     symbol,
                     direction,
@@ -3287,7 +3295,9 @@ class DerivConnectionService : Service() {
             }
             val setupKey = "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|" +
                 "${ob.touchedEpoch}|${ob.entryObIdentifiedEpoch}|${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
-            if (setupKey in consumedEngineSignals) {
+            val consumedPrefix = "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|"
+            val consumedSuffix = "|${ob.m15ConfirmationEpoch}"
+            if (consumedEngineSignals.any { it.startsWith(consumedPrefix) && it.endsWith(consumedSuffix) }) {
                 ob.consumed = true
                 activeList.remove(ob)
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
