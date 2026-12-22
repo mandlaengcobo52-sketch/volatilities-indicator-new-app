@@ -134,6 +134,7 @@ class DerivConnectionService : Service() {
     val h1StructureEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val obStatus = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val weakRejectedStatus = ConcurrentHashMap<String, String>()
+    @Volatile var lastWeakRejectionStatus: String = ""
     val freshChochDirection = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val freshChochEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val freshChochPrice = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
@@ -839,6 +840,7 @@ class DerivConnectionService : Service() {
                         .put("prev_high", levels?.first ?: 0.0)
                         .put("prev_low", levels?.second ?: 0.0)
                         .put("status", obStatus[symbol] ?: "")
+                        .put("weak_rejected_status", weakRejectedStatus[symbol] ?: "")
                         .put("bullish", pipelineSideJson(symbol, "RISE"))
                         .put("bearish", pipelineSideJson(symbol, "FALL"))
                         .put("active_order_blocks", activeOrderBlocksJson(symbol))
@@ -998,6 +1000,7 @@ class DerivConnectionService : Service() {
                     .put("investor_plan_status", investorPlanStatus)
                     .put("notifications", notifications)
                     .put("unread_notifications", unreadNotifications)
+                    .put("last_weak_rejection_status", lastWeakRejectionStatus)
                     .put("pipelines", pipelinesJson())
                     .put("published_at", System.currentTimeMillis() / 1000L)
                 val body = "action=publish&status_json=" +
@@ -2390,16 +2393,16 @@ class DerivConnectionService : Service() {
         direction: String?,
         nowSec: Long
     ): OrderBlockState? {
-        // Current setup rule: the latest valid 1H OB for the side governs
-        // the pipeline and execution. Older OBs remain in the active list,
-        // but an older advanced setup must not be presented or executed as
-        // the current setup after a newer OB has been identified. This also
-        // keeps the pipeline aligned with the latest OB drawn on the chart.
+        // Current setup rule: the newest-origin valid 1H OB for the side
+        // governs the pipeline and execution. Identified time must not make
+        // an ancient-origin OB current merely because its H1 CHoCH arrived
+        // many days after its sweep. Older OBs remain in the active list,
+        // but they must not be presented or executed ahead of a newer-origin OB.
         return list
             .filter { isValidH1OrderBlock(it, nowSec) && (direction == null || it.direction == direction) }
             .maxWithOrNull(
-                compareBy<OrderBlockState> { it.identifiedEpoch }
-                    .thenBy { it.originEpoch }
+                compareBy<OrderBlockState> { it.originEpoch }
+                    .thenBy { it.identifiedEpoch }
                     .thenBy { it.h1SweepEpoch }
             )
     }
@@ -2665,10 +2668,8 @@ class DerivConnectionService : Service() {
         val primary = primaryOrderBlock(activeOrderBlocksByIndex[symbol].orEmpty(), null, nowSec)
         val rejected = weakRejectedStatus[symbol].orEmpty()
         obStatus[symbol] = when {
-            primary != null && orderBlockStageRank(primary, nowSec) >= 5 -> {
-                weakRejectedStatus.remove(symbol)
+            primary != null && orderBlockStageRank(primary, nowSec) >= 5 ->
                 orderBlockStageText(primary, nowSec)
-            }
             rejected.isNotBlank() -> rejected
             primary != null -> orderBlockStageText(primary, nowSec)
             activeLiquiditySweepsByIndex[symbol].orEmpty().isNotEmpty() ->
@@ -2732,7 +2733,7 @@ class DerivConnectionService : Service() {
         val nowSec = System.currentTimeMillis() / 1000L
         val active = activeOrderBlocksByIndex[symbol].orEmpty()
             .filter { isValidH1OrderBlock(it, nowSec) }
-            .sortedBy { it.identifiedEpoch }
+            .sortedWith(compareBy<OrderBlockState> { it.originEpoch }.thenBy { it.identifiedEpoch })
             .toMutableList()
         activeOrderBlocksByIndex[symbol] = active
 
@@ -3265,7 +3266,7 @@ class DerivConnectionService : Service() {
             activeOrderBlocksByIndex[symbol] = rebuiltObs
                 .filter { isValidH1OrderBlock(it, nowSec) }
                 .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
-                .sortedBy { it.identifiedEpoch }
+                .sortedWith(compareBy<OrderBlockState> { it.originEpoch }.thenBy { it.identifiedEpoch })
                 .toMutableList()
             activeLiquiditySweepsByIndex[symbol] = rebuiltSweeps
                 .distinctBy { "${it.direction}|${it.sweepEpoch}" }
@@ -3456,11 +3457,24 @@ class DerivConnectionService : Service() {
                 freshChochEpoch.remove(symbol)
                 freshChochPrice.remove(symbol)
                 syncPrimaryOrderBlock(symbol)
-                val rejectedStatus = "WEAK SETUP REJECTED · " +
+                val rejectedFmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+                fun rejectedTs(epoch: Long): String =
+                    if (epoch > 0L) rejectedFmt.format(Date(epoch * 1000L)) else "N/A"
+                val rejectedStatus = "WEAK SETUP REJECTED · ${indexLabel(symbol)} · " +
                     "${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} · " +
-                    "SCORE $weakScore · $weakReasons · SCANNING NEXT SETUP"
+                    "${rejectedTs(nowSec)} · SCORE $weakScore · $weakReasons · " +
+                    "1H OB origin ${rejectedTs(ob.originEpoch)}, identified ${rejectedTs(ob.identifiedEpoch)}, " +
+                    "touched ${rejectedTs(ob.touchedEpoch)} · SCANNING NEXT SETUP"
                 weakRejectedStatus[symbol] = rejectedStatus
+                lastWeakRejectionStatus = rejectedStatus
                 obStatus[symbol] = rejectedStatus
+                postSystemNotification(
+                    page = "Home",
+                    title = "⚠️ ${indexLabel(symbol)} · WEAK SETUP REJECTED",
+                    body = rejectedStatus,
+                    notifId = (System.currentTimeMillis() % 90000L).toInt() + 9300,
+                    vibrate = false
+                )
                 saveOrderBlockState(symbol)
                 continue
             }
@@ -3961,6 +3975,7 @@ class DerivConnectionService : Service() {
         }
         e.putString("ob_status_$symbol", obStatus[symbol] ?: "")
             .putString("weak_rejected_status_$symbol", weakRejectedStatus[symbol] ?: "")
+            .putString("last_weak_rejection_status", lastWeakRejectionStatus)
             .putString("choch_direction_$symbol", freshChochDirection[symbol] ?: "")
             .putLong("choch_epoch_$symbol", freshChochEpoch[symbol] ?: 0L)
             .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
@@ -3983,6 +3998,8 @@ class DerivConnectionService : Service() {
         bearishOrderBlocks.clear()
         invalidatedSweepEpochs.clear()
         weakRejectedStatus.clear()
+        lastWeakRejectionStatus =
+            obPrefs.getString("last_weak_rejection_status", "") ?: ""
         indexes.forEach { symbol ->
             val restoredList = mutableListOf<OrderBlockState>()
             val rawList = obPrefs.getString("ob_list_$symbol", null)
@@ -4013,7 +4030,7 @@ class DerivConnectionService : Service() {
             activeOrderBlocksByIndex[symbol] = restoredList
                 .filter { isValidH1OrderBlock(it, nowSec) }
                 .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
-                .sortedBy { it.identifiedEpoch }
+                .sortedWith(compareBy<OrderBlockState> { it.originEpoch }.thenBy { it.identifiedEpoch })
                 .toMutableList()
             val restoredSweeps = mutableListOf<LiquiditySweepState>()
             val rawSweeps = obPrefs.getString("sweep_list_$symbol", null)
