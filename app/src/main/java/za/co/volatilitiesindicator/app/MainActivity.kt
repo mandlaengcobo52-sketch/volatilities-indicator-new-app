@@ -2333,6 +2333,26 @@ render()
                 } else {
                     hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                 }
+                val finalPercent = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
+val peakPercent = maxOf(p.trailingPeakPercent, finalPercent, 0.0)
+val growthLabel = when {
+    peakPercent <= 0.0 -> "NEVER GREW"
+    peakPercent < 10.0 -> "WEAK GROWTH"
+    peakPercent < 20.0 -> "GREW 10-19%"
+    peakPercent < 30.0 -> "GREW 20-29%"
+    else -> "GREW 30%+"
+}
+val peakText = if (!p.peakProfitRecorded && peakPercent < 30.0) {
+    "Peak profit: NOT RECORDED BELOW OLD +30% TRIGGER"
+} else {
+    "Peak profit: +${String.format(Locale.US, "%.1f", peakPercent)}% · $growthLabel"
+}
+hc.addView(text(peakText, 12f, when {
+    !p.peakProfitRecorded && peakPercent < 30.0 -> yellow
+    peakPercent >= 20.0 -> green
+    peakPercent > 0.0 -> yellow
+    else -> red
+}, true))
                 hc.addView(text("Executed: ${formatDateTime(p.executionEpoch)}", 11f, cyan))
                 hc.addView(text("Exited: ${formatDateTime(maxOf(p.closedAt, p.executionEpoch))}${if (p.exitPrice > 0.0) " @ ${formatPrice(p.symbol, p.exitPrice)}" else ""}", 11f, cyan))
                 val auditLines = listOf(p.auditStage1Text, p.auditStage2Text, p.auditStage3Text, p.auditStage4Text, p.auditStage5Text, p.auditStage6Text).filter { it.isNotBlank() }
@@ -2430,7 +2450,7 @@ render()
                     text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
                 } else {
                     setTextColor(yellow)
-                    text = "Profit Protection: ON · Waiting trigger at $triggerLabel profit"
+                    text = "Profit Protection: ON · Peak +${String.format(Locale.US, "%.1f", p.trailingPeakPercent)}% · Waiting trigger at $triggerLabel profit"
                 }
             }
         }
