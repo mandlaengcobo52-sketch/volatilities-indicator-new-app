@@ -2425,27 +2425,27 @@ render()
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            // Relay: ORIGINAL +50%/60m, each RELAY +30%/60m; each dies alone.
+            // Original and every pyramid leg use the same progressive ladder.
+            val triggerLabel = "+20.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (!p.canSell) {
-                        "Relay Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
+                        "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
                     } else {
-                        "Relay Exit: PENDING · This leg dies alone" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                        "Basket Exit: PENDING · Closing with original" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                     }
                 } else if (p.basketClosePending) {
                     setTextColor(red)
-                    text = "Relay Protection: EXIT TRIGGERED · This leg dies alone" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                    text = "Profit Protection: EXIT TRIGGERED" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                } else if (p.role == "ORIGINAL" && p.basketStopPercent > 0.0) {
+                    setTextColor(green)
+                    text = "Basket Net Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}"
                 } else if (p.trailingActivated) {
                     setTextColor(green)
-                    text = "Relay Protection: ARMED · Peak ${String.format(Locale.US, "%+.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "%+.1f%%", p.trailingStopPercent)} · Basket Bank +${String.format(Locale.US, "%.1f%%", p.basketBankPercent)} · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)}"
+                    text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
                 } else {
                     setTextColor(yellow)
-                    text = if (p.role == "ORIGINAL") {
-                        "Relay Protection: WAITING · +50% or 60m → floor +30% · Bank +20% · Execute RELAY_1"
-                    } else {
-                        "Relay Protection: WAITING · +30% or 60m → floor +10% · Bank +10% · Execute next relay"
-                    }
+                    text = "Profit Protection: ON · Waiting trigger at $triggerLabel profit"
                 }
             }
         }
@@ -2468,7 +2468,7 @@ render()
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB → 1H touch → 15M OB → 15M touch") {})
-sCard.addView(settingRow("Relay Pyramid", "ORIGINAL +50%/60m → RELAY_1 · Each RELAY +30%/60m → next · Fresh 3H · Floor peak-20 · Bank +20%/+10% · Each dies alone · Max 3 open") {})
+sCard.addView(settingRow("Profit Protection", "ON · +20%→+5% · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% original closes alone · Pyramids at original +30%/+60% remain protected") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -3804,4 +3804,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
