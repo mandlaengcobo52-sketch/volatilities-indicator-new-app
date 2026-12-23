@@ -266,7 +266,6 @@ class DerivConnectionService : Service() {
         var entryLastCandleCloseEpoch: Long = 0L,
         var executionEpoch: Long = 0L,
         var trailingActivated: Boolean = false,
-        var protectionArmed: Boolean = false,
         var trailingPeakPercent: Double = 0.0,
         var peakProfitRecorded: Boolean = false,
         var trailingStopPercent: Double = 0.0,
@@ -281,11 +280,6 @@ class DerivConnectionService : Service() {
         var basketNetPercent: Double = 0.0,
         var basketPeakPercent: Double = 0.0,
         var basketStopPercent: Double = 0.0,
-        var basketBankPercent: Double = 0.0,
-        var basketBankContributionPercent: Double = 0.0,
-        var relayGeneration: Int = 0,
-        var relayExecuted: Boolean = false,
-        var relayTriggerEpoch: Long = 0L,
         var continuationBasketActive: Boolean = false,
         var scale20Triggered: Boolean = false,
         var scale30Triggered: Boolean = false,
@@ -920,7 +914,6 @@ class DerivConnectionService : Service() {
                             .put("contract_type", p.contractType)
                             .put("duration_seconds", p.durationSeconds)
                             .put("trailing_activated", p.trailingActivated)
-                            .put("protection_armed", p.protectionArmed)
                             .put("trailing_peak_percent", p.trailingPeakPercent)
                             .put("peak_profit_recorded", p.peakProfitRecorded)
                             .put("trailing_stop_percent", p.trailingStopPercent)
@@ -929,9 +922,6 @@ class DerivConnectionService : Service() {
                             .put("basket_net_percent", p.basketNetPercent)
                             .put("basket_peak_percent", p.basketPeakPercent)
                             .put("basket_stop_percent", p.basketStopPercent)
-                            .put("basket_bank_percent", p.basketBankPercent)
-                            .put("relay_generation", p.relayGeneration)
-                            .put("relay_executed", p.relayExecuted)
                 .put("continuation_basket_active", p.continuationBasketActive)
                             .put("trailing_close_attempts", p.trailingCloseAttempts)
                             .put("last_sell_error", p.lastSellError)
@@ -1738,19 +1728,26 @@ class DerivConnectionService : Service() {
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
-    // Relay pyramid / trailing continuation rule:
-    //   - ORIGINAL triggers at +50% or 60 minutes: trailing stop arms and
-    //     RELAY_1 executes with a fresh 3-hour duration.
-    //   - Each RELAY leg triggers at +30% or 60 minutes: its trailing stop
-    //     arms and the next RELAY leg executes fresh for 3 hours.
-    //   - Floors trail 20 points below peak: ORIGINAL +50% -> +30% floor;
-    //     RELAY +30% -> +10% floor. At +90%, that leg closes alone.
-    //   - Basket bank records protected profit only: ORIGINAL adds +20%
-    //     when it reaches +50%; each RELAY adds +10% when it reaches +30%.
-    //     Basket bank never closes the chain. Each leg dies alone.
-    //   - Time relay executes when the previous leg is weak but not deeply
-    //     negative (current profit >= -20%). Maximum 3 chain legs open.
-    // Legacy Ends Outside positions keep their previous stepped protection.
+    // Progressive profit-protection rule for the ORIGINAL and pyramid legs.
+    //   peak +20% -> floor +5%    peak +30% -> floor +15%
+    //   peak +45% -> floor +30%   peak +60% -> floor +45%
+    //   peak +75% -> floor +65%   peak +85% -> floor +75%
+    //   peak +90% -> close
+    // Between those anchors the floor moves in 1-point steps: 15 points of
+    // room below +75% peak, then 10 points of room from +75% to +90%.
+    // Pyramid legs are 1% each and execute only when the ORIGINAL reaches
+    // +30% and +60%. Maximum planned exposure is therefore 3%.
+    // Once a pyramid leg is bought, basket-net protection also applies:
+    // combined original + pyramid profit is measured in percent of one
+    // 1% execution stake, with a minimum +15% net floor and then a floor
+    // 15 points below the basket net peak.
+    // When the ORIGINAL reaches its floor or the basket net floor, its
+    // pyramid legs close as one basket. At +90%, however, the ORIGINAL
+    // closes alone: pyramid legs remain open for trend continuation,
+    // protected by their own trailing floors and the basket-net floor
+    // measured from the original's realised profit plus open legs.
+    // Legacy Ends Outside positions keep their previous stepped protection;
+    // no new Ends Outside position is created by this rule.
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
         if (isEndsOutside) 30.0 else 20.0
 
@@ -1761,7 +1758,12 @@ class DerivConnectionService : Service() {
             val completedSteps = floor((peakPercent - 30.0) / 10.0).toInt().coerceAtLeast(0)
             return 20.0 + (completedSteps * 10.0)
         }
-        return if (peakPercent >= 90.0) 90.0 else floor(peakPercent - 20.0)
+        return when {
+            peakPercent >= 90.0 -> 90.0
+            peakPercent >= 75.0 -> floor(peakPercent - 10.0)
+            peakPercent >= 20.0 -> floor(peakPercent - 15.0)
+            else -> 0.0
+        }
     }
 
     private fun requestPositionClose(position: Position, minimumPayout: Double): Boolean {
@@ -1831,119 +1833,79 @@ class DerivConnectionService : Service() {
             .forEach { requestBasketLegClose(it) }
     }
 
-    private fun relayGenerationFor(position: Position): Int = when {
-        position.relayGeneration > 0 -> position.relayGeneration
-        position.role == "ORIGINAL" -> 0
-        position.role == "SCALE_30" -> 1
-        position.role == "SCALE_60" -> 2
-        position.role.startsWith("RELAY_") ->
-            position.role.substringAfter("RELAY_").toIntOrNull() ?: 1
-        else -> 0
-    }
+    // Basket-net protection: after a pyramid leg is bought, protect the
+    // combined profit, not only the original. Net percent is combined
+    // profit divided by one execution stake (the original stake), so
+    // +15% means +15% of one 1% execution. The floor starts at +15%
+    // and rises to basket peak minus 15 points.
+    private fun evaluateBasketNetProtection(original: Position): Boolean {
+        if (original.role != "ORIGINAL" || isEndsOutsidePosition(original) ||
+            (!original.continuationBasketActive &&
+                (original.status != "OPEN" || original.basketClosePending))
+        ) return original.basketClosePending && !original.continuationBasketActive
 
-    private fun relayTriggerPercent(position: Position): Double =
-        if (relayGenerationFor(position) == 0) 50.0 else 30.0
-
-    private fun relayBankContribution(position: Position): Double =
-        if (relayGenerationFor(position) == 0) 20.0 else 10.0
-
-    private fun chainRootId(position: Position): String =
-        position.originalId.ifBlank { position.localId }
-
-    private fun chainPositions(position: Position): List<Position> {
-        val rootId = chainRootId(position)
-        return positions.values.filter { it.localId == rootId || it.originalId == rootId }
-    }
-
-    private fun protectionArmedFor(
-        position: Position,
-        nowEpoch: Long,
-        peakPercent: Double = position.trailingPeakPercent
-    ): Boolean {
-        val startEpoch = position.executionEpoch.takeIf { it > 0L } ?: position.openedAtEpoch
-        // Time alone must not arm a loss stop. After 60 minutes, the
-        // floor arms only when peak is above +20%, giving a positive
-        // floor. Profit triggers remain ORIGINAL +50% and RELAY +30%.
-        val armed = peakPercent >= relayTriggerPercent(position) ||
-            (startEpoch > 0L && nowEpoch - startEpoch >= 3600L &&
-                peakPercent > 20.0)
-        position.protectionArmed = armed
-        return armed
-    }
-
-    // Basket bank is accounting only. It records +20% from ORIGINAL and
-    // +10% from each relay leg that reaches its profit trigger. It does
-    // not close any leg; individual trailing floors close legs alone.
-    private fun updateRelayBasketBank(position: Position) {
-        if (isEndsOutsidePosition(position)) return
-        val chain = chainPositions(position)
-        if (chain.isEmpty()) return
-        chain.forEach { leg ->
-            if (leg.trailingPeakPercent >= relayTriggerPercent(leg)) {
-                leg.basketBankContributionPercent = maxOf(
-                    leg.basketBankContributionPercent,
-                    relayBankContribution(leg)
-                )
-            }
+        val parentOriginalId = original.originalId.ifBlank { original.localId }
+        val legs = positions.values.filter { sibling ->
+            sibling.localId != original.localId &&
+                sibling.originalId == parentOriginalId &&
+                sibling.role.startsWith("SCALE_") &&
+                !sibling.status.startsWith("ERROR") &&
+                (sibling.contractId > 0L || sibling.status == "CLOSED")
         }
-        val bankPercent = chain.sumOf { it.basketBankContributionPercent }
-        val root = chain.firstOrNull { it.role == "ORIGINAL" } ?: position
-        val baseStake = root.initialStake.takeIf { it > 0.0 && it.isFinite() }
-            ?: position.initialStake.takeIf { it > 0.0 && it.isFinite() }
-            ?: 0.0
-        val netPercent = if (baseStake > 0.0) {
-            (chain.sumOf { it.profit } / baseStake) * 100.0
-        } else {
-            0.0
-        }
-        chain.forEach { leg ->
-            leg.basketBankPercent = bankPercent
-            leg.basketNetPercent = netPercent
-            if (netPercent > leg.basketPeakPercent) leg.basketPeakPercent = netPercent
-            leg.basketStopPercent = bankPercent
-        }
-    }
-
-    private fun evaluateRelayPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
-        val isChainLeg = position.role == "ORIGINAL" ||
-            position.role.startsWith("RELAY_") || position.role.startsWith("SCALE_")
-        if (!isChainLeg || position.status != "OPEN" || position.relayExecuted ||
-            position.basketClosePending || !autoTradingEnabled || !accountConnected
-        ) return
-        if (!position.canSell && position.openedAtEpoch > 0L &&
-            nowEpoch - position.openedAtEpoch > 120L
-        ) return
-        if (!currentPercent.isFinite()) return
-
-        val startEpoch = position.executionEpoch.takeIf { it > 0L } ?: position.openedAtEpoch
-        val profitTrigger = currentPercent >= relayTriggerPercent(position)
-        val timeTrigger = startEpoch > 0L && nowEpoch - startEpoch >= 3600L
-        if (!profitTrigger && !timeTrigger) return
-        // Time relay keeps a weak setup alive, but does not add exposure
-        // to a deeply negative leg. It retries if profit recovers to -20%.
-        if (timeTrigger && !profitTrigger && currentPercent < -20.0) return
-        if (!canOpenNewTradeByPolicy()) return
-
-        val chain = chainPositions(position)
-        // Legacy SCALE legs already are this leg's pyramid; do not spawn
-        // a duplicate relay from the same parent after upgrading.
-        val legacyChildExists = chain.any { sibling ->
-            sibling.localId != position.localId &&
-                relayGenerationFor(sibling) > relayGenerationFor(position) &&
-                (sibling.role.startsWith("SCALE_") || sibling.role.startsWith("RELAY_")) &&
-                !sibling.status.startsWith("ERROR")
-        }
-        if (legacyChildExists) {
-            position.relayExecuted = true
+        if (legs.isEmpty()) return false
+        if (original.continuationBasketActive &&
+            legs.none { it.status != "CLOSED" && !it.status.startsWith("ERROR") }
+        ) {
+            original.continuationBasketActive = false
             savePositions()
-            return
+            return false
         }
-        val openChainCount = chain.count { leg ->
-            leg.status != "CLOSED" && !leg.status.startsWith("ERROR") &&
-                leg.status !in setOf("BUY FAILED", "PROPOSAL FAILED")
-        }
-        if (openChainCount >= 3) return
 
+        val baseStake = original.initialStake.takeIf { it > 0.0 && it.isFinite() }
+            ?: original.stake.takeIf { it > 0.0 && it.isFinite() }
+            ?: return false
+        val basketProfit = original.profit + legs.sumOf { it.profit }
+        val basketNetPercent = (basketProfit / baseStake) * 100.0
+        if (!basketNetPercent.isFinite()) return false
+
+        val oldPeakPercent = original.basketPeakPercent
+        val oldStopPercent = original.basketStopPercent
+        original.basketNetPercent = basketNetPercent
+        if (basketNetPercent > original.basketPeakPercent) {
+            original.basketPeakPercent = basketNetPercent
+        }
+        original.basketStopPercent = maxOf(15.0, original.basketPeakPercent - 15.0)
+
+        if (basketNetPercent > original.basketStopPercent) {
+            if (original.basketPeakPercent != oldPeakPercent ||
+                original.basketStopPercent != oldStopPercent
+            ) {
+                savePositions()
+            }
+            return false
+        }
+
+        // Latch the basket exit. Original and legs close at market so a
+        // minimum-payout rejection on one leg cannot surrender the net
+        // floor while the other leg keeps moving.
+        original.continuationBasketActive = false
+        original.basketClosePending = true
+        original.basketCloseAtMarket = true
+        closePyramidBasket(original)
+        if (original.canSell && !original.trailingClosePending) {
+            requestPositionClose(original, 0.0)
+        }
+        savePositions()
+        return true
+    }
+
+    private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
+        if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
+        if (!position.canSell && position.openedAtEpoch > 0L && nowEpoch - position.openedAtEpoch > 120L) return
+        val pyramidDurationSeconds = if (position.expiryEpoch > nowEpoch) position.expiryEpoch - nowEpoch else 0L
+        if (position.expiryEpoch > 0L && pyramidDurationSeconds < 900L) return
+        if (!currentPercent.isFinite() || currentPercent >= 90.0 || position.basketClosePending) return
+        if (!canOpenNewTradeByPolicy()) return
         val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake + reservedStake()) return
         val lockedDirection = lockedSetupDirection(position) ?: return
@@ -1951,72 +1913,111 @@ class DerivConnectionService : Service() {
         if (position.originalSignalDirection.isBlank()) {
             position.originalSignalDirection = lockedDirection
         }
-        val rootId = chainRootId(position)
-        val hasOppositeSibling = chain.any { sibling ->
-            sibling.localId != position.localId &&
-                sibling.status != "CLOSED" && !sibling.status.startsWith("ERROR") &&
+        val parentOriginalId = position.originalId.ifBlank { position.localId }
+        val hasOppositeSibling = positions.values.any { sibling ->
+            sibling.originalId == parentOriginalId &&
+                sibling.localId != position.localId &&
+                sibling.status != "CLOSED" &&
+                !sibling.status.startsWith("ERROR") &&
                 (sibling.direction == "RISE" || sibling.direction == "FALL") &&
                 sibling.direction != lockedDirection
         }
         if (hasOppositeSibling) return
 
-        val nextGeneration = (chain.maxOfOrNull { relayGenerationFor(it) }
-            ?: relayGenerationFor(position)) + 1
-        val role = "RELAY_$nextGeneration"
-        if (chain.any { it.role == role && !it.status.startsWith("ERROR") }) {
-            position.relayExecuted = true
-            position.relayTriggerEpoch = nowEpoch
-            savePositions()
-            return
+        // Transition guard: a setup already carrying legacy RELAY legs
+        // does not receive new SCALE legs after upgrading. Those relay
+        // legs finish under their own trailing floors; new setups use
+        // SCALE_IN only.
+        val hasLegacyRelayLeg = positions.values.any { sibling ->
+            sibling.originalId == parentOriginalId &&
+                sibling.localId != position.localId &&
+                sibling.role.startsWith("RELAY_") &&
+                !sibling.status.startsWith("ERROR")
         }
+        if (hasLegacyRelayLeg) return
 
-        val triggerText = if (profitTrigger) {
-            "+${relayTriggerPercent(position).toInt()}% PROFIT"
+        // Hard cap: maximum two pyramid legs per setup, including any legs
+        // already opened under the previous +40%/+50% ladder.
+        val existingPyramidRoles = positions.values
+            .filter { sibling ->
+                sibling.originalId == parentOriginalId &&
+                    sibling.role.startsWith("SCALE_") &&
+                    !sibling.status.startsWith("ERROR")
+            }
+            .map { it.role }
+            .toSet()
+        var pyramidCount = existingPyramidRoles.size
+        if (pyramidCount >= 2) return
+
+        // Two pyramid legs, each 1%: first at ORIGINAL +30%, second at
+        // ORIGINAL +60%. Together with the 1% original, maximum planned
+        // exposure is 3%. If profit jumps straight through +60% before the
+        // first leg exists, open only the +60% leg at that price; do not add
+        // both pyramids in the same update.
+        val jumpStraightToScale60 = currentPercent >= 60.0 &&
+            existingPyramidRoles.isEmpty() &&
+            !position.scale30Triggered &&
+            !position.scale60Triggered
+        val legs = if (jumpStraightToScale60) {
+            listOf(Triple(60.0, "SCALE_60", false))
         } else {
-            "60 MINUTES"
+            listOf(
+                Triple(30.0, "SCALE_30", position.scale30Triggered),
+                Triple(60.0, "SCALE_60", position.scale60Triggered)
+            )
         }
-        val submitted = openPosition(
-            symbol = position.symbol,
-            direction = lockedDirection,
-            role = role,
-            stake = baseStake,
-            originalId = rootId,
-            entryMssDirection = position.entryMssDirection,
-            entryMssCloseEpoch = position.entryMssCloseEpoch,
-            entryChochDirection = position.entryChochDirection,
-            entryChochCloseEpoch = position.entryChochCloseEpoch,
-            entryMssPrice = position.entryMssPrice,
-            entryChochPrice = position.entryChochPrice,
-            entryLastCandleClosePrice = latestPrices[position.symbol]
-                ?: position.entryLastCandleClosePrice,
-            entryLastCandleCloseEpoch = nowEpoch,
-            engineType = "RELAY_FROM_${position.role}",
-            setupKey = (position.setupKey.substringBefore("|").ifBlank { rootId }) + "|" + role,
-            durationSecondsOverride = cachedContractDurationSeconds(
-                position.symbol,
-                contractTypeFor(position.symbol, lockedDirection, role)
-            ) ?: 10800L
-        )
-        if (!submitted) return
-
-        position.relayExecuted = true
-        position.relayTriggerEpoch = nowEpoch
-        positions.values.firstOrNull { it.originalId == rootId && it.role == role }?.apply {
-            direction = lockedDirection
-            originalSignalDirection = lockedDirection
-            relayGeneration = nextGeneration
-            auditStage1Text =
-                "RELAY PYRAMID $nextGeneration ($triggerText TRIGGERED ON ${position.role} · FRESH 3H · DIES ALONE)"
-            auditStage2Text = position.auditStage1Text
-            auditStage3Text = position.auditStage3Text
-            auditStage4Text = position.auditStage4Text
-            auditStage5Text = position.auditStage5Text
-            auditStage6Text = position.auditStage6Text
+        for ((triggerPct, role, alreadyTriggered) in legs) {
+            if (currentPercent < triggerPct) continue
+            val existingLeg = role in existingPyramidRoles
+            if (alreadyTriggered || existingLeg) {
+                when (role) {
+                    "SCALE_30" -> position.scale30Triggered = true
+                    "SCALE_60" -> position.scale60Triggered = true
+                }
+                continue
+            }
+            if (pyramidCount >= 2) continue
+            // If one legacy leg already exists and it is not SCALE_30, reserve
+            // the remaining slot for the +60% leg instead of adding SCALE_30 late.
+            if (role == "SCALE_30" && existingPyramidRoles.isNotEmpty()) continue
+            if (availableBalance + 0.000001 < baseStake + reservedStake()) return
+            val submitted = openPosition(
+                symbol = position.symbol, direction = lockedDirection, role = role,
+                stake = baseStake, originalId = parentOriginalId,
+                entryMssDirection = position.entryMssDirection,
+                entryMssCloseEpoch = position.entryMssCloseEpoch,
+                entryChochDirection = position.entryChochDirection,
+                entryChochCloseEpoch = position.entryChochCloseEpoch,
+                entryMssPrice = position.entryMssPrice, entryChochPrice = position.entryChochPrice,
+                entryLastCandleClosePrice = latestPrices[position.symbol] ?: position.entryLastCandleClosePrice,
+                entryLastCandleCloseEpoch = nowEpoch,
+                engineType = "SCALE_IN_+${triggerPct.toInt()}%",
+                setupKey = (position.setupKey.ifBlank { parentOriginalId }) + "|" + role,
+                durationSecondsOverride = pyramidDurationSeconds
+            )
+            if (submitted) {
+                pyramidCount += 1
+                when (role) {
+                    "SCALE_30" -> position.scale30Triggered = true
+                    "SCALE_60" -> {
+                        position.scale60Triggered = true
+                        if (jumpStraightToScale60) position.scale30Triggered = true
+                    }
+                }
+                positions.values.firstOrNull { it.originalId == parentOriginalId && it.role == role }?.apply {
+                    direction = lockedDirection
+                    originalSignalDirection = lockedDirection
+                    auditStage1Text = "PYRAMID SCALE-IN (+${triggerPct.toInt()}% PROFIT TRIGGERED ON ORIGINAL · EXPIRES WITH ORIGINAL)"
+                    auditStage2Text = position.auditStage1Text
+                    auditStage3Text = position.auditStage3Text
+                    auditStage4Text = position.auditStage4Text
+                    auditStage5Text = position.auditStage5Text
+                    auditStage6Text = position.auditStage6Text
+                }
+                savePositions()
+            }
         }
-        updateRelayBasketBank(position)
-        savePositions()
     }
-
         private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
@@ -2030,9 +2031,6 @@ class DerivConnectionService : Service() {
         val hardTpTriggerPct = if (isEndsOutside) 57.0 else 90.0
         val hardTpFloorPct = if (isEndsOutside) 54.0 else 90.0
         val wasActivated = position.trailingActivated
-        val wasProtectionArmed = position.protectionArmed
-        val wasRelayExecuted = position.relayExecuted
-        val oldBasketBankPercent = position.basketBankPercent
         val oldPeakPercent = position.trailingPeakPercent
         val oldStopPercent = position.trailingStopPercent
         val peakPercent = maxOf(position.trailingPeakPercent, currentPercent)
@@ -2041,15 +2039,14 @@ class DerivConnectionService : Service() {
             position.peakProfitRecorded = true
         }
 
-        // Each leg arms its own trailing continuation stop: ORIGINAL at
-        // +50% or 60 minutes; each RELAY leg at +30% or 60 minutes.
-        val protectionArmed = isEndsOutside ||
-            protectionArmedFor(position, nowEpoch, peakPercent)
-        if (protectionArmed) {
+        // Record peak and floor even when the contract is not sellable yet.
+        // Otherwise a profit peak and reversal before sell becomes
+        // available would lose the protection that was already earned.
+        if (peakPercent >= trailingActivationPercent(position.role, isEndsOutside)) {
             position.trailingActivated = true
             if (currentPercent > position.trailingPeakPercent) {
                 position.trailingPeakPercent = currentPercent
-                if (!position.basketClosePending) {
+        if (!position.basketClosePending) {
                     position.trailingCloseRejected = false
                     position.trailingCloseAttempts = 0
                 }
@@ -2061,51 +2058,71 @@ class DerivConnectionService : Service() {
                 position.role,
                 isEndsOutside
             )
-        } else {
-            position.trailingActivated = false
-            position.trailingStopPercent = 0.0
         }
 
         val hardExit = peakPercent >= hardTpTriggerPct &&
             (!isEndsOutside || position.profit > 0.0)
         if (hardExit) {
-            position.protectionArmed = true
             position.trailingActivated = true
             position.trailingPeakPercent = peakPercent
             position.trailingStopPercent = hardTpFloorPct
         }
-        // Individual floor only: this leg dies alone and never closes
-        // the next relay leg. Basket bank is accounting only.
-            val floorExit = protectionArmed && position.trailingActivated &&
-            (!isEndsOutside || peakPercent >= trailingActivationPercent(position.role, true)) &&
-            position.trailingStopPercent > 0.0 &&
-            currentPercent >= 0.0 &&
+        val floorExit = position.trailingActivated &&
+            peakPercent >= trailingActivationPercent(position.role, isEndsOutside) &&
             currentPercent <= position.trailingStopPercent &&
             currentPercent < peakPercent
 
-                // Update basket bank, then execute the next relay before latching
-        // this leg's exit. The relay continues even if this leg dies.
-        if (!isEndsOutside) {
-            updateRelayBasketBank(position)
-         if (!position.basketClosePending) {
-                evaluateRelayPyramiding(position, currentPercent, nowEpoch)
+        // Basket-net protection is evaluated on both original and pyramid
+        // contract updates, because either leg's profit can move the
+        // combined net through its floor.
+        if (!isEndsOutside && !position.basketClosePending) {
+            if (position.role == "ORIGINAL") {
+                evaluateBasketNetProtection(position)
+            } else if (position.role.startsWith("SCALE_")) {
+                val original = positions.values.firstOrNull { candidate ->
+                    candidate.role == "ORIGINAL" &&
+                        candidate.originalId.ifBlank { candidate.localId } == position.originalId
+                }
+                if (original != null) evaluateBasketNetProtection(original)
             }
-            updateRelayBasketBank(position)
         }
 
-        // Latch only this leg's exit. A later recovery does not cancel it,
-        // and no sibling relay leg is closed with it.
+        // Latch the exit once the floor or hard target is reached. A later
+        // recovery does not cancel a stop that has already triggered.
         if ((hardExit || floorExit) && !position.basketClosePending) {
             position.basketClosePending = true
             position.basketCloseAtMarket = false
-            position.continuationBasketActive = false
+            if (position.role == "ORIGINAL" && !isEndsOutside) {
+                if (hardExit) {
+                    // +90% closes the ORIGINAL alone. Pyramids stay open
+                    // for further trend movement; basket-net protection
+                    // continues from realised original profit + open legs.
+                    val parentOriginalId = position.originalId.ifBlank { position.localId }
+                    position.continuationBasketActive = positions.values.any { sibling ->
+                        sibling.localId != position.localId &&
+                            sibling.originalId == parentOriginalId &&
+                            sibling.role.startsWith("SCALE_") &&
+                            sibling.status != "CLOSED" &&
+                            !sibling.status.startsWith("ERROR")
+                    }
+                } else {
+                    closePyramidBasket(position)
+                }
+            }
+        }
+
+        // Pyramid legs are new contracts, so do not block them merely
+        // because the original is not yet valid to sell. They are blocked
+        // once an exit has latched or the original has reached +90%.
+        if (!position.basketClosePending &&
+            position.profit > 0.0 &&
+            position.role == "ORIGINAL"
+        ) {
+            evaluateProfitPyramiding(position, currentPercent, nowEpoch)
         }
 
         if (!position.basketClosePending) {
             if (position.trailingActivated != wasActivated ||
-                position.protectionArmed != wasProtectionArmed ||
-                position.relayExecuted != wasRelayExecuted ||
-                position.basketBankPercent != oldBasketBankPercent ||
                 position.trailingPeakPercent != oldPeakPercent ||
                 position.trailingStopPercent != oldStopPercent
             ) {
@@ -3015,26 +3032,12 @@ class DerivConnectionService : Service() {
             val dirWord = if (direction == "RISE") "BULLISH" else "BEARISH"
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
             fun ts(epoch: Long): String = fmt.format(Date(epoch * 1000L))
-                        val blockedByRunningTrade = positions.values.any {
-                it.symbol == symbol && it.status != "CLOSED" &&
-                    !it.status.startsWith("ERROR")
-            }
             postSystemNotification(
                 page = "Home",
-                title = if (blockedByRunningTrade) {
-                    "⚠️ ${indexLabel(symbol)} · SETUP BLOCKED"
-                } else {
-                    "⚠️ ${indexLabel(symbol)} · EXECUTION MISSED"
-                },
-                body = if (blockedByRunningTrade) {
-                    "[$dirWord 15M CHoCH confirmed ${ts(confirmationEpoch)}] " +
-                        "Not executed because a trade was already running on " +
-                        "this index; setup released after the 15-minute grace."
-                } else {
-                    "[$dirWord 15M CHoCH confirmed ${ts(confirmationEpoch)}] " +
-                        "15-minute execution grace expired ${ts(executionDeadline)}; " +
-                        "setup released and scanning for a fresher setup."
-                },
+                title = "⚠️ ${indexLabel(symbol)} · EXECUTION MISSED",
+                body = "[$dirWord 15M CHoCH confirmed ${ts(confirmationEpoch)}] " +
+                    "15-minute execution grace expired ${ts(executionDeadline)}; " +
+                    "setup released and scanning for a fresher setup.",
                 notifId = (System.currentTimeMillis() % 90000L).toInt() + 9200,
                 vibrate = false
             )
@@ -3843,7 +3846,7 @@ class DerivConnectionService : Service() {
                     !it.status.startsWith("ERROR") &&
                     it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") &&
                     (role == "ORIGINAL" || (it.role == role && it.direction == direction) ||
-                        ((role.startsWith("SCALE_") || role.startsWith("RELAY_")) && it.role == "EXISTING" && it.direction == direction))
+                        (role.startsWith("SCALE_") && it.role == "EXISTING" && it.direction == direction))
             }
             val sameSetupBlocked = setupKey.isNotBlank() && positions.values.any {
                 it.setupKey == setupKey && (
@@ -4201,7 +4204,6 @@ class DerivConnectionService : Service() {
                 .put("entryLastCandleCloseEpoch", p.entryLastCandleCloseEpoch)
                 .put("executionEpoch", p.executionEpoch)
                 .put("trailingActivated", p.trailingActivated)
-                .put("protectionArmed", p.protectionArmed)
                 .put("trailingPeakPercent", p.trailingPeakPercent)
                 .put("peakProfitRecorded", p.peakProfitRecorded)
                 .put("trailingStopPercent", p.trailingStopPercent)
@@ -4216,11 +4218,6 @@ class DerivConnectionService : Service() {
                 .put("basketNetPercent", p.basketNetPercent)
                 .put("basketPeakPercent", p.basketPeakPercent)
                 .put("basketStopPercent", p.basketStopPercent)
-                .put("basketBankPercent", p.basketBankPercent)
-                .put("basketBankContributionPercent", p.basketBankContributionPercent)
-                .put("relayGeneration", p.relayGeneration)
-                .put("relayExecuted", p.relayExecuted)
-                .put("relayTriggerEpoch", p.relayTriggerEpoch)
                 .put("continuationBasketActive", p.continuationBasketActive)
                 .put("scale20Triggered", p.scale20Triggered)
                 .put("scale30Triggered", p.scale30Triggered)
@@ -4277,7 +4274,6 @@ class DerivConnectionService : Service() {
                     entryLastCandleCloseEpoch = o.optLong("entryLastCandleCloseEpoch", 0L)
                     executionEpoch = o.optLong("executionEpoch", openedAtEpoch)
                     trailingActivated = o.optBoolean("trailingActivated", false)
-                    protectionArmed = o.optBoolean("protectionArmed", false)
                     trailingPeakPercent = o.optDouble("trailingPeakPercent", 0.0)
                     peakProfitRecorded = o.optBoolean("peakProfitRecorded", trailingPeakPercent > 0.0 || trailingActivated)
                     trailingStopPercent = o.optDouble("trailingStopPercent", 0.0)
@@ -4292,11 +4288,6 @@ basketCloseAtMarket = o.optBoolean("basketCloseAtMarket", false)
 basketNetPercent = o.optDouble("basketNetPercent", 0.0)
 basketPeakPercent = o.optDouble("basketPeakPercent", 0.0)
 basketStopPercent = o.optDouble("basketStopPercent", 0.0)
-basketBankPercent = o.optDouble("basketBankPercent", 0.0)
-basketBankContributionPercent = o.optDouble("basketBankContributionPercent", 0.0)
-relayGeneration = o.optInt("relayGeneration", 0)
-relayExecuted = o.optBoolean("relayExecuted", false)
-relayTriggerEpoch = o.optLong("relayTriggerEpoch", 0L)
 continuationBasketActive = o.optBoolean("continuationBasketActive", false)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
 scale30Triggered = o.optBoolean("scale30Triggered", false)
@@ -4619,4 +4610,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
