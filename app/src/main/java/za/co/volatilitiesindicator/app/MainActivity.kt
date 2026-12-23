@@ -1552,25 +1552,22 @@ render()
         }
         fun hasM15Ob(ob: OrderBlockState?): Boolean {
             val h1End = h1TouchEnd(ob)
+            val h1Start = h1End - 3600L
             return ob != null && ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
                 ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                ob.entryObEpoch >= h1End &&
-                ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-                ob.entryObIdentifiedEpoch in h1End..(h1End + 8L * 3600L)
+                ob.entryObEpoch in h1Start until h1End &&
+                ob.entryObIdentifiedEpoch >= h1End
         }
         fun executionDeadline(ob: OrderBlockState?): Long {
             if (ob == null || ob.m15ConfirmationEpoch <= 0L) return 0L
-            return minOf(
-                ob.entryObIdentifiedEpoch + 3L * 3600L,
-                ob.m15ConfirmationEpoch + 15L * 60L
-            )
+            return ob.m15ConfirmationEpoch + 15L * 60L
         }
         fun executionMissed(ob: OrderBlockState?): Boolean =
             hasM15Ob(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L &&
                 nowSec > executionDeadline(ob)
         fun executionReady(ob: OrderBlockState?): Boolean {
             if (ob == null || !hasM15Ob(ob)) return false
-            val windowEnd = ob.entryObIdentifiedEpoch + 3L * 3600L
+            val windowEnd = ob.entryObIdentifiedEpoch + 60L * 60L
             val closeBeyond = if (ob.direction == "RISE") {
                 ob.m15ConfirmationClose > ob.entryObHigh
             } else {
@@ -1578,7 +1575,7 @@ render()
             }
             return ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
                 closeBeyond &&
-                ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
+                ob.m15ObTouchEpoch >= ob.entryObIdentifiedEpoch &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
                 ob.m15ConfirmationEpoch <= windowEnd &&
                 nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
@@ -1587,12 +1584,12 @@ render()
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             return when {
                 executionReady(ob) -> "STAGE 6 $dirWord 15M CHoCH CONFIRMED · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
-                ob.h1ObRearmRequired -> "STAGE 4 $dirWord 1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
+                ob.h1ObRearmRequired -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 15M OB IDENTIFICATION"
                 executionMissed(ob) -> "$dirWord 15M CHoCH CONFIRMED · EXECUTION MISSED · RELEASED"
                 hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord 15M CHoCH CONFIRMED · EXECUTION NOT READY"
-                hasM15Ob(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M CHoCH WITHIN 3H"
+                hasM15Ob(ob) -> "STAGE 5 $dirWord 15M OB IDENTIFIED · WAITING 15M CLOSE BEYOND WITHIN 60M"
                 ob.touched && nowSec < h1TouchEnd(ob) -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 1H CANDLE EXPIRY"
-                ob.touched -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 15M OB IDENTIFICATION WITHIN 8H"
+                ob.touched -> "STAGE 4 $dirWord 1H OB TOUCHED · WAITING 15M OB IDENTIFICATION"
                 else -> "STAGE 3 $dirWord 1H OB IDENTIFIED · WAITING 1H OB TOUCH"
             }
         }
@@ -1737,12 +1734,12 @@ render()
                 isRunningSide -> "RUNNING (${formatStake(runningPos!!.stake)})"
                 executionReady(ob) && !autoTradingEnabled -> "15M CHoCH CONFIRMED · READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) -> "15M CHoCH CONFIRMED · READY TO EXECUTE UNTIL ${formatDateTime(executionDeadline(ob))}"
-                ob != null && ob.h1ObRearmRequired -> "1H OB 8H WINDOW EXPIRED · WAITING EXIT AND RETOUCH OF 1H OB"
+                ob != null && ob.h1ObRearmRequired -> "WAITING 15M OB IDENTIFICATION"
                 executionMissed(ob) -> "15M CHoCH CONFIRMED · EXECUTION MISSED · RELEASED"
                 hasM15Ob(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L -> "15M CHoCH CONFIRMED · EXECUTION NOT READY"
-                hasM15Ob(ob) -> "WAITING 15M CHoCH WITHIN 3H"
+                hasM15Ob(ob) -> "WAITING 15M CLOSE BEYOND WITHIN 60M"
                 ob != null && ob.touched && nowSec < h1TouchEnd(ob) -> "WAITING 1H TOUCH CANDLE EXPIRY"
-                ob != null && ob.touched -> "WAITING 15M OB IDENTIFICATION WITHIN 8H"
+                ob != null && ob.touched -> "WAITING 15M OB IDENTIFICATION"
                 else -> "WAITING"
             }
             val stageLines = listOf(
@@ -1750,7 +1747,7 @@ render()
                 "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else "WAITING"}" to s2,
                 "3. 1H ORDER BLOCK IDENTIFIED [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (origin ${formatDateTime(ob.originEpoch)}, identified ${formatDateTime(ob.identifiedEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
                 "4. TOUCH 1H OB [${if (s4) "✓" else " "}] ${if (ob?.touched == true) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)} · H1 CANDLE ${if (nowSec < h1TouchEnd(ob)) "ENDS" else "ENDED"} ${formatDateTime(h1TouchEnd(ob))}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s4,
-                "5. 15M ORDER BLOCK IDENTIFIED [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}, CHoCH by ${formatDateTime(ob.entryObIdentifiedEpoch + 3L * 3600L)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
+                "5. 15M ORDER BLOCK IDENTIFIED [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}, CHoCH by ${formatDateTime(ob.entryObIdentifiedEpoch + 60L * 60L)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
                 "6. 15M CHoCH / EXECUTION [${if (s6) "✓" else " "}] ${when {
                     ob != null && ob.m15ConfirmationEpoch > 0L -> "CHoCH CONFIRMED @ ${formatDateTime(ob.m15ConfirmationEpoch)} · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} 15M OB · $executionText"
                     else -> executionText
@@ -1818,7 +1815,7 @@ render()
                                 when {
                                     executionMissed(ob) -> " · CHoCH confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)} · MISSED · RELEASED"
                                     ob.m15ConfirmationEpoch > 0L -> " · CHoCH confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)}"
-                                    else -> " · waiting 15M CHoCH within 3H"
+                                    else -> " · waiting 15M close beyond within 60M"
                                 }
                         } else {
                             "15M OB not identified yet"
@@ -1996,11 +1993,11 @@ render()
                 val h1End = if (ob.touchedEpoch > 0L) {
                     (ob.touchedEpoch / 3600L) * 3600L + 3600L
                 } else 0L
+                val h1Start = h1End - 3600L
                 ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
                     ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                    ob.entryObEpoch >= h1End &&
-                    ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-                    ob.entryObIdentifiedEpoch in h1End..(h1End + 8L * 3600L)
+                    ob.entryObEpoch in h1Start until h1End &&
+                    ob.entryObIdentifiedEpoch >= h1End
             }
 
             // Sweep and CHoCH markings also come from those same pipeline
