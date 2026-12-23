@@ -1861,9 +1861,12 @@ class DerivConnectionService : Service() {
         peakPercent: Double = position.trailingPeakPercent
     ): Boolean {
         val startEpoch = position.executionEpoch.takeIf { it > 0L } ?: position.openedAtEpoch
-        val armed = position.relayExecuted ||
-            peakPercent >= relayTriggerPercent(position) ||
-            (startEpoch > 0L && nowEpoch - startEpoch >= 3600L)
+        // Time alone must not arm a loss stop. After 60 minutes, the
+        // floor arms only when peak is above +20%, giving a positive
+        // floor. Profit triggers remain ORIGINAL +50% and RELAY +30%.
+        val armed = peakPercent >= relayTriggerPercent(position) ||
+            (startEpoch > 0L && nowEpoch - startEpoch >= 3600L &&
+                peakPercent > 20.0)
         position.protectionArmed = armed
         return armed
     }
@@ -2073,16 +2076,18 @@ class DerivConnectionService : Service() {
         }
         // Individual floor only: this leg dies alone and never closes
         // the next relay leg. Basket bank is accounting only.
-        val floorExit = protectionArmed && position.trailingActivated &&
+            val floorExit = protectionArmed && position.trailingActivated &&
             (!isEndsOutside || peakPercent >= trailingActivationPercent(position.role, true)) &&
+            position.trailingStopPercent > 0.0 &&
+            currentPercent >= 0.0 &&
             currentPercent <= position.trailingStopPercent &&
             currentPercent < peakPercent
 
-        // Update basket bank, then execute the next relay before latching
-        // a +90% exit. A floor exit does not execute a new relay.
+                // Update basket bank, then execute the next relay before latching
+        // this leg's exit. The relay continues even if this leg dies.
         if (!isEndsOutside) {
             updateRelayBasketBank(position)
-            if (!floorExit && !position.basketClosePending) {
+         if (!position.basketClosePending) {
                 evaluateRelayPyramiding(position, currentPercent, nowEpoch)
             }
             updateRelayBasketBank(position)
@@ -3010,12 +3015,26 @@ class DerivConnectionService : Service() {
             val dirWord = if (direction == "RISE") "BULLISH" else "BEARISH"
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
             fun ts(epoch: Long): String = fmt.format(Date(epoch * 1000L))
+                        val blockedByRunningTrade = positions.values.any {
+                it.symbol == symbol && it.status != "CLOSED" &&
+                    !it.status.startsWith("ERROR")
+            }
             postSystemNotification(
                 page = "Home",
-                title = "⚠️ ${indexLabel(symbol)} · EXECUTION MISSED",
-                body = "[$dirWord 15M CHoCH confirmed ${ts(confirmationEpoch)}] " +
-                    "15-minute execution grace expired ${ts(executionDeadline)}; " +
-                    "setup released and scanning for a fresher setup.",
+                title = if (blockedByRunningTrade) {
+                    "⚠️ ${indexLabel(symbol)} · SETUP BLOCKED"
+                } else {
+                    "⚠️ ${indexLabel(symbol)} · EXECUTION MISSED"
+                },
+                body = if (blockedByRunningTrade) {
+                    "[$dirWord 15M CHoCH confirmed ${ts(confirmationEpoch)}] " +
+                        "Not executed because a trade was already running on " +
+                        "this index; setup released after the 15-minute grace."
+                } else {
+                    "[$dirWord 15M CHoCH confirmed ${ts(confirmationEpoch)}] " +
+                        "15-minute execution grace expired ${ts(executionDeadline)}; " +
+                        "setup released and scanning for a fresher setup."
+                },
                 notifId = (System.currentTimeMillis() % 90000L).toInt() + 9200,
                 vibrate = false
             )
