@@ -1772,7 +1772,7 @@ class DerivConnectionService : Service() {
     
     // Agreed Touch protection:
     //   ORIGINAL stake 4%, duration 6 hours. Trailing activates at +50%
-    //   and protects +30%; the floor then grows 20 points below peak.
+    //   and protects +20%; the floor then grows 30 points below peak.
     //   One SCALE stake 4%, opened at ORIGINAL +30%, expires with the
     //   ORIGINAL. Its trailing activates at +30% and protects +10%; its
     //   floor also grows 20 points below peak.
@@ -1797,7 +1797,8 @@ class DerivConnectionService : Service() {
             return 20.0 + (completedSteps * 10.0)
         }
         return if (peakPercent >= trailingActivationPercent(role, isEndsOutside)) {
-            floor(peakPercent - 20.0)
+            val roomBelowPeak = if (role == "ORIGINAL") 30.0 else 20.0
+            floor(peakPercent - roomBelowPeak)
         } else {
             0.0
         }
