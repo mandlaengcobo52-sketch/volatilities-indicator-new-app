@@ -2531,7 +2531,7 @@ render()
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H POI → POI return → pink 15M OB → tap pink + close beyond it") {})
-sCard.addView(settingRow("Profit Protection", "ON · Original 4% · 6H · Trigger +50% protect +30% growing peak-20 · One scale 4% at original +30% · Expires with original · Trigger +30% protect +10% growing peak-20 · Either floor closes both · Combined +85% protect +85%, then +95%, +105%") {})
+sCard.addView(settingRow("Profit Protection", "ON · Original 4% · 6H · Trigger +50% protect +20% growing peak-30 · One scale 4% at original +30% · Expires with original · Trigger +30% protect +10% growing peak-20 · Either floor closes both · Combined +85% protect +85%, then +95%, +105%") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -3867,4 +3867,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
