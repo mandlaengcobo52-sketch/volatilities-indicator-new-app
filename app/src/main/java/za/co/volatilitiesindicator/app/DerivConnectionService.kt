@@ -1762,6 +1762,10 @@ class DerivConnectionService : Service() {
         } else if (position.status != "CLOSING") {
             position.status = "OPEN"
         }
+        if (!isSold && evaluateIndexBasketTakeProfit(position.symbol)) {
+            savePositionsThrottled()
+            return
+        }
         if (position.status == "OPEN" && !isSold) {
             evaluateContractTrailingStop(position)
         }
@@ -1777,11 +1781,11 @@ class DerivConnectionService : Service() {
     //   peak +90% -> close
     // Between those anchors the floor moves in 1-point steps: 15 points of
     // room below +75% peak, then 10 points of room from +75% to +90%.
-    // Pyramid legs are 1% each and execute only when the ORIGINAL reaches
-    // +30% and +60%. Maximum planned exposure is therefore 3%.
+    // Pyramid legs are 3% each and execute only when the ORIGINAL reaches
+    // +30% and +60%. Maximum planned exposure is therefore 9%.
     // Once a pyramid leg is bought, basket-net protection also applies:
     // combined original + pyramid profit is measured in percent of one
-    // 1% execution stake, with a minimum +15% net floor and then a floor
+    // 3% execution stake, with a minimum +15% net floor and then a floor
     // 15 points below the basket net peak.
     // When the ORIGINAL reaches its floor or the basket net floor, its
     // pyramid legs close as one basket. At +90%, however, the ORIGINAL
@@ -1856,6 +1860,50 @@ class DerivConnectionService : Service() {
         }
     }
 
+    // Index basket take-profit: when the combined profit of every running
+    // trade on this index reaches +85% of one execution stake, close all
+    // running trades on that index at market. With a 3% execution stake,
+    // +85% of one stake equals +2.55% of daily capital.
+    private fun evaluateIndexBasketTakeProfit(symbol: String): Boolean {
+        val running = positions.values.filter { position ->
+            position.symbol == symbol &&
+                position.status != "CLOSED" &&
+                !position.status.startsWith("ERROR")
+        }
+        if (running.isEmpty()) return false
+
+        val oneStake = running.mapNotNull { position ->
+            position.initialStake.takeIf { it > 0.0 && it.isFinite() }
+                ?: position.stake.takeIf { it > 0.0 && it.isFinite() }
+        }.maxOrNull() ?: return false
+        val basketProfit = running
+            .filter { it.contractId > 0L }
+            .sumOf { it.profit }
+        if (!basketProfit.isFinite() || basketProfit < oneStake * 0.85) return false
+
+        val newlyLatched = running.any { !it.basketClosePending }
+        running.forEach { position ->
+            position.continuationBasketActive = false
+            if (!position.auditStage1Text.contains("INDEX BASKET +85%")) {
+                position.auditStage1Text =
+                    (position.auditStage1Text + " · INDEX BASKET +85% OF ONE STAKE · CLOSE ALL ON INDEX")
+                        .trim(' ', '·')
+            }
+            requestBasketLegClose(position)
+        }
+        if (newlyLatched) {
+            postSystemNotification(
+                page = "Trade",
+                title = "${indexLabel(symbol)} · INDEX BASKET +85%",
+                body = "Combined running profit reached 85% of one stake. Closing all running trades on this index.",
+                notifId = (System.currentTimeMillis() % 90000L).toInt() + 9400,
+                vibrate = true
+            )
+        }
+        savePositions()
+        return true
+    }
+
     private fun closePyramidBasket(original: Position) {
         val parentOriginalId = original.originalId.ifBlank { original.localId }
         positions.values
@@ -1878,7 +1926,7 @@ class DerivConnectionService : Service() {
     // Basket-net protection: after a pyramid leg is bought, protect the
     // combined profit, not only the original. Net percent is combined
     // profit divided by one execution stake (the original stake), so
-    // +15% means +15% of one 1% execution. The floor starts at +15%
+    // +15% means +15% of one 3% execution. The floor starts at +15%
     // and rises to basket peak minus 15 points.
     private fun evaluateBasketNetProtection(original: Position): Boolean {
         if (original.role != "ORIGINAL" || isEndsOutsidePosition(original) ||
@@ -1948,7 +1996,7 @@ class DerivConnectionService : Service() {
         if (position.expiryEpoch > 0L && pyramidDurationSeconds < 900L) return
         if (!currentPercent.isFinite() || currentPercent >= 90.0 || position.basketClosePending) return
         if (!canOpenNewTradeByPolicy()) return
-        val baseStake = roundStake((dailyCapital * 0.01).takeIf { it > 0.0 } ?: position.initialStake)
+        val baseStake = roundStake(position.initialStake.takeIf { it > 0.0 } ?: dailyCapital * 0.03)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake + reservedStake()) return
         val lockedDirection = lockedSetupDirection(position) ?: return
         if (position.direction != lockedDirection) return
@@ -1991,9 +2039,9 @@ class DerivConnectionService : Service() {
         var pyramidCount = existingPyramidRoles.size
         if (pyramidCount >= 2) return
 
-        // Two pyramid legs, each 1%: first at ORIGINAL +30%, second at
-        // ORIGINAL +60%. Together with the 1% original, maximum planned
-        // exposure is 3%. If profit jumps straight through +60% before the
+        // Two pyramid legs, each 3%: first at ORIGINAL +30%, second at
+        // ORIGINAL +60%. Together with the 3% original, maximum planned
+        // exposure is 9%. If profit jumps straight through +60% before the
         // first leg exists, open only the +60% leg at that price; do not add
         // both pyramids in the same update.
         val jumpStraightToScale60 = currentPercent >= 60.0 &&
@@ -3805,7 +3853,7 @@ class DerivConnectionService : Service() {
             }
 
             val today = utcDayKey(nowSec)
-            val stake = roundStake(dailyCapital * 0.01)
+            val stake = roundStake(dailyCapital * 0.03)
             if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
 
             val (weakScore, weakReasons) = weakSetupScore(symbol, ob, quote)
@@ -4877,4 +4925,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
