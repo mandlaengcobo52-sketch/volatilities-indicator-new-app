@@ -1575,15 +1575,13 @@ render()
         fun executionReady(ob: OrderBlockState?): Boolean {
             if (ob == null || !hasM15Ob(ob)) return false
             val windowEnd = ob.entryObIdentifiedEpoch + 180L * 60L
-            val closeBeyondInducement = if (ob.direction == "RISE") {
-                ob.m15ConfirmationClose > ob.poiInducementPrice
+            val closeBeyondPink = if (ob.direction == "RISE") {
+                ob.m15ConfirmationClose > ob.entryObHigh
             } else {
-                ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.poiInducementPrice
+                ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
             }
-            val closeInsidePoi = ob.m15ConfirmationClose in ob.low..ob.high
             return ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
-                ob.poiInducementSweptEpoch > 0L && ob.poiFvgEpoch > 0L &&
-                closeBeyondInducement && closeInsidePoi &&
+                closeBeyondPink &&
                 ob.m15ObTouchEpoch >= ob.entryObIdentifiedEpoch &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
                 ob.m15ConfirmationEpoch <= windowEnd &&
@@ -1642,7 +1640,7 @@ render()
                 executionReady(ob) -> "STAGE 6 $dirWord POI TRIGGER CONFIRMED · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
                 executionMissed(ob) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
                 hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-                hasM15Ob(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 180M"
+                hasM15Ob(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
                 poiEpisodeActive(ob) -> "STAGE 4 $dirWord 1H POI TOUCHED · WAITING PINK 15M OB IDENTIFICATION"
                 ob.touched && poiMustLeaveFirst(ob) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO 1H POI"
                 ob.touched -> "STAGE 4 $dirWord · WAITING PRICE TO RETURN TO 1H POI"
@@ -1795,7 +1793,7 @@ render()
                 executionReady(ob) -> "POI TRIGGER CONFIRMED · READY TO EXECUTE UNTIL ${formatDateTime(executionDeadline(ob))}"
                 executionMissed(ob) -> "POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
                 hasM15Ob(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L -> "POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-                hasM15Ob(ob) -> "WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 180M"
+                hasM15Ob(ob) -> "WAITING 15M TAP OF PINK OB + CLOSE BEYOND IT WITHIN 180M"
                 poiEpisodeActive(ob) -> "WAITING PINK 15M OB IDENTIFICATION"
                 poiMustLeaveFirst(ob) -> "WAITING PRICE TO LEAVE AND RETURN TO 1H POI"
                 ob != null && ob.touched -> "WAITING PRICE TO RETURN TO 1H POI"
@@ -1812,9 +1810,9 @@ render()
                     isRunningSide -> "ACTIVE TRADE"
                     else -> "WAITING"
                 }}" to s4,
-                "5. PINK 15M OB / INDUCEMENT [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}) · INDUCEMENT ${formatPrice(symbol, ob.poiInducementPrice)} · GOLDEN ${if (ob.poiGoldenOverlap) "YES" else "NO"} · OPPOSING ${String.format(Locale.US, "%.3f", ob.poiOpposingZoneDistancePct)}% · TRIGGER BY ${formatDateTime(ob.entryObIdentifiedEpoch + 180L * 60L)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
+                "5. PINK 15M OB [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}) · TRIGGER BY ${formatDateTime(ob.entryObIdentifiedEpoch + 180L * 60L)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
                 "6. POI TRIGGER / EXECUTION [${if (s6) "✓" else " "}] ${when {
-                    ob != null && ob.m15ConfirmationEpoch > 0L -> "TRIGGER CONFIRMED @ ${formatDateTime(ob.m15ConfirmationEpoch)} · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} INDUCEMENT · FVG ${formatPrice(symbol, ob.poiFvgLow)}-${formatPrice(symbol, ob.poiFvgHigh)} · $executionText"
+                    ob != null && ob.m15ConfirmationEpoch > 0L -> "TRIGGER CONFIRMED @ ${formatDateTime(ob.m15ConfirmationEpoch)} · TAPPED PINK · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} ${if (ob.direction == "RISE") "ABOVE PINK HIGH" else "BELOW PINK LOW"} · $executionText"
                     else -> executionText
                 }}" to s6
             )
@@ -1876,11 +1874,11 @@ render()
                         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                         val color = if (ob.direction == "RISE") green else red
                         val m15Text = if (hasM15Ob(ob)) {
-                            "Pink 15M OB ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} identified ${formatDateTime(ob.entryObIdentifiedEpoch)} · inducement ${formatPrice(symbol, ob.poiInducementPrice)} · golden ${if (ob.poiGoldenOverlap) "YES" else "NO"} · opposing ${String.format(Locale.US, "%.3f", ob.poiOpposingZoneDistancePct)}%" +
+                            "Pink 15M OB ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} identified ${formatDateTime(ob.entryObIdentifiedEpoch)}" +
                                 when {
                                     executionMissed(ob) -> " · POI trigger confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)} · MISSED · RELEASED"
                                     ob.m15ConfirmationEpoch > 0L -> " · POI trigger confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)}"
-                                    else -> " · waiting inducement sweep + minor CHOCH + FVG within 180M"
+                                    else -> " · waiting 15M tap of pink OB + close beyond it within 180M"
                                 }
                         } else when {
                             poiEpisodeActive(ob) -> "Pink 15M OB not identified yet"
@@ -2533,7 +2531,7 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H POI → POI return → pink 15M OB → inducement sweep + minor CHOCH + FVG") {})
+sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H POI → POI return → pink 15M OB → tap pink + close beyond it") {})
 sCard.addView(settingRow("Profit Protection", "ON · +20%→+5% · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% original closes alone · Pyramids at original +30%/+60% remain protected") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
