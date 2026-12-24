@@ -1783,10 +1783,12 @@ class DerivConnectionService : Service() {
     // room below +75% peak, then 10 points of room from +75% to +90%.
     // Pyramid legs are 3% each and execute only when the ORIGINAL reaches
     // +30% and +60%. Maximum planned exposure is therefore 9%.
-    // Once a pyramid leg is bought, basket-net protection also applies:
-    // combined original + pyramid profit is measured in percent of one
-    // 3% execution stake, with a minimum +15% net floor and then a floor
-    // 15 points below the basket net peak.
+    // Once a pyramid leg is bought, basket-net protection arms only after
+    // combined original + pyramid profit first reaches +30% of one 3%
+    // execution stake. This gives the new leg room to breathe instead of
+    // letting its initial negative sell value trigger an immediate basket
+    // exit. Once armed, the floor is a minimum +15% and then 15 points
+    // below the basket net peak.
     // When the ORIGINAL reaches its floor or the basket net floor, its
     // pyramid legs close as one basket. At +90%, however, the ORIGINAL
     // closes alone: pyramid legs remain open for trend continuation,
@@ -1926,8 +1928,11 @@ class DerivConnectionService : Service() {
     // Basket-net protection: after a pyramid leg is bought, protect the
     // combined profit, not only the original. Net percent is combined
     // profit divided by one execution stake (the original stake), so
-    // +15% means +15% of one 3% execution. The floor starts at +15%
-    // and rises to basket peak minus 15 points.
+    // +30% means +30% of one 3% execution. Protection arms only after
+    // the basket net first reaches +30% with the pyramid leg included.
+    // Before that, the new leg's initial negative sell value must not
+    // close the basket. Once armed, the floor starts at +15% and rises
+    // to basket peak minus 15 points.
     private fun evaluateBasketNetProtection(original: Position): Boolean {
         if (original.role != "ORIGINAL" || isEndsOutsidePosition(original) ||
             (!original.continuationBasketActive &&
@@ -1964,9 +1969,15 @@ class DerivConnectionService : Service() {
         if (basketNetPercent > original.basketPeakPercent) {
             original.basketPeakPercent = basketNetPercent
         }
-        original.basketStopPercent = maxOf(15.0, original.basketPeakPercent - 15.0)
+        original.basketStopPercent = if (original.basketPeakPercent >= 30.0) {
+            maxOf(15.0, original.basketPeakPercent - 15.0)
+        } else {
+            0.0
+        }
 
-        if (basketNetPercent > original.basketStopPercent) {
+        if (original.basketPeakPercent < 30.0 ||
+            basketNetPercent > original.basketStopPercent
+        ) {
             if (original.basketPeakPercent != oldPeakPercent ||
                 original.basketStopPercent != oldStopPercent
             ) {
