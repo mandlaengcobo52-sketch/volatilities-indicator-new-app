@@ -114,9 +114,9 @@ class DerivConnectionService : Service() {
     val orderBlockPool get() = activeOrderBlocksByIndex
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val m15ObWindowSec = 180L * 60L
-    // The 180-minute POI window starts when the pink 15M OB is identified
-    // inside the 1H POI. Inducement sweep, minor CHOCH and FVG must all
-    // complete inside that window. Execution then has a 15-minute grace.
+    // The 180-minute window starts when the pink 15M OB is identified.
+    // A later 15M candle must tap the pink OB and close beyond it in the
+    // trade direction. Execution then has a 15-minute grace.
     private val m15ExecutionGraceSec = 15L * 60L
     val h1MarketStructure = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val h1SweepLevel = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
@@ -175,8 +175,8 @@ class DerivConnectionService : Service() {
 
     // Required sequence: H1 liquidity sweep -> H1 CHoCH -> 1H OB / POI
     // identification -> price returns to POI -> pink 15M OB inside the
-    // touch hour -> inducement sweep -> 15M minor CHOCH -> 15M FVG ->
-    // execution while price is still inside or at the near edge of POI.
+    // touch hour -> later 15M tap of pink OB and close beyond it ->
+    // execution. No inducement sweep, FVG or close-inside-POI gate.
     @Volatile private var lastPositionsSaveAt = 0L
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
     val originalTriggered = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -796,7 +796,7 @@ class DerivConnectionService : Service() {
                     executionReady -> "POI TRIGGER CONFIRMED · READY TO EXECUTE · 15M GRACE OPEN"
                     ob != null && m15ExecutionMissed(ob, nowSec) -> "POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
                     ob != null && hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-                    ob != null && hasValidM15OrderBlock(ob) -> "WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 180M"
+                    ob != null && hasValidM15OrderBlock(ob) -> "WAITING 15M TAP OF PINK OB + CLOSE BEYOND IT WITHIN 180M"
                     ob != null && poiEpisodeActive(symbol, ob, nowSec) -> "1H POI TOUCHED · WAITING PINK 15M OB IDENTIFICATION"
                     ob != null && poiMustLeaveFirst(symbol, ob, nowSec) -> "WAITING PRICE TO LEAVE AND RETURN TO 1H POI"
                     ob != null && ob.touched -> "WAITING PRICE TO RETURN TO 1H POI"
@@ -2440,16 +2440,14 @@ class DerivConnectionService : Service() {
 
     private fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
         val windowEnd = ob.entryObIdentifiedEpoch + m15ObWindowSec
-        val closeBeyondInducement = if (ob.direction == "RISE") {
-            ob.m15ConfirmationClose > ob.poiInducementPrice
+        val closeBeyondPink = if (ob.direction == "RISE") {
+            ob.m15ConfirmationClose > ob.entryObHigh
         } else {
-            ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.poiInducementPrice
+            ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
         }
-        val closeInsidePoi = ob.m15ConfirmationClose in ob.low..ob.high
         return isValidH1OrderBlock(ob, nowSec) && hasValidM15OrderBlock(ob) &&
             ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
-            ob.poiInducementSweptEpoch > 0L && ob.poiFvgEpoch > 0L &&
-            closeBeyondInducement && closeInsidePoi &&
+            closeBeyondPink &&
             ob.m15ObTouchEpoch >= ob.entryObIdentifiedEpoch &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
             ob.m15ConfirmationEpoch <= windowEnd &&
@@ -2630,7 +2628,7 @@ class DerivConnectionService : Service() {
             m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord POI TRIGGER CONFIRMED · EXECUTION READY WITHIN 15M GRACE"
             m15ExecutionMissed(ob, nowSec) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
             hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 180M"
+            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
             poiEpisodeActive(symbol, ob, nowSec) -> "STAGE 4 $dirWord 1H POI TOUCHED · WAITING PINK 15M OB IDENTIFICATION"
             ob.touched && poiMustLeaveFirst(symbol, ob, nowSec) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO 1H POI"
             ob.touched -> "STAGE 4 $dirWord · WAITING PRICE TO RETURN TO 1H POI"
@@ -2714,20 +2712,18 @@ class DerivConnectionService : Service() {
             .filter { it.epoch + 900L <= nowSec }
         if (closed.isEmpty()) return false
 
-        // Approved POI sequence:
+        // Simplified POI sequence:
         // 1) Price returns to the 1H OB / POI.
-        // 2) Inside that touch hour, the first opposing 15M candle that
-        //    overlaps the POI is the pink 15M OB. It is identified when
-        //    that 15M candle closes; no H1 close beyond the POI is waited for.
-        // 3) Inducement is the minor 15M swing from the first touch candle
-        //    through the pink candle: minor low for bullish, minor high
-        //    for bearish.
-        // 4) Within 180 minutes after pink identification, price must sweep
-        //    inducement, close back through it for minor CHOCH, and the
-        //    minor CHOCH leg must create a 15M FVG.
-        // 5) The trigger close must still be inside or at the near edge of
-        //    the POI. A far-side close fails the attempt; a near-side close
-        //    before the full trigger is a missed move and is not chased.
+        // 2) Inside that touch hour, the first opposing 15M candle at or
+        //    after the touch candle is the pink 15M OB. It does not have
+        //    to overlap the POI. It is identified when that candle closes.
+        // 3) Within 180 minutes after pink identification, a later 15M
+        //    candle must tap the pink OB range and close beyond it:
+        //    above pink high for bullish, below pink low for bearish.
+        // 4) No inducement sweep, FVG or close-inside-POI is required.
+        //    A close beyond the near side of the POI can therefore be the
+        //    valid trigger. A far-side 15M close before the trigger ends
+        //    the attempt.
         // After a failed, missed, expired or grace-expired attempt, price
         // must leave the POI and return before another attempt can form.
         var selected: PoiAttempt? = null
@@ -2765,8 +2761,7 @@ class DerivConnectionService : Service() {
                 } else {
                     candle.close > candle.open
                 }
-                candle.epoch >= touchCandle.epoch && opposing &&
-                    candleOverlapsZone(candle, ob.low, ob.high)
+                candle.epoch >= touchCandle.epoch && opposing
             }
             if (pinkCandle == null) {
                 val hourComplete = hourCandles.any { it.epoch == episodeHour + 2700L }
@@ -2809,11 +2804,6 @@ class DerivConnectionService : Service() {
                 minOf(inducementCandle.high, ob.high)
             }
 
-            var sweptEpoch = 0L
-            var minorChochEpoch = 0L
-            var fvgLow = 0.0
-            var fvgHigh = 0.0
-            var fvgEpoch = 0L
             var triggerCandle: DerivApiClient.Candle? = null
             var decisionEnd = 0L
             var attemptEnded = false
@@ -2829,51 +2819,23 @@ class DerivConnectionService : Service() {
                 } else {
                     candle.close > ob.high
                 }
-                val nearSideLeave = if (ob.direction == "RISE") {
-                    candle.close > ob.high
-                } else {
-                    candle.close < ob.low
-                }
-                if (farSideClose || nearSideLeave) {
+                if (farSideClose) {
                     decisionEnd = candleEnd
                     attemptEnded = true
                     break
                 }
 
-                val swept = if (ob.direction == "RISE") {
-                    candle.low < inducementPrice
+                val tapsPink = candleOverlapsZone(
+                    candle,
+                    pinkCandle.low,
+                    pinkCandle.high
+                )
+                val closeBeyondPink = if (ob.direction == "RISE") {
+                    candle.close > pinkCandle.high
                 } else {
-                    candle.high > inducementPrice
+                    candle.close < pinkCandle.low
                 }
-                if (sweptEpoch == 0L && swept) sweptEpoch = candleEnd
-
-                val minorChoch = if (ob.direction == "RISE") {
-                    candle.close > inducementPrice
-                } else {
-                    candle.close < inducementPrice
-                }
-                if (sweptEpoch > 0L && minorChochEpoch == 0L && minorChoch) {
-                    minorChochEpoch = candleEnd
-                }
-
-                if (minorChochEpoch > 0L && fvgEpoch == 0L && index >= 2) {
-                    val twoBack = closed[index - 2]
-                    if (twoBack.epoch >= pinkCandle.epoch &&
-                        candle.epoch == twoBack.epoch + 1800L
-                    ) {
-                        if (ob.direction == "RISE" && candle.low > twoBack.high) {
-                            fvgLow = twoBack.high
-                            fvgHigh = candle.low
-                            fvgEpoch = candleEnd
-                        } else if (ob.direction == "FALL" && candle.high < twoBack.low) {
-                            fvgLow = candle.high
-                            fvgHigh = twoBack.low
-                            fvgEpoch = candleEnd
-                        }
-                    }
-                }
-
-                if (sweptEpoch > 0L && minorChochEpoch > 0L && fvgEpoch > 0L) {
+                if (tapsPink && closeBeyondPink) {
                     triggerCandle = candle
                     decisionEnd = candleEnd
                     break
@@ -2886,10 +2848,10 @@ class DerivConnectionService : Service() {
                 identifiedEpoch = identifiedEpoch,
                 inducementPrice = inducementPrice,
                 inducementEpoch = inducementCandle.epoch,
-                inducementSweptEpoch = sweptEpoch,
-                fvgLow = fvgLow,
-                fvgHigh = fvgHigh,
-                fvgEpoch = fvgEpoch,
+                inducementSweptEpoch = 0L,
+                fvgLow = 0.0,
+                fvgHigh = 0.0,
+                fvgEpoch = 0L,
                 triggerCandle = triggerCandle
             )
 
@@ -2972,8 +2934,8 @@ class DerivConnectionService : Service() {
         ob.entryObHigh = attempt.pinkCandle.high
         ob.entryObEpoch = attempt.pinkCandle.epoch
         ob.entryObIdentifiedEpoch = attempt.identifiedEpoch
-        // Legacy field names store the POI trigger candle: touched=true
-        // means inducement sweep + minor CHOCH + FVG has completed.
+        // Legacy field names store the trigger candle: touched=true means
+        // a later 15M candle tapped pink and closed beyond it.
         ob.m15ObTouched = trigger != null
         ob.m15ObTouchEpoch = trigger?.epoch ?: 0L
         ob.m15ObTouchPrice = trigger?.close ?: 0.0
@@ -3853,10 +3815,9 @@ class DerivConnectionService : Service() {
         val nowSec = System.currentTimeMillis() / 1000L
 
         // Stage 6 execution gate: price returns to the 1H POI; the first
-        // opposing overlapping 15M candle inside the touch hour is the
-        // pink OB; inducement sweep + minor CHOCH + FVG must complete
-        // within 180 minutes while price remains inside the POI.
-        // Execution then has a 15-minute grace.
+        // opposing 15M candle inside the touch hour is the pink OB; a
+        // later 15M candle must tap pink and close beyond it within
+        // 180 minutes. Execution then has a 15-minute grace.
         // No Ends Outside trade is submitted.
         // Only the newest-origin valid OB on each side can execute.
 
@@ -3967,8 +3928,8 @@ class DerivConnectionService : Service() {
                 auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
                 auditStage3Text = "3. $dirWord 1H OB IDENTIFIED ${ob.low}-${ob.high} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)})"
                 auditStage4Text = "4. $dirWord 1H POI TOUCHED (${ts(ob.touchedEpoch)})"
-                auditStage5Text = "5. $dirWord PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)}) · INDUCEMENT ${ob.poiInducementPrice} (${ts(ob.poiInducementEpoch)}) · GOLDEN OVERLAP ${if (ob.poiGoldenOverlap) "YES" else "NO"} · OPPOSING ZONE ${String.format(Locale.US, "%.3f", ob.poiOpposingZoneDistancePct)}%"
-                auditStage6Text = "6. $dirWord POI TRIGGER CANDLE ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · INDUCEMENT SWEPT ${ts(ob.poiInducementSweptEpoch)} · MINOR CHOCH CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} INDUCEMENT · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (${ts(ob.poiFvgEpoch)}) · CLOSE INSIDE POI · WITHIN 180M WINDOW"
+                auditStage5Text = "5. $dirWord PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)})"
+                auditStage6Text = "6. $dirWord PINK TRIGGER CANDLE ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · TAPPED PINK OB · CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE PINK HIGH ${ob.entryObHigh}" else "BELOW PINK LOW ${ob.entryObLow}"} · WITHIN 180M WINDOW"
             }
 
             ob.consumed = true
