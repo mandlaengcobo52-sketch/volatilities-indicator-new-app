@@ -113,8 +113,8 @@ class DerivConnectionService : Service() {
     val activeLiquiditySweepsByIndex = ConcurrentHashMap<String, MutableList<LiquiditySweepState>>()
     val orderBlockPool get() = activeOrderBlocksByIndex
     private val activeSetupWindowSec = 30L * 24L * 3600L
-    private val m15ObWindowSec = 60L * 60L
-    // The 60-minute POI window starts when the pink 15M OB is identified
+    private val m15ObWindowSec = 180L * 60L
+    // The 180-minute POI window starts when the pink 15M OB is identified
     // inside the 1H POI. Inducement sweep, minor CHOCH and FVG must all
     // complete inside that window. Execution then has a 15-minute grace.
     private val m15ExecutionGraceSec = 15L * 60L
@@ -796,7 +796,7 @@ class DerivConnectionService : Service() {
                     executionReady -> "POI TRIGGER CONFIRMED · READY TO EXECUTE · 15M GRACE OPEN"
                     ob != null && m15ExecutionMissed(ob, nowSec) -> "POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
                     ob != null && hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-                    ob != null && hasValidM15OrderBlock(ob) -> "WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 60M"
+                    ob != null && hasValidM15OrderBlock(ob) -> "WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 180M"
                     ob != null && poiEpisodeActive(symbol, ob, nowSec) -> "1H POI TOUCHED · WAITING PINK 15M OB IDENTIFICATION"
                     ob != null && poiMustLeaveFirst(symbol, ob, nowSec) -> "WAITING PRICE TO LEAVE AND RETURN TO 1H POI"
                     ob != null && ob.touched -> "WAITING PRICE TO RETURN TO 1H POI"
@@ -2458,6 +2458,7 @@ class DerivConnectionService : Service() {
 
     private fun poiEpisodeActive(symbol: String, ob: OrderBlockState, nowSec: Long): Boolean {
         if (!ob.touched || ob.touchedEpoch <= 0L) return false
+        if (!hasValidM15OrderBlock(ob) && ob.m15ExpiredIdentifiedEpoch > 0L) return false
         if (hasValidM15OrderBlock(ob)) {
             val activeUntil = if (ob.m15ConfirmationEpoch > 0L) {
                 m15ExecutionDeadlineEpoch(ob)
@@ -2629,7 +2630,7 @@ class DerivConnectionService : Service() {
             m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord POI TRIGGER CONFIRMED · EXECUTION READY WITHIN 15M GRACE"
             m15ExecutionMissed(ob, nowSec) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
             hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 60M"
+            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING INDUCEMENT SWEEP + MINOR CHOCH + FVG WITHIN 180M"
             poiEpisodeActive(symbol, ob, nowSec) -> "STAGE 4 $dirWord 1H POI TOUCHED · WAITING PINK 15M OB IDENTIFICATION"
             ob.touched && poiMustLeaveFirst(symbol, ob, nowSec) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO 1H POI"
             ob.touched -> "STAGE 4 $dirWord · WAITING PRICE TO RETURN TO 1H POI"
@@ -2721,7 +2722,7 @@ class DerivConnectionService : Service() {
         // 3) Inducement is the minor 15M swing from the first touch candle
         //    through the pink candle: minor low for bullish, minor high
         //    for bearish.
-        // 4) Within 60 minutes after pink identification, price must sweep
+        // 4) Within 180 minutes after pink identification, price must sweep
         //    inducement, close back through it for minor CHOCH, and the
         //    minor CHOCH leg must create a 15M FVG.
         // 5) The trigger close must still be inside or at the near edge of
@@ -2925,10 +2926,12 @@ class DerivConnectionService : Service() {
             val changed = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
                 ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
                 ob.m15ConfirmationEpoch > 0L || ob.h1ObRearmRequired ||
-                ob.poiInducementPrice > 0.0 || ob.m15ExpiredIdentifiedEpoch > 0L
+                ob.poiInducementPrice > 0.0
             clearM15OrderBlock(ob)
             ob.h1ObRearmRequired = false
-            ob.m15ExpiredIdentifiedEpoch = 0L
+            // Keep m15ExpiredIdentifiedEpoch until price leaves and returns
+            // or a new pink attempt starts. The same 1H setup remains active;
+            // only the expired pink attempt has ended.
             return changed
         }
 
@@ -3003,7 +3006,7 @@ class DerivConnectionService : Service() {
             changed = true
         }
 
-        // The POI trigger must complete within 60 minutes after the pink
+        // The POI trigger must complete within 180 minutes after the pink
         // 15M OB is identified. Execution then has a 15-minute grace.
         // identifyM15OrderBlock requires price to leave and return to the
         // POI before another attempt after failure, miss or expiry.
@@ -3033,8 +3036,25 @@ class DerivConnectionService : Service() {
             ob.m15ConfirmationEpoch <= 0L &&
             nowSec > ob.entryObIdentifiedEpoch + m15ObWindowSec
         ) {
+            val direction = ob.direction
+            val identifiedEpoch = ob.entryObIdentifiedEpoch
+            val triggerDeadline = identifiedEpoch + m15ObWindowSec
+            val wasPrimary = primaryOrderBlock(
+                activeOrderBlocksByIndex[symbol].orEmpty(),
+                direction,
+                nowSec
+            ) === ob
             clearM15OrderBlock(ob, rememberExpired = true)
             changed = true
+            if (wasPrimary) {
+                reportPoiTriggerWindowExpired(
+                    symbol,
+                    direction,
+                    identifiedEpoch,
+                    triggerDeadline,
+                    nowSec
+                )
+            }
         }
         return changed
     }
@@ -3344,6 +3364,33 @@ class DerivConnectionService : Service() {
                     "15-minute execution grace expired ${ts(executionDeadline)}; " +
                     "setup released and scanning for a fresher setup.",
                 notifId = (System.currentTimeMillis() % 90000L).toInt() + 9200,
+                vibrate = false
+            )
+        }
+
+        private fun reportPoiTriggerWindowExpired(
+            symbol: String,
+            direction: String,
+            identifiedEpoch: Long,
+            triggerDeadline: Long,
+            nowSec: Long
+        ) {
+            // Notify only for a just-expired attempt, not historical attempts
+            // released silently when the app restarts or reloads candles.
+            if (nowSec - triggerDeadline > 120L) return
+            val notifyKey = "POI_EXPIRED|$symbol|$direction|$identifiedEpoch"
+            if (wasInvalidationNotified(notifyKey)) return
+            rememberInvalidationNotification(notifyKey)
+            val dirWord = if (direction == "RISE") "BULLISH" else "BEARISH"
+            val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+            fun ts(epoch: Long): String = fmt.format(Date(epoch * 1000L))
+            postSystemNotification(
+                page = "Home",
+                title = "⚠️ ${indexLabel(symbol)} · POI TRIGGER WINDOW EXPIRED",
+                body = "[$dirWord pink 15M OB identified ${ts(identifiedEpoch)}] " +
+                    "180-minute POI trigger window expired ${ts(triggerDeadline)}. " +
+                    "Same 1H setup remains active; next pink attempt waits for price to leave and return to the POI, or return if already outside.",
+                notifId = (System.currentTimeMillis() % 90000L).toInt() + 9500,
                 vibrate = false
             )
         }
@@ -3808,7 +3855,7 @@ class DerivConnectionService : Service() {
         // Stage 6 execution gate: price returns to the 1H POI; the first
         // opposing overlapping 15M candle inside the touch hour is the
         // pink OB; inducement sweep + minor CHOCH + FVG must complete
-        // within 60 minutes while price remains inside the POI.
+        // within 180 minutes while price remains inside the POI.
         // Execution then has a 15-minute grace.
         // No Ends Outside trade is submitted.
         // Only the newest-origin valid OB on each side can execute.
@@ -3921,7 +3968,7 @@ class DerivConnectionService : Service() {
                 auditStage3Text = "3. $dirWord 1H OB IDENTIFIED ${ob.low}-${ob.high} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)})"
                 auditStage4Text = "4. $dirWord 1H POI TOUCHED (${ts(ob.touchedEpoch)})"
                 auditStage5Text = "5. $dirWord PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)}) · INDUCEMENT ${ob.poiInducementPrice} (${ts(ob.poiInducementEpoch)}) · GOLDEN OVERLAP ${if (ob.poiGoldenOverlap) "YES" else "NO"} · OPPOSING ZONE ${String.format(Locale.US, "%.3f", ob.poiOpposingZoneDistancePct)}%"
-                auditStage6Text = "6. $dirWord POI TRIGGER CANDLE ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · INDUCEMENT SWEPT ${ts(ob.poiInducementSweptEpoch)} · MINOR CHOCH CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} INDUCEMENT · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (${ts(ob.poiFvgEpoch)}) · CLOSE INSIDE POI · WITHIN 60M WINDOW"
+                auditStage6Text = "6. $dirWord POI TRIGGER CANDLE ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · INDUCEMENT SWEPT ${ts(ob.poiInducementSweptEpoch)} · MINOR CHOCH CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} INDUCEMENT · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (${ts(ob.poiFvgEpoch)}) · CLOSE INSIDE POI · WITHIN 180M WINDOW"
             }
 
             ob.consumed = true
