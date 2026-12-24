@@ -118,6 +118,10 @@ class DerivConnectionService : Service() {
     // A later 15M candle must tap the pink OB and close beyond it in the
     // trade direction. Execution then has a 15-minute grace.
     private val m15ExecutionGraceSec = 15L * 60L
+    // After a basket closes, the same index cannot open another original
+    // in the same direction for 3 hours. The opposite direction remains
+    // allowed unless its own 3-hour lock is still active.
+    private val sameDirectionLockSec = 3L * 60L * 60L
     val h1MarketStructure = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val h1SweepLevel = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val h1SweepTime = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -132,6 +136,8 @@ class DerivConnectionService : Service() {
     val h1StructureEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val obStatus = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val weakRejectedStatus = ConcurrentHashMap<String, String>()
+    private val directionLockStatus = ConcurrentHashMap<String, String>()
+    private val directionLockStatusUntil = ConcurrentHashMap<String, Long>()
     @Volatile var lastWeakRejectionStatus: String = ""
     val freshChochDirection = ConcurrentHashMap(mapOf("R_10" to "")).apply { clear() }
     val freshChochEpoch = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -353,6 +359,8 @@ class DerivConnectionService : Service() {
         subscribedContracts.clear()
         positions.clear()
         originalTriggered.clear()
+        directionLockStatus.clear()
+        directionLockStatusUntil.clear()
         loadPositions()
         tradingDayKey = tradePrefs.getString("day_key", "").orEmpty()
         dailyCapital = prefDouble("daily_capital")
@@ -1405,6 +1413,7 @@ class DerivConnectionService : Service() {
                         position.auditStage1Text =
                             (position.auditStage1Text + " · BASKET EXIT BEFORE BUY").trim(' ', '·')
                     }
+                    recordDirectionLockIfBasketClosed(position)
                     savePositions()
                     return
                 }
@@ -1565,6 +1574,7 @@ class DerivConnectionService : Service() {
                     closingPosition.basketClosePending = false
                     closingPosition.basketCloseAtMarket = false
                     closingPosition.closedAt = System.currentTimeMillis() / 1000L
+                    recordDirectionLockIfBasketClosed(closingPosition)
                     notifyTradeClosed(closingPosition)
                 }
                 savePositions()
@@ -1754,6 +1764,7 @@ class DerivConnectionService : Service() {
             position.closedAt = contract.optLong("sell_time", 0L).takeIf { it > 0L }
                 ?: contract.optLong("date_expiry", 0L).takeIf { it > 0L }
                 ?: (System.currentTimeMillis() / 1000L)
+            recordDirectionLockIfBasketClosed(position)
             notifyTradeClosed(position)
             savePositions()
             m15CandlesByIndex[position.symbol]?.let { evaluateOrderBlockTouchState(position.symbol, it) }
@@ -2378,6 +2389,72 @@ class DerivConnectionService : Service() {
             .maxOfOrNull { maxOf(it.closedAt, it.executionEpoch) } ?: 0L
     }
 
+    private fun directionLockKey(symbol: String, direction: String): String =
+        "direction_lock_until_${symbol}_$direction"
+
+    private fun basketParentId(position: Position): String =
+        position.originalId.ifBlank { position.localId }
+
+    private fun isBasketLeg(position: Position): Boolean =
+        position.role == "ORIGINAL" || position.role.startsWith("SCALE_")
+
+    private fun recordDirectionLockIfBasketClosed(position: Position) {
+        if (!isBasketLeg(position)) return
+        val direction = lockedSetupDirection(position) ?: return
+        val parentId = basketParentId(position)
+        val siblings = positions.values.filter { sibling ->
+            sibling.symbol == position.symbol &&
+                basketParentId(sibling) == parentId &&
+                isBasketLeg(sibling) &&
+                !sibling.status.startsWith("ERROR")
+        }
+        if (siblings.isEmpty() || siblings.any { it.status != "CLOSED" }) return
+        val basketClosedAt = siblings
+            .filter { it.contractId > 0L }
+            .maxOfOrNull { it.closedAt } ?: return
+        if (basketClosedAt <= 0L) return
+        val lockUntil = basketClosedAt + sameDirectionLockSec
+        val key = directionLockKey(position.symbol, direction)
+        if (lockUntil > tradePrefs.getLong(key, 0L)) {
+            tradePrefs.edit().putLong(key, lockUntil).commit()
+        }
+    }
+
+    private fun directionLockUntilEpoch(symbol: String, direction: String): Long {
+        val persistedLockUntil = tradePrefs.getLong(directionLockKey(symbol, direction), 0L)
+        // Derive the lock from retained closed baskets as well, so baskets
+        // closed before this upgrade are honoured immediately. The
+        // persisted value above keeps the lock if trade history is cleared.
+        val derivedBasketClosedAt = positions.values
+            .filter { position ->
+                position.symbol == symbol &&
+                    isBasketLeg(position) &&
+                    position.contractId > 0L &&
+                    position.status == "CLOSED" &&
+                    position.closedAt > 0L &&
+                    lockedSetupDirection(position) == direction
+            }
+            .groupBy { basketParentId(it) }
+            .values
+            .filter { group ->
+                val parentId = basketParentId(group.first())
+                positions.values.none { sibling ->
+                    sibling.symbol == symbol &&
+                        basketParentId(sibling) == parentId &&
+                        isBasketLeg(sibling) &&
+                        sibling.status != "CLOSED" &&
+                        !sibling.status.startsWith("ERROR")
+                }
+            }
+            .maxOfOrNull { group -> group.maxOf { it.closedAt } } ?: 0L
+        val derivedLockUntil = if (derivedBasketClosedAt > 0L) {
+            derivedBasketClosedAt + sameDirectionLockSec
+        } else {
+            0L
+        }
+        return maxOf(persistedLockUntil, derivedLockUntil)
+    }
+
     private fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
         val windowEnd = ob.entryObIdentifiedEpoch + m15ObWindowSec
         val closeBeyondPink = if (ob.direction == "RISE") {
@@ -2965,9 +3042,16 @@ class DerivConnectionService : Service() {
         val nowSec = System.currentTimeMillis() / 1000L
         val primary = displayPrimaryOrderBlock(symbol, activeOrderBlocksByIndex[symbol].orEmpty(), nowSec)
         val rejected = weakRejectedStatus[symbol].orEmpty()
+        val lockStatus = directionLockStatus[symbol].orEmpty()
+        val lockStatusUntil = directionLockStatusUntil[symbol] ?: 0L
+        if (lockStatusUntil <= nowSec) {
+            directionLockStatus.remove(symbol)
+            directionLockStatusUntil.remove(symbol)
+        }
         obStatus[symbol] = when {
             primary != null && orderBlockStageRank(symbol, primary, nowSec) >= 50 ->
                 orderBlockStageText(symbol, primary, nowSec)
+            lockStatus.isNotBlank() && lockStatusUntil > nowSec -> lockStatus
             rejected.isNotBlank() -> rejected
             primary != null -> orderBlockStageText(symbol, primary, nowSec)
             activeLiquiditySweepsByIndex[symbol].orEmpty().isNotEmpty() ->
@@ -3789,6 +3873,23 @@ class DerivConnectionService : Service() {
                 continue
             }
 
+            val directionLockUntil = directionLockUntilEpoch(symbol, ob.direction)
+            if (nowSec < directionLockUntil) {
+                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                clearM15OrderBlock(ob, rememberExpired = true)
+                syncPrimaryOrderBlock(symbol)
+                val lockFmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+                val lockStatus = "STAGE 6 $dirWord TRIGGER EXPIRED · " +
+                    "SAME-DIRECTION LOCK 3H · ${indexLabel(symbol)} $dirWord LOCKED UNTIL " +
+                    "${lockFmt.format(Date(directionLockUntil * 1000L))} · " +
+                    "WAITING OTHER SIDE OR FRESH TRIGGER"
+                directionLockStatus[symbol] = lockStatus
+                directionLockStatusUntil[symbol] = directionLockUntil
+                obStatus[symbol] = lockStatus
+                saveOrderBlockState(symbol)
+                continue
+            }
+
             if (positions.values.any {
                     it.symbol == symbol && it.status != "CLOSED" &&
                         !it.status.startsWith("ERROR")
@@ -4005,6 +4106,7 @@ class DerivConnectionService : Service() {
                 position.auditStage1Text =
                     (position.auditStage1Text + " · BASKET EXIT BEFORE BUY").trim(' ', '·')
             }
+            recordDirectionLockIfBasketClosed(position)
             savePositions()
             return
         }
