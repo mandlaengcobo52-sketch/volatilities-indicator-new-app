@@ -2327,8 +2327,7 @@ render()
                     p.direction == "FALL" -> "BEARISH TOUCH"
                     else -> p.direction
                 }
-                pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 15f, green, true))
-                
+                pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 15f, if (p.direction == "FALL" || p.contractType == "PUT") red else green, true))
                 pc.addView(text("Engine: ${p.engineType.ifBlank { "RISE_FALL_6_STAGE_REVERSAL" }}", 11f, cyan))
                 pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
 
@@ -2390,7 +2389,7 @@ render()
                     p.direction == "FALL" -> "BEARISH TOUCH"
                     else -> p.direction
                 }
-                hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 14f, if (p.profit >= 0) green else red, true))
+                hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 14f, if (p.direction == "FALL" || p.contractType == "PUT") red else green, true))
                 hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
                 if (p.status.startsWith("ERROR")) {
                     hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
