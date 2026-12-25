@@ -2616,7 +2616,7 @@ render()
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB + FVG only · OB NO FVG removed → FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → execution · no second candle") {})
-sCard.addView(settingRow("Profit Protection", "ON · Original 1% · 6H · No stop loss · Early floor peak +5%, floor peak-5 cap +30% · One scale 1% only at original +50% · Expires with original · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Basket floor closes both · Same index + same direction locked 3H after basket close · Opposite direction allowed") {})
+sCard.addView(settingRow("Profit Protection", "ON · Original 1% · 6H · No stop loss · Early floor peak +5%, floor peak-5 cap +30% · One scale 1% only at original +50% · Expires with original · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Basket floor closes both · If basket closes before initial execution +60M, immediate repeated re-entry same setup/direction at 1% with no fresh trigger · At/after +60M no re-entry · Same index + same direction locked 3H after basket close, bypassed only by that re-entry · Opposite direction allowed") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
