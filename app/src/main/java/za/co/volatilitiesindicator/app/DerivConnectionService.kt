@@ -182,8 +182,8 @@ class DerivConnectionService : Service() {
     // Required sequence: H1 liquidity sweep -> H1 CHoCH -> 1H OB + FVG
     // identification -> price mitigates FVG -> pink 15M OB inside the
     // touch hour -> first later 15M candle taps pink and closes beyond
-    // it -> next 15M candle closes beyond the first candle close ->
-    // execution. OB with no qualifying H1 FVG is rejected and removed.
+    // it -> execution. No second candle. OB with no qualifying H1 FVG
+    // is rejected and removed.
     @Volatile private var lastPositionsSaveAt = 0L
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
     val originalTriggered = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -810,7 +810,7 @@ class DerivConnectionService : Service() {
                     executionReady -> "POI TRIGGER CONFIRMED · READY TO EXECUTE · 15M GRACE OPEN"
                     ob != null && m15ExecutionMissed(ob, nowSec) -> "POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
                     ob != null && hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-                    ob != null && hasValidM15OrderBlock(ob) && ob.m15FirstTriggerEpoch > 0L -> "FIRST PINK TRIGGER CONFIRMED · WAITING NEXT 15M CLOSE BEYOND FIRST CLOSE"
+                    ob != null && hasValidM15OrderBlock(ob) && ob.m15FirstTriggerEpoch > 0L -> "FIRST PINK TRIGGER CONFIRMED · EXECUTION NOT READY"
                     ob != null && hasValidM15OrderBlock(ob) -> "WAITING FIRST 15M TAP OF PINK OB + CLOSE BEYOND IT WITHIN 180M"
                     ob != null && poiEpisodeActive(symbol, ob, nowSec) -> "H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
                     ob != null && poiMustLeaveFirst(symbol, ob, nowSec) -> "WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
@@ -2487,17 +2487,12 @@ class DerivConnectionService : Service() {
         } else {
             ob.m15FirstTriggerClose > 0.0 && ob.m15FirstTriggerClose < ob.entryObLow
         }
-        val secondCloseBeyondFirst = if (ob.direction == "RISE") {
-            ob.m15ConfirmationClose > ob.m15FirstTriggerClose
-        } else {
-            ob.m15ConfirmationClose > 0.0 &&
-                ob.m15ConfirmationClose < ob.m15FirstTriggerClose
-        }
         return isValidH1OrderBlock(ob, nowSec) && hasValidM15OrderBlock(ob) &&
             ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
-            firstCloseBeyondPink && secondCloseBeyondFirst &&
+            firstCloseBeyondPink &&
+            ob.m15ConfirmationClose == ob.m15FirstTriggerClose &&
             ob.m15FirstTriggerEpoch >= ob.entryObIdentifiedEpoch &&
-            ob.m15ObTouchEpoch == ob.m15FirstTriggerEpoch + 900L &&
+            ob.m15ObTouchEpoch == ob.m15FirstTriggerEpoch &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
             ob.m15ConfirmationEpoch <= windowEnd &&
             nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
@@ -2678,7 +2673,7 @@ class DerivConnectionService : Service() {
             m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord POI TRIGGER CONFIRMED · EXECUTION READY WITHIN 15M GRACE"
             m15ExecutionMissed(ob, nowSec) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
             hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-            hasValidM15OrderBlock(ob) && ob.m15FirstTriggerEpoch > 0L -> "STAGE 5 $dirWord FIRST PINK TRIGGER CONFIRMED · WAITING NEXT 15M CLOSE BEYOND FIRST CLOSE"
+            hasValidM15OrderBlock(ob) && ob.m15FirstTriggerEpoch > 0L -> "STAGE 5 $dirWord FIRST PINK TRIGGER CONFIRMED · EXECUTION NOT READY"
             hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING FIRST 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
             poiEpisodeActive(symbol, ob, nowSec) -> "STAGE 4 $dirWord H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
             ob.touched && poiMustLeaveFirst(symbol, ob, nowSec) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
@@ -2770,14 +2765,11 @@ class DerivConnectionService : Service() {
         // 3) Within 180 minutes after pink identification, a first later
         //    15M candle must tap the pink OB range and close beyond it:
         //    above pink high for bullish, below pink low for bearish.
-        // 4) The immediately next 15M candle must close beyond the first
-        //    candle close in the trade direction. Only then execution is
-        //    ready. If the second candle fails, that first trigger is
-        //    cancelled and a fresh first candle must form in the window.
-        // 5) No inducement sweep or close-inside-POI is required.
+        //    That first candle completes trigger. No second candle.
+        // 4) No inducement sweep or close-inside-POI is required.
         //    A close beyond the near side of the POI can therefore be the
-        //    valid first trigger. A far-side 15M close before two-candle
-        //    confirmation ends the attempt.
+        //    valid first trigger. A far-side 15M close before first-candle
+        //    trigger ends the attempt.
         // After a failed, missed, expired or grace-expired attempt, price
         // must leave the FVG and return before another attempt can form.
         var selected: PoiAttempt? = null
@@ -2880,26 +2872,6 @@ class DerivConnectionService : Service() {
                     break
                 }
 
-                val first = firstTriggerCandle
-                if (first != null) {
-                    if (candle.epoch == first.epoch + 900L) {
-                        val secondCloseBeyondFirst = if (ob.direction == "RISE") {
-                            candle.close > first.close
-                        } else {
-                            candle.close < first.close
-                        }
-                        if (secondCloseBeyondFirst) {
-                            triggerCandle = candle
-                            decisionEnd = candleEnd
-                            break
-                        }
-                    }
-                    // Second candle failed, or the immediate next candle is
-                    // missing: cancel this first trigger. The current candle
-                    // may still qualify below as a fresh first trigger.
-                    firstTriggerCandle = null
-                }
-
                 val tapsPink = candleOverlapsZone(
                     candle,
                     pinkCandle.low,
@@ -2912,6 +2884,9 @@ class DerivConnectionService : Service() {
                 }
                 if (tapsPink && closeBeyondPink) {
                     firstTriggerCandle = candle
+                    triggerCandle = candle
+                    decisionEnd = candleEnd
+                    break
                 }
             }
 
@@ -3011,8 +2986,8 @@ class DerivConnectionService : Service() {
         ob.entryObHigh = attempt.pinkCandle.high
         ob.entryObEpoch = attempt.pinkCandle.epoch
         ob.entryObIdentifiedEpoch = attempt.identifiedEpoch
-        // Legacy field names store the second confirmation candle:
-        // touched=true means two-candle confirmation completed.
+        // Legacy field names store first trigger candle:
+        // touched=true means first-candle trigger completed.
         ob.m15ObTouched = trigger != null
         ob.m15ObTouchEpoch = trigger?.epoch ?: 0L
         ob.m15ObTouchPrice = trigger?.close ?: 0.0
@@ -4078,7 +4053,7 @@ class DerivConnectionService : Service() {
                 auditStage3Text = "3. $dirWord 1H OB + FVG IDENTIFIED · OB ${ob.low}-${ob.high} · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)}, FVG ${ts(ob.poiFvgEpoch)})"
                 auditStage4Text = "4. $dirWord H1 FVG MITIGATED (${ts(ob.touchedEpoch)})"
                 auditStage5Text = "5. $dirWord PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)})"
-                auditStage6Text = "6. $dirWord TWO-CANDLE PINK TRIGGER · FIRST ${ts(ob.m15FirstTriggerEpoch)} TAPPED PINK OB · CLOSE ${ob.m15FirstTriggerClose} ${if (ob.direction == "RISE") "ABOVE PINK HIGH ${ob.entryObHigh}" else "BELOW PINK LOW ${ob.entryObLow}"} · SECOND ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE FIRST CLOSE" else "BELOW FIRST CLOSE"} · WITHIN 180M WINDOW"
+                auditStage6Text = "6. $dirWord FIRST-CANDLE PINK TRIGGER · ${ts(ob.m15FirstTriggerEpoch)} TAPPED PINK OB · CLOSE ${ob.m15FirstTriggerClose} ${if (ob.direction == "RISE") "ABOVE PINK HIGH ${ob.entryObHigh}" else "BELOW PINK LOW ${ob.entryObLow}"} · COMPLETED ${ts(ob.m15ConfirmationEpoch)} · NO SECOND CANDLE · WITHIN 180M WINDOW"
             }
 
             ob.consumed = true
@@ -5087,4 +5062,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
