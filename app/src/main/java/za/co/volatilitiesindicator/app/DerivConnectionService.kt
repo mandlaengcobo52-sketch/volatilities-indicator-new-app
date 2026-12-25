@@ -1791,21 +1791,24 @@ class DerivConnectionService : Service() {
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
     // Agreed Touch protection:
-    //   ORIGINAL stake 4%, duration 6 hours.
-    //   One SCALE stake 4%, opened only when ORIGINAL reaches +50%,
-    //   expires with the ORIGINAL. Maximum planned exposure is 8%.
-    //   Basket protection arms at the same +50% point and protects
-    //   +30% combined profit on one original stake. The basket floor
-    //   then trails 20 points below basket peak: +60% peak protects
-    //   +40%, +70% protects +50%, +80% protects +60%. At +85% basket
-    //   peak it protects +85%, then +95%, +105%, and every further
-    //   +10% reached. If basket profit falls to the floor, both legs
-    //   close. Individual Touch leg floors no longer close the basket.
+    //   ORIGINAL stake 1% of daily capital, duration 6 hours, no stop loss.
+    //   Early floor arms at ORIGINAL peak +5%: floor is peak - 5,
+    //   capped at +30%. It closes the ORIGINAL before scale opens.
+    //   One SCALE stake 1% of daily capital, opened only when ORIGINAL
+    //   reaches +50%, expires with the ORIGINAL. Maximum planned
+    //   exposure is 2% for a new basket.
+    //   Basket protection arms at +50% and protects +30% combined
+    //   profit on one original stake. The basket floor then trails
+    //   20 points below basket peak: +60% peak protects +40%, +70%
+    //   protects +50%, +80% protects +60%. At +85% basket peak it
+    //   protects +85%, then +95%, +105%, and every further +10%
+    //   reached. If basket profit falls to the floor, both legs close.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
         when {
             isEndsOutside -> 30.0
+            role == "ORIGINAL" -> 5.0
             else -> 50.0
         }
 
@@ -1816,8 +1819,8 @@ class DerivConnectionService : Service() {
             val completedSteps = floor((peakPercent - 30.0) / 10.0).toInt().coerceAtLeast(0)
             return 20.0 + (completedSteps * 10.0)
         }
-        // Touch original/scale protection is basket-based below.
-        return 0.0
+        if (role != "ORIGINAL" || peakPercent < 5.0) return 0.0
+        return minOf(30.0, peakPercent - 5.0)
     }
 
     private fun requestPositionClose(position: Position, minimumPayout: Double): Boolean {
@@ -1888,12 +1891,11 @@ class DerivConnectionService : Service() {
     }
 
     // Combined basket protection: net percent is original + scale profit
-    // divided by one 4% execution stake. It arms when basket profit
-    // reaches +50% and protects +30%. The floor trails 20 points below
-    // basket peak until +85%, where it protects +85%, then +95%, +105%,
-    // and so on. If basket profit falls to the floor, both legs close.
-    // Before the scale leg exists, basket profit is original profit, so
-    // the +30% floor is already armed when scale is submitted at +50%.
+    // divided by one original stake. It arms when basket profit reaches
+    // +50% and protects +30%. The floor trails 20 points below basket
+    // peak until +85%, where it protects +85%, then +95%, +105%, and so
+    // on. If basket profit falls to the floor, both legs close. Before
+    // scale opens, the ORIGINAL early floor arms at peak +5%.
     private fun evaluateBasketNetProtection(original: Position): Boolean {
         if (original.role != "ORIGINAL" || isEndsOutsidePosition(original) ||
             (!original.continuationBasketActive &&
@@ -1972,7 +1974,7 @@ class DerivConnectionService : Service() {
         if (position.expiryEpoch > 0L && pyramidDurationSeconds < 900L) return
         if (!currentPercent.isFinite() || position.basketClosePending) return
         if (!canOpenNewTradeByPolicy()) return
-        val baseStake = roundStake(if (dailyCapital > 0.0) dailyCapital * 0.04 else position.initialStake)
+        val baseStake = roundStake(if (dailyCapital > 0.0) dailyCapital * 0.01 else position.initialStake)
         if (baseStake <= 0.0 || availableBalance + 0.000001 < baseStake + reservedStake()) return
         val lockedDirection = lockedSetupDirection(position) ?: return
         if (position.direction != lockedDirection) return
@@ -2015,8 +2017,8 @@ class DerivConnectionService : Service() {
         var pyramidCount = existingPyramidRoles.size
         if (pyramidCount >= 1) return
 
-        // One scale-in leg at 4%: opened only when ORIGINAL reaches +50%.
-        // Basket protection has already armed at +30% combined profit.
+        // One scale-in leg at 1% of daily capital: opened only when
+        // ORIGINAL reaches +50%. Basket protection arms at +30%.
         // scale30Triggered is the legacy persisted field name for the one
         // scale trigger; existing SCALE_30 legs also block a second scale.
         val legs = listOf(
@@ -2087,7 +2089,10 @@ class DerivConnectionService : Service() {
         // Record peak and floor even when the contract is not sellable yet.
         // Otherwise a profit peak and reversal before sell becomes
         // available would lose the protection that was already earned.
-        if (isEndsOutside && peakPercent >= trailingActivationPercent(position.role, isEndsOutside)) {
+        val earlyFloorApplies = !isEndsOutside && position.role == "ORIGINAL"
+        if ((isEndsOutside || earlyFloorApplies) &&
+            peakPercent >= trailingActivationPercent(position.role, isEndsOutside)
+        ) {
             position.trailingActivated = true
             if (currentPercent > position.trailingPeakPercent) {
                 position.trailingPeakPercent = currentPercent
@@ -2104,8 +2109,8 @@ class DerivConnectionService : Service() {
                 isEndsOutside
             )
         } else if (!isEndsOutside) {
-            // Clear any individual floor saved under the previous rule.
-            // Touch protection is now the basket floor armed at +50%.
+            // No individual floor for SCALE, and no ORIGINAL early floor
+            // before peak +5%. There is no stop loss below that peak.
             position.trailingActivated = false
             position.trailingStopPercent = 0.0
         }
@@ -2117,10 +2122,15 @@ class DerivConnectionService : Service() {
             position.trailingPeakPercent = peakPercent
             position.trailingStopPercent = hardTpFloorPct
         }
-        val floorExit = isEndsOutside && position.trailingActivated &&
+        val endsOutsideFloorExit = isEndsOutside && position.trailingActivated &&
             peakPercent >= trailingActivationPercent(position.role, isEndsOutside) &&
             currentPercent <= position.trailingStopPercent &&
             currentPercent < peakPercent
+        val earlyFloorExit = earlyFloorApplies && !position.scale30Triggered &&
+            position.trailingActivated && peakPercent >= 5.0 &&
+            currentPercent <= position.trailingStopPercent &&
+            currentPercent < peakPercent
+        val floorExit = endsOutsideFloorExit || earlyFloorExit
 
         val basketOriginal = when {
             position.role == "ORIGINAL" -> position
@@ -3985,7 +3995,7 @@ class DerivConnectionService : Service() {
             }
 
             val today = utcDayKey(nowSec)
-            val stake = roundStake(dailyCapital * 0.04)
+            val stake = roundStake(dailyCapital * 0.01)
             if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
 
             val (weakScore, weakReasons) = weakSetupScore(symbol, ob, quote)
