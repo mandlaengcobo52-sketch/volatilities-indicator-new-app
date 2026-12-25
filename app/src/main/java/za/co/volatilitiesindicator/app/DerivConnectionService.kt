@@ -328,7 +328,10 @@ class DerivConnectionService : Service() {
         var auditStage6Text: String = "",
         var setupKey: String = "",
         var contractType: String = "",
-        var durationSeconds: Long = 0L
+        var durationSeconds: Long = 0L,
+        var reentryAnchorEpoch: Long = 0L,
+        var reentryCount: Int = 0,
+        var reentryTriggered: Boolean = false
     )
     fun getPlatformUserId(): String = activePlatformUserId
 
@@ -1423,6 +1426,7 @@ class DerivConnectionService : Service() {
                             (position.auditStage1Text + " · BASKET EXIT BEFORE BUY").trim(' ', '·')
                     }
                     recordDirectionLockIfBasketClosed(position)
+                    maybeImmediateReentryAfterQuickClose(position)
                     savePositions()
                     return
                 }
@@ -1555,6 +1559,9 @@ class DerivConnectionService : Service() {
                 position.status = "OPEN"
                 position.openedAtEpoch = buy.optLong("purchase_time", System.currentTimeMillis() / 1000L)
                 position.executionEpoch = position.openedAtEpoch
+                if (position.role == "ORIGINAL" && position.reentryAnchorEpoch <= 0L) {
+                    position.reentryAnchorEpoch = position.executionEpoch
+                }
                 savePositions()
                 subscribePosition(position.contractId)
                 notifyTradeExecuted(position)
@@ -1585,6 +1592,7 @@ class DerivConnectionService : Service() {
                     closingPosition.closedAt = System.currentTimeMillis() / 1000L
                     recordDirectionLockIfBasketClosed(closingPosition)
                     notifyTradeClosed(closingPosition)
+                    maybeImmediateReentryAfterQuickClose(closingPosition)
                 }
                 savePositions()
                 m15CandlesByIndex[closingPosition.symbol]?.let { evaluateOrderBlockTouchState(closingPosition.symbol, it) }
@@ -1775,6 +1783,7 @@ class DerivConnectionService : Service() {
                 ?: (System.currentTimeMillis() / 1000L)
             recordDirectionLockIfBasketClosed(position)
             notifyTradeClosed(position)
+            maybeImmediateReentryAfterQuickClose(position)
             savePositions()
             m15CandlesByIndex[position.symbol]?.let { evaluateOrderBlockTouchState(position.symbol, it) }
             latestPrices[position.symbol]?.let { evaluateOriginalEntries(position.symbol, it) }
@@ -2453,6 +2462,113 @@ class DerivConnectionService : Service() {
         if (lockUntil > tradePrefs.getLong(key, 0L)) {
             tradePrefs.edit().putLong(key, lockUntil).commit()
         }
+    }
+
+    private fun maybeImmediateReentryAfterQuickClose(closedPosition: Position) {
+        val parentId = basketParentId(closedPosition)
+        val original = if (closedPosition.role == "ORIGINAL") {
+            closedPosition
+        } else {
+            positions.values.firstOrNull { candidate ->
+                candidate.role == "ORIGINAL" &&
+                    basketParentId(candidate) == parentId
+            }
+        } ?: return
+
+        if (original.status != "CLOSED" || original.contractId <= 0L ||
+            original.reentryTriggered || !autoTradingEnabled || !accountConnected
+        ) return
+        if (original.contractType.isNotBlank() && original.contractType != "ONETOUCH") return
+
+        val siblings = positions.values.filter { sibling ->
+            sibling.symbol == original.symbol &&
+                basketParentId(sibling) == parentId &&
+                isBasketLeg(sibling) &&
+                !sibling.status.startsWith("ERROR")
+        }
+        if (siblings.isEmpty() || siblings.any { it.status != "CLOSED" }) return
+
+        val basketClosedAt = siblings
+            .filter { it.contractId > 0L }
+            .maxOfOrNull { it.closedAt } ?: return
+        val anchorEpoch = original.reentryAnchorEpoch.takeIf { it > 0L }
+            ?: original.executionEpoch.takeIf { it > 0L }
+            ?: original.openedAtEpoch
+        val cutoffEpoch = anchorEpoch + 3600L
+        if (anchorEpoch <= 0L || basketClosedAt <= anchorEpoch ||
+            basketClosedAt >= cutoffEpoch
+        ) return
+
+        // One immediate attempt for this basket close. The new original keeps
+        // the same anchor, so it can re-enter again only before the original
+        // execution + 60 minutes cutoff.
+        original.reentryTriggered = true
+        if (original.reentryAnchorEpoch <= 0L) {
+            original.reentryAnchorEpoch = anchorEpoch
+        }
+        if (!canOpenNewTradeByPolicy()) {
+            savePositions()
+            return
+        }
+
+        val direction = lockedSetupDirection(original) ?: run {
+            savePositions()
+            return
+        }
+        val stake = roundStake(
+            if (dailyCapital > 0.0) dailyCapital * 0.01 else original.initialStake
+        )
+        if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) {
+            savePositions()
+            return
+        }
+
+        val nextCount = original.reentryCount + 1
+        val today = utcDayKey(basketClosedAt)
+        val reentryOriginalId = "SMC-REENTRY-$today-${original.symbol}-${UUID.randomUUID()}"
+        val baseSetupKey = original.setupKey.ifBlank { parentId }
+        val submitted = openPosition(
+            symbol = original.symbol,
+            direction = direction,
+            role = "ORIGINAL",
+            stake = stake,
+            originalId = reentryOriginalId,
+            entryMssDirection = original.entryMssDirection,
+            entryMssCloseEpoch = original.entryMssCloseEpoch,
+            entryChochDirection = original.entryChochDirection,
+            entryChochCloseEpoch = original.entryChochCloseEpoch,
+            entryMssPrice = original.entryMssPrice,
+            entryChochPrice = original.entryChochPrice,
+            entryLastCandleClosePrice = latestPrices[original.symbol]
+                ?: original.entryLastCandleClosePrice,
+            entryLastCandleCloseEpoch = basketClosedAt,
+            engineType = "SMC_DIRECTIONAL_REENTRY_$nextCount",
+            setupKey = "$baseSetupKey|REENTRY|$nextCount|$basketClosedAt"
+        )
+        if (!submitted) {
+            savePositions()
+            return
+        }
+
+        positions.values.firstOrNull { it.originalId == reentryOriginalId }?.apply {
+            initialStake = stake
+            originalSignalDirection = direction
+            reentryAnchorEpoch = anchorEpoch
+            reentryCount = nextCount
+            auditStage1Text = original.auditStage1Text
+            auditStage2Text = original.auditStage2Text
+            auditStage3Text = original.auditStage3Text
+            auditStage4Text = original.auditStage4Text
+            auditStage5Text = original.auditStage5Text
+            val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+            auditStage6Text = (original.auditStage6Text +
+                " · IMMEDIATE RE-ENTRY $nextCount" +
+                " · PREVIOUS BASKET CLOSED ${fmt.format(Date(basketClosedAt * 1000L))}" +
+                " · INITIAL EXECUTION ${fmt.format(Date(anchorEpoch * 1000L))}" +
+                " · CUTOFF ${fmt.format(Date(cutoffEpoch * 1000L))}" +
+                " · NO FRESH TRIGGER").trim(' ', '·')
+        }
+        savePositions()
     }
 
     private fun directionLockUntilEpoch(symbol: String, direction: String): Long {
@@ -4200,6 +4316,7 @@ class DerivConnectionService : Service() {
                     (position.auditStage1Text + " · BASKET EXIT BEFORE BUY").trim(' ', '·')
             }
             recordDirectionLockIfBasketClosed(position)
+            maybeImmediateReentryAfterQuickClose(position)
             savePositions()
             return
         }
@@ -4697,7 +4814,10 @@ class DerivConnectionService : Service() {
                 .put("auditStage6Text", p.auditStage6Text)
                 .put("setupKey", p.setupKey)
                 .put("contractType", p.contractType)
-                .put("durationSeconds", p.durationSeconds))
+                .put("durationSeconds", p.durationSeconds)
+                .put("reentryAnchorEpoch", p.reentryAnchorEpoch)
+                .put("reentryCount", p.reentryCount)
+                .put("reentryTriggered", p.reentryTriggered))
         }
         tradePrefs.edit()
             .putString("positions", array.toString())
@@ -4768,6 +4888,9 @@ auditStage6Text = o.optString("auditStage6Text", "")
 setupKey = o.optString("setupKey", "")
 contractType = o.optString("contractType", "")
 durationSeconds = o.optLong("durationSeconds", 0L)
+reentryAnchorEpoch = o.optLong("reentryAnchorEpoch", 0L)
+reentryCount = o.optInt("reentryCount", 0)
+reentryTriggered = o.optBoolean("reentryTriggered", false)
 }
 val auditDirection = when {
     p.auditStage6Text.contains("BEARISH TOUCH BARRIER -") || p.auditStage5Text.contains("BEARISH TOUCH BARRIER -") -> "FALL"
