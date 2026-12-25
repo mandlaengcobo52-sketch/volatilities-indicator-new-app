@@ -2083,10 +2083,20 @@ render()
             // from the active pool, because that can draw a different zone
             // from the setup shown in the pipeline. The full active lists
             // remain available in the collapsible sections.
-            val bullOb = svc?.bullishOrderBlocks?.get(symbol)
-                ?.takeIf { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
-            val bearOb = svc?.bearishOrderBlocks?.get(symbol)
-                ?.takeIf { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
+            fun hasQualifyingFvg(ob: OrderBlockState): Boolean {
+                val obWidth = ob.high - ob.low
+                val fvgWidth = ob.poiFvgHigh - ob.poiFvgLow
+                if (ob.consumed || ob.invalidated || obWidth <= 0.0 || ob.poiFvgLow <= 0.0 ||
+                    fvgWidth < obWidth * 0.10 || ob.poiFvgEpoch <= 0L
+                ) return false
+                return if (ob.direction == "RISE") {
+                    ob.poiFvgLow <= ob.high && ob.poiFvgHigh >= ob.low
+                } else {
+                    ob.poiFvgHigh >= ob.low && ob.poiFvgLow <= ob.high
+                }
+            }
+            val bullOb = svc?.bullishOrderBlocks?.get(symbol)?.takeIf { hasQualifyingFvg(it) }
+            val bearOb = svc?.bearishOrderBlocks?.get(symbol)?.takeIf { hasQualifyingFvg(it) }
             val activeObs = listOfNotNull(bullOb, bearOb)
             val identifiedM15Obs = activeObs.filter { ob ->
                 val h1End = if (ob.touchedEpoch > 0L) {
@@ -2605,7 +2615,7 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB + FVG only · OB NO FVG removed → FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → next candle close beyond first close") {})
+sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB + FVG only · OB NO FVG removed → FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → execution · no second candle") {})
 sCard.addView(settingRow("Profit Protection", "ON · Original 4% · 6H · One scale 4% only at original +50% · Expires with original · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Basket floor closes both · Same index + same direction locked 3H after basket close · Opposite direction allowed") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
@@ -3942,4 +3952,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
