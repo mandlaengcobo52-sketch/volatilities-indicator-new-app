@@ -1500,10 +1500,29 @@ render()
         val openPl = positions.values.filter { it.status == "OPEN" || it.status == "CLOSING" }.sumOf { it.profit }
         val closedPl = positions.values.filter { it.status == "CLOSED" }.sumOf { it.profit }
         val totalPl = openPl + closedPl
-        homePlSummaryView?.apply {
-            text = "OPEN TRADE P/L: ${formatSignedMoney(openPl)}\nCLOSED TRADE P/L: ${formatSignedMoney(closedPl)}\nTOTAL TRADE P/L: ${formatSignedMoney(totalPl)}"
-            setTextColor(if (totalPl >= 0) green else red)
+                val plLines = listOf(
+            "OPEN TRADE P/L: ${formatSignedMoney(openPl)}" to openPl,
+            "CLOSED TRADE P/L: ${formatSignedMoney(closedPl)}" to closedPl,
+            "TOTAL TRADE P/L: ${formatSignedMoney(totalPl)}" to totalPl
+        )
+        val plSummary = android.text.SpannableStringBuilder()
+        plLines.forEachIndexed { index, (line, value) ->
+            if (index > 0) plSummary.append("\n")
+            val start = plSummary.length
+            plSummary.append(line)
+            val plLineColor = when {
+                value < 0.0 -> red
+                value > 0.0 -> green
+                else -> muted
+            }
+            plSummary.setSpan(
+                android.text.style.ForegroundColorSpan(plLineColor),
+                start,
+                plSummary.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
         }
+        homePlSummaryView?.text = plSummary
     }
     private fun updateIndexCardLive(symbol: String, forceHeavy: Boolean = false) {
         val price = latestPrices[symbol]
