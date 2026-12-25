@@ -2570,7 +2570,7 @@ render()
                     candidate.role == "ORIGINAL" &&
                         candidate.originalId.ifBlank { candidate.localId } == p.originalId
                 }
-            val triggerLabel = "+50.0%"
+            val triggerLabel = "+5.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (!p.canSell) {
@@ -2590,7 +2590,7 @@ render()
                 } else {
                     setTextColor(yellow)
                     text = if (p.role == "ORIGINAL") {
-                        "Profit Protection: ON · Waiting original $triggerLabel · Scale opens + Basket floor +30.0%"
+                        "Profit Protection: ON · Waiting original peak $triggerLabel early floor · Floor peak-5 cap +30.0% · Scale at +50.0%"
                     } else {
                         "Basket Protection: ON · Waiting basket +50.0% · Floor +30.0%"
                     }
@@ -2616,7 +2616,7 @@ render()
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB + FVG only · OB NO FVG removed → FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → execution · no second candle") {})
-sCard.addView(settingRow("Profit Protection", "ON · Original 4% · 6H · One scale 4% only at original +50% · Expires with original · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Basket floor closes both · Same index + same direction locked 3H after basket close · Opposite direction allowed") {})
+sCard.addView(settingRow("Profit Protection", "ON · Original 1% · 6H · No stop loss · Early floor peak +5%, floor peak-5 cap +30% · One scale 1% only at original +50% · Expires with original · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Basket floor closes both · Same index + same direction locked 3H after basket close · Opposite direction allowed") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
