@@ -179,14 +179,12 @@ class DerivConnectionService : Service() {
     private val lastM15EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val entryCandleRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    // Two equal sequences, neither prioritised and neither superseding
-    // the other. Whichever completes its pink trigger first executes.
-    // Normal: H1 liquidity sweep -> H1 CHoCH -> 1H OB + FVG -> FVG
+    // Leg 1: H1 liquidity sweep -> H1 CHoCH -> 1H OB + FVG -> FVG
     // mitigation -> pink 15M OB -> first later 15M candle taps pink and
-    // closes beyond it -> execution.
-    // OB-to-OB: opposite 1H OB+FVG mitigated -> delivery to opposing
-    // fresh 1H OB+FVG -> that FVG mitigated -> same pink trigger.
-    // No second candle. OB with no qualifying H1 FVG is rejected.
+    // closes beyond it -> execution. No second candle.
+    // Leg 2: independent 24H Touch from the latest bullish/bearish
+    // OB+FVG zones existing at the start of the UTC day.
+    // Leg 3: independent 24H Rise/Fall opened with Leg 1.
     @Volatile private var lastPositionsSaveAt = 0L
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
     val originalTriggered = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -286,6 +284,9 @@ class DerivConnectionService : Service() {
         val fvgHigh: Double,
         val fvgEpoch: Long
     )
+
+    private val leg2ZonesByIndex = ConcurrentHashMap<String, List<ObFvgZone>>()
+    private val leg2ZoneDayByIndex = ConcurrentHashMap<String, Long>()
 
     data class LiquiditySweepState(
         val direction: String,
@@ -462,6 +463,7 @@ class DerivConnectionService : Service() {
         if (enabled && accountConnected) {
             indexes.forEach { sym ->
                 m15CandlesByIndex[sym]?.let { evaluateOrderBlockTouchState(sym, it) }
+                evaluateLeg2Entries(sym)
                 latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
             }
         }
@@ -482,6 +484,8 @@ class DerivConnectionService : Service() {
         subscribedContracts.clear()
         oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
         positions.clear()
+        leg2ZonesByIndex.clear()
+        leg2ZoneDayByIndex.clear()
         originalTriggered.clear()
         consumedEngineSignals.clear()
         consumedEngineSignals.addAll(tradePrefs.getStringSet("consumed_engine_signals", emptySet()) ?: emptySet())
@@ -538,7 +542,10 @@ class DerivConnectionService : Service() {
                 client.requestOpenTrades()
                 m15CandlesByIndex.forEach { (symbol, candles) -> evaluateOrderBlockTouchState(symbol, candles) }
                 if (autoTradingEnabled) {
-                    indexes.forEach { sym -> latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) } }
+                    indexes.forEach { sym ->
+                        evaluateLeg2Entries(sym)
+                        latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
+                    }
                 }
                 val connectedNotifyKey = "$accountId|$connectedMode"
                 if (oauthPrefs.getString("last_connected_notification_key", "") != connectedNotifyKey &&
@@ -584,6 +591,9 @@ class DerivConnectionService : Service() {
                     editor.apply()
                 } else if (dailyCapital <= 0.0) {
                     dailyCapital = prefDouble("daily_capital", balance)
+                }
+                if (autoTradingEnabled && accountConnected) {
+                    indexes.forEach { sym -> evaluateLeg2Entries(sym) }
                 }
                 activityCallback?.onBalance(balance, accountCurrency)
             }
@@ -773,17 +783,16 @@ class DerivConnectionService : Service() {
         val running = runningPos != null
         // The pipeline must describe one setup only: the selected OB and
         // that OB's own sweep/CHoCH. Do not mix in a different sweep.
-        val obToOb = ob?.setupMode == "OB_TO_OB"
-        val sweepLevel = if (obToOb) 0.0 else ob?.h1SweepPrice?.takeIf { it > 0.0 }
+        val sweepLevel = ob?.h1SweepPrice?.takeIf { it > 0.0 }
             ?: (if (direction == "RISE") bullishSweepLevel[symbol] else bearishSweepLevel[symbol])
             ?: 0.0
-        val sweepEpoch = if (obToOb) 0L else ob?.h1SweepEpoch?.takeIf { it > 0L }
+        val sweepEpoch = ob?.h1SweepEpoch?.takeIf { it > 0L }
             ?: (if (direction == "RISE") bullishSweepTime[symbol] else bearishSweepTime[symbol])
             ?: 0L
-        val chochLevel = if (obToOb) 0.0 else ob?.h1ChochPrice?.takeIf { it > 0.0 }
+        val chochLevel = ob?.h1ChochPrice?.takeIf { it > 0.0 }
             ?: (if (direction == "RISE") bullishChochLevel[symbol] else bearishChochLevel[symbol])
             ?: 0.0
-        val chochEpoch = if (obToOb) 0L else ob?.h1ChochEpoch?.takeIf { it > 0L }
+        val chochEpoch = ob?.h1ChochEpoch?.takeIf { it > 0L }
             ?: (if (direction == "RISE") bullishChochTime[symbol] else bearishChochTime[symbol])
             ?: 0L
         val nowSec = System.currentTimeMillis() / 1000L
@@ -805,7 +814,7 @@ class DerivConnectionService : Service() {
             .put("delivery_epoch", ob?.deliveryEpoch ?: 0L)
             .put("running", running)
             .put("stage1", running || ob != null || (sweepLevel > 0.0 && sweepEpoch > 0L))
-            .put("stage2", running || (ob != null && (!obToOb || ob.deliveryEpoch > 0L)) || (chochLevel > 0.0 && chochEpoch > 0L))
+            .put("stage2", running || ob != null || (chochLevel > 0.0 && chochEpoch > 0L))
             .put("stage3", running || ob != null)
             .put("stage4", running || (ob != null && (poiEpisodeActive(symbol, ob, nowSec) || hasValidM15OrderBlock(ob))))
             .put("stage5", running || (ob != null && hasValidM15OrderBlock(ob) && !m15ExecutionMissed(ob, nowSec)))
@@ -857,7 +866,6 @@ class DerivConnectionService : Service() {
                     ob != null && poiEpisodeActive(symbol, ob, nowSec) -> "H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
                     ob != null && poiMustLeaveFirst(symbol, ob, nowSec) -> "WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
                     ob != null && ob.touched -> "WAITING PRICE TO RETURN TO H1 FVG"
-                    ob != null && obToOb -> "OB-TO-OB · OPPOSITE OB MITIGATED · WAITING DELIVERY TO THIS OB+FVG"
                     ob != null -> "OB + FVG · WAITING PRICE TO MITIGATE H1 FVG"
                     else -> "WAITING"
                 }
@@ -1864,6 +1872,9 @@ class DerivConnectionService : Service() {
     //   protects +50%, +80% protects +60%. At +85% basket peak it
     //   protects +85%, then +95%, +105%, and every further +10%
     //   reached. If basket profit falls to the floor, both legs close.
+    // Leg 2 and Leg 3 are independent: protection arms at +50%.
+    // Leg 2 floor is peak - 30. Leg 3 floor is peak - 10.
+    // Both close at +92%. They never close with the Leg 1 basket.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
@@ -1879,6 +1890,12 @@ class DerivConnectionService : Service() {
             if (peakPercent < 30.0) return 0.0
             val completedSteps = floor((peakPercent - 30.0) / 10.0).toInt().coerceAtLeast(0)
             return 20.0 + (completedSteps * 10.0)
+        }
+        if (role.startsWith("LEG_2")) {
+            return if (peakPercent < 50.0) 0.0 else peakPercent - 30.0
+        }
+        if (role.startsWith("LEG_3")) {
+            return if (peakPercent < 50.0) 0.0 else peakPercent - 10.0
         }
         if (role != "ORIGINAL" || peakPercent < 5.0) return 0.0
         return minOf(30.0, peakPercent - 5.0)
@@ -1941,7 +1958,10 @@ class DerivConnectionService : Service() {
                     !sibling.status.startsWith("ERROR") && (
                         (sibling.originalId == parentOriginalId &&
                             sibling.role.startsWith("SCALE_")) ||
-                        (sibling.symbol == original.symbol &&
+                        ((sibling.role.startsWith("SCALE_") ||
+                            sibling.role.startsWith("RELAY_") ||
+                            sibling.role == "EXISTING") &&
+                            sibling.symbol == original.symbol &&
                             sibling.direction == original.direction &&
                             sibling.expiryEpoch > 0L && original.expiryEpoch > 0L &&
                             kotlin.math.abs(sibling.expiryEpoch - original.expiryEpoch) <= 60L)
@@ -2136,8 +2156,11 @@ class DerivConnectionService : Service() {
         if (!currentPercent.isFinite()) return
 
         val isEndsOutside = isEndsOutsidePosition(position)
-        val hardTpTriggerPct = 57.0
-        val hardTpFloorPct = 54.0
+        val isLeg2 = position.role.startsWith("LEG_2")
+        val isLeg3 = position.role.startsWith("LEG_3")
+        val isIndependentLeg = isLeg2 || isLeg3
+        val hardTpTriggerPct = if (isIndependentLeg) 92.0 else 57.0
+        val hardTpFloorPct = if (isIndependentLeg) 92.0 else 54.0
         val wasActivated = position.trailingActivated
         val oldPeakPercent = position.trailingPeakPercent
         val oldStopPercent = position.trailingStopPercent
@@ -2151,7 +2174,8 @@ class DerivConnectionService : Service() {
         // Otherwise a profit peak and reversal before sell becomes
         // available would lose the protection that was already earned.
         val earlyFloorApplies = !isEndsOutside && position.role == "ORIGINAL"
-        if ((isEndsOutside || earlyFloorApplies) &&
+        val legFloorApplies = !isEndsOutside && isIndependentLeg
+        if ((isEndsOutside || earlyFloorApplies || legFloorApplies) &&
             peakPercent >= trailingActivationPercent(position.role, isEndsOutside)
         ) {
             position.trailingActivated = true
@@ -2170,14 +2194,15 @@ class DerivConnectionService : Service() {
                 isEndsOutside
             )
         } else if (!isEndsOutside) {
-            // No individual floor for SCALE, and no ORIGINAL early floor
-            // before peak +5%. There is no stop loss below that peak.
+            // No individual floor for SCALE, no ORIGINAL early floor
+            // before peak +5%, and no Leg 2/Leg 3 floor before peak +50%.
+            // There is no stop loss below those peaks.
             position.trailingActivated = false
             position.trailingStopPercent = 0.0
         }
 
-        val hardExit = isEndsOutside && peakPercent >= hardTpTriggerPct &&
-            position.profit > 0.0
+        val hardExit = (isEndsOutside || isIndependentLeg) &&
+            peakPercent >= hardTpTriggerPct && position.profit > 0.0
         if (hardExit) {
             position.trailingActivated = true
             position.trailingPeakPercent = peakPercent
@@ -2191,7 +2216,11 @@ class DerivConnectionService : Service() {
             position.trailingActivated && peakPercent >= 5.0 &&
             currentPercent <= position.trailingStopPercent &&
             currentPercent < peakPercent
-        val floorExit = endsOutsideFloorExit || earlyFloorExit
+        val legFloorExit = legFloorApplies && position.trailingActivated &&
+            peakPercent >= 50.0 &&
+            currentPercent <= position.trailingStopPercent &&
+            currentPercent < peakPercent
+        val floorExit = endsOutsideFloorExit || earlyFloorExit || legFloorExit
 
         val basketOriginal = when {
             position.role == "ORIGINAL" -> position
@@ -2222,9 +2251,9 @@ class DerivConnectionService : Service() {
         if ((hardExit || floorExit) && !position.basketClosePending) {
             position.basketClosePending = true
             position.basketCloseAtMarket = false
-            if (!isEndsOutside && floorExit) {
-                // If one leg closes on its individual floor, the other
-                // leg closes too.
+            if (!isEndsOutside && floorExit && !isIndependentLeg) {
+                // If a Leg 1 basket leg closes on its individual floor,
+                // the other basket leg closes too. Leg 2/Leg 3 do not.
                 if (position.role == "ORIGINAL") {
                     closePyramidBasket(position)
                 } else if (position.role.startsWith("SCALE_")) {
@@ -2367,13 +2396,8 @@ class DerivConnectionService : Service() {
         return candle.high >= low - buffer && candle.low <= high + buffer
     }
 
-    private fun isObToOb(ob: OrderBlockState): Boolean = ob.setupMode == "OB_TO_OB"
-
-    private fun orderBlockKey(ob: OrderBlockState): String = if (isObToOb(ob)) {
-        "${ob.direction}|OB_TO_OB|${ob.originEpoch}|${ob.oppositeObOriginEpoch}|${ob.oppositeMitigationEpoch}"
-    } else {
+    private fun orderBlockKey(ob: OrderBlockState): String =
         "${ob.direction}|REVERSAL|${ob.h1SweepEpoch}"
-    }
 
     private fun volatilityForSymbol(symbol: String): Double = when (symbol) {
         "R_10", "1HZ10V" -> 10.0
@@ -2407,12 +2431,10 @@ class DerivConnectionService : Service() {
             ob.marketStructure.contains("CONTINUATION") ||
             nowSec - ob.identifiedEpoch !in 0L..activeSetupWindowSec
         ) return false
-        return when (ob.setupMode) {
-            "REVERSAL" -> ob.h1SweepEpoch > 0L &&
-                ob.h1ChochEpoch > ob.h1SweepEpoch &&
-                ob.identifiedEpoch >= ob.h1ChochEpoch
-            else -> false
-        }
+        return ob.setupMode == "REVERSAL" &&
+            ob.h1SweepEpoch > 0L &&
+            ob.h1ChochEpoch > ob.h1SweepEpoch &&
+            ob.identifiedEpoch >= ob.h1ChochEpoch
     }
 
     private fun h1TouchCandleEndEpoch(ob: OrderBlockState): Long {
@@ -2881,17 +2903,16 @@ class DerivConnectionService : Service() {
 
     private fun orderBlockStageText(symbol: String, ob: OrderBlockState, nowSec: Long): String {
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-        val pathWord = if (isObToOb(ob)) "OB-TO-OB " else ""
         return when {
-            m15ExecutionReady(ob, nowSec) -> "STAGE 6 $pathWord$dirWord POI TRIGGER CONFIRMED · EXECUTION READY WITHIN 15M GRACE"
+            m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord POI TRIGGER CONFIRMED · EXECUTION READY WITHIN 15M GRACE"
             m15ExecutionMissed(ob, nowSec) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
             hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-            hasValidM15OrderBlock(ob) && ob.m15FirstTriggerEpoch > 0L -> "STAGE 5 $pathWord$dirWord FIRST PINK TRIGGER CONFIRMED · EXECUTION NOT READY"
-            hasValidM15OrderBlock(ob) -> "STAGE 5 $pathWord$dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED · WAITING FIRST 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
-            poiEpisodeActive(symbol, ob, nowSec) -> "STAGE 4 $pathWord$dirWord H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
-            ob.touched && poiMustLeaveFirst(symbol, ob, nowSec) -> "STAGE 4 $pathWord$dirWord · WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
-            ob.touched -> "STAGE 4 $pathWord$dirWord · WAITING PRICE TO RETURN TO H1 FVG"
-            else -> if (isObToOb(ob)) "STAGE 3 OB-TO-OB $dirWord · OPPOSITE OB MITIGATED · WAITING DELIVERY TO THIS OB+FVG" else "STAGE 3 $dirWord 1H OB + FVG IDENTIFIED · WAITING PRICE TO MITIGATE H1 FVG"
+            hasValidM15OrderBlock(ob) && ob.m15FirstTriggerEpoch > 0L -> "STAGE 5 $dirWord FIRST PINK TRIGGER CONFIRMED · EXECUTION NOT READY"
+            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED · WAITING FIRST 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
+            poiEpisodeActive(symbol, ob, nowSec) -> "STAGE 4 $dirWord H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
+            ob.touched && poiMustLeaveFirst(symbol, ob, nowSec) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
+            ob.touched -> "STAGE 4 $dirWord · WAITING PRICE TO RETURN TO H1 FVG"
+            else -> "STAGE 3 $dirWord 1H OB + FVG IDENTIFIED · WAITING PRICE TO MITIGATE H1 FVG"
         }
     }
 
@@ -2916,9 +2937,7 @@ class DerivConnectionService : Service() {
         nowSec: Long,
         setupMode: String? = null
     ): OrderBlockState? {
-        // Newest-origin valid OB governs within its own path and side.
-        // Normal and OB-to-OB primaries are selected separately so
-        // neither path hides, prioritises or supersedes the other.
+        // Newest-origin valid OB governs within its side.
         return list
             .filter {
                 isValidH1OrderBlock(it, nowSec) &&
@@ -4014,19 +4033,120 @@ class DerivConnectionService : Service() {
             }
 
 
+            // Leg 2 zone scan. Scan every H1 OB+FVG zone and keep, for
+            // each side, the latest zone that already existed at the
+            // start of the current UTC day and had not been closed
+            // through before that day started.
+            val obFvgZones = ArrayList<ObFvgZone>()
+            for (patternIndex in 2..closed.lastIndex) {
+                val firstCandle = closed[patternIndex - 2]
+                val thirdCandle = closed[patternIndex]
+                if (thirdCandle.low > firstCandle.high) {
+                    val fvgLow = firstCandle.high
+                    val fvgHigh = thirdCandle.low
+                    val originIndex = (patternIndex - 1 downTo maxOf(0, patternIndex - 4))
+                        .firstOrNull { idx ->
+                            val candidate = closed[idx]
+                            candidate.close < candidate.open &&
+                                fvgLow <= candidate.high && fvgHigh >= candidate.low &&
+                                fvgHigh - fvgLow >= (candidate.high - candidate.low) * 0.10
+                        }
+                    if (originIndex != null) {
+                        val origin = closed[originIndex]
+                        obFvgZones.add(
+                            ObFvgZone(
+                                direction = "RISE",
+                                low = origin.low,
+                                high = origin.high,
+                                originEpoch = origin.epoch,
+                                fvgLow = fvgLow,
+                                fvgHigh = fvgHigh,
+                                fvgEpoch = thirdCandle.epoch
+                            )
+                        )
+                    }
+                }
+                if (thirdCandle.high < firstCandle.low) {
+                    val fvgLow = thirdCandle.high
+                    val fvgHigh = firstCandle.low
+                    val originIndex = (patternIndex - 1 downTo maxOf(0, patternIndex - 4))
+                        .firstOrNull { idx ->
+                            val candidate = closed[idx]
+                            candidate.close > candidate.open &&
+                                fvgLow <= candidate.high && fvgHigh >= candidate.low &&
+                                fvgHigh - fvgLow >= (candidate.high - candidate.low) * 0.10
+                        }
+                    if (originIndex != null) {
+                        val origin = closed[originIndex]
+                        obFvgZones.add(
+                            ObFvgZone(
+                                direction = "FALL",
+                                low = origin.low,
+                                high = origin.high,
+                                originEpoch = origin.epoch,
+                                fvgLow = fvgLow,
+                                fvgHigh = fvgHigh,
+                                fvgEpoch = thirdCandle.epoch
+                            )
+                        )
+                    }
+                }
+            }
+            val dedupedZones = obFvgZones
+                .groupBy { "${it.direction}|${it.originEpoch}" }
+                .values
+                .mapNotNull { group ->
+                    group.minWithOrNull(
+                        compareBy<ObFvgZone> { zone ->
+                            if (zone.direction == "RISE") {
+                                kotlin.math.abs(zone.high - zone.fvgLow)
+                            } else {
+                                kotlin.math.abs(zone.fvgHigh - zone.low)
+                            }
+                        }.thenBy { it.fvgEpoch }
+                    )
+                }
+
+            fun zoneClosedThrough(
+                zone: ObFvgZone,
+                fromExclusiveEpoch: Long,
+                untilInclusiveEpoch: Long
+            ): Boolean = closed.any { candle ->
+                candle.epoch > fromExclusiveEpoch &&
+                    candle.epoch <= untilInclusiveEpoch &&
+                    if (zone.direction == "RISE") candle.close < zone.low
+                    else candle.close > zone.high
+            }
+
+            val utcDayStartEpoch = (nowSec / 86400L) * 86400L
+            val leg2Zones = listOf("RISE", "FALL").mapNotNull { zoneDirection ->
+                dedupedZones
+                    .filter { zone ->
+                        zone.direction == zoneDirection &&
+                            zone.originEpoch < utcDayStartEpoch &&
+                            zone.fvgEpoch < utcDayStartEpoch &&
+                            !zoneClosedThrough(
+                                zone,
+                                zone.fvgEpoch,
+                                utcDayStartEpoch - 3600L
+                            )
+                    }
+                    .maxWithOrNull(
+                        compareBy<ObFvgZone> { it.fvgEpoch }
+                            .thenBy { it.originEpoch }
+                    )
+            }
+            leg2ZonesByIndex[symbol] = leg2Zones
+            leg2ZoneDayByIndex[symbol] = utcDayStartEpoch
 
             // Preserve a still-valid restored OB if the current history page
             // does not rebuild it, provided it has not been closed through.
             existingByKey.values.forEach { existing ->
                 if (!isValidH1OrderBlock(existing, nowSec)) return@forEach
-                val setupStartEpoch = if (isObToOb(existing)) {
-                    existing.oppositeMitigationEpoch
-                } else {
-                    existing.h1SweepEpoch
-                }
+                val setupStartEpoch = existing.h1SweepEpoch
                 if (setupStartEpoch <= lastClosedTradeEpoch(symbol, existing.direction)) return@forEach
                 if (rebuiltObs.any { orderBlockKey(it) == orderBlockKey(existing) }) return@forEach
-                val sweepIndex = if (isObToOb(existing)) -1 else closed.indexOfFirst {
+                val sweepIndex = closed.indexOfFirst {
                     it.epoch == existing.h1SweepEpoch
                 }
                 val breakIndex = closed.indexOfFirst {
@@ -4065,7 +4185,7 @@ class DerivConnectionService : Service() {
                 }
                 if (!closedThrough) {
                     rebuiltObs.add(existing)
-                    if (!isObToOb(existing)) rebuiltSweeps.add(
+                    rebuiltSweeps.add(
                         LiquiditySweepState(
                             direction = existing.direction,
                             level = existing.h1SweepPrice,
@@ -4091,27 +4211,19 @@ class DerivConnectionService : Service() {
                 when {
                     closedThrough -> {
                         existing.invalidated = true
-                        if (!isObToOb(existing)) {
-                            invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
-                        }
+                        invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
                         reportInvalidation(
                             symbol,
-                            "$dirWord ${if (isObToOb(existing)) "OB-TO-OB " else ""}1H OB ${existing.low}-${existing.high}",
+                            "$dirWord 1H OB ${existing.low}-${existing.high}",
                             "H1 candle closed through the order block"
                         )
                     }
-                    nowSec - existing.identifiedEpoch > activeSetupWindowSec ||
-                        (isObToOb(existing) && existing.deliveryEpoch <= 0L &&
-                            nowSec - existing.oppositeMitigationEpoch > 7L * 24L * 3600L) -> {
+                    nowSec - existing.identifiedEpoch > activeSetupWindowSec -> {
                         existing.invalidated = true
                         reportInvalidation(
                             symbol,
-                            "$dirWord ${if (isObToOb(existing)) "OB-TO-OB " else ""}1H OB ${existing.low}-${existing.high}",
-                            if (isObToOb(existing) && existing.deliveryEpoch <= 0L) {
-                                "OB-to-OB delivery did not reach opposing OB+FVG within 7 days"
-                            } else {
-                                "Order Block expired after 30 days without execution"
-                            }
+                            "$dirWord 1H OB ${existing.low}-${existing.high}",
+                            "Order Block expired after 30 days without execution"
                         )
                     }
                 }
@@ -4129,6 +4241,7 @@ class DerivConnectionService : Service() {
             syncPrimaryOrderBlock(symbol)
             updateObStatus(symbol)
             saveOrderBlockState(symbol)
+            evaluateLeg2EntriesLocked(symbol)
         }
     }
 
@@ -4245,6 +4358,162 @@ class DerivConnectionService : Service() {
         }
     }
 
+
+    private fun evaluateLeg2Entries(symbol: String) {
+        synchronized(engineLock) { evaluateLeg2EntriesLocked(symbol) }
+    }
+
+    // Leg 2: independent 24H Touch. Uses only the latest bullish and
+    // bearish OB+FVG zones that existed at the start of the UTC day.
+    // Price must mitigate one of those zones today, then a later closed
+    // 1H candle must close beyond the inducement. Execution grace is
+    // 60 minutes after that trigger candle closes. One Leg 2 per index.
+    // It does not block Leg 1, SCALE_IN or Leg 3, and it does not close
+    // with them. No direction lock and no re-entry.
+    private fun evaluateLeg2EntriesLocked(symbol: String) {
+        if (!autoTradingEnabled || !accountConnected) return
+        val nowSec = System.currentTimeMillis() / 1000L
+        val utcDayStartEpoch = (nowSec / 86400L) * 86400L
+        if (leg2ZoneDayByIndex[symbol] != utcDayStartEpoch) return
+        val zones = leg2ZonesByIndex[symbol].orEmpty()
+        if (zones.isEmpty()) return
+        if (positions.values.any {
+                it.symbol == symbol && it.role.startsWith("LEG_2") &&
+                    it.status != "CLOSED" && !it.status.startsWith("ERROR")
+            }
+        ) return
+        if (!canOpenNewTradeByPolicy()) return
+        val stake = roundStake(dailyCapital * 0.01)
+        if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
+
+        val closed = candlesByIndex[symbol].orEmpty()
+            .sortedBy { it.epoch }
+            .filter { it.epoch + 3600L <= nowSec }
+        if (closed.size < 30) return
+        val (swingHighs, swingLows) = structuralSwings(closed, radius = 2)
+
+        var bestZone: ObFvgZone? = null
+        var bestMitigation: DerivApiClient.Candle? = null
+        var bestTrigger: DerivApiClient.Candle? = null
+        var bestInducementPrice = 0.0
+        var bestInducementEpoch = 0L
+        var bestSetupKey = ""
+
+        for (zone in zones) {
+            val unionLow = minOf(zone.low, zone.fvgLow)
+            val unionHigh = maxOf(zone.high, zone.fvgHigh)
+            for (mitigationIndex in closed.indices) {
+                val mitigation = closed[mitigationIndex]
+                if (mitigation.epoch < utcDayStartEpoch) continue
+                if (mitigation.epoch < zone.fvgEpoch + 3600L) continue
+                if (!candleOverlapsZone(mitigation, unionLow, unionHigh)) continue
+                val previous = closed.getOrNull(mitigationIndex - 1)
+                if (previous != null &&
+                    candleOverlapsZone(previous, unionLow, unionHigh)
+                ) continue
+
+                val closedThroughBeforeMitigation = closed.any { candle ->
+                    candle.epoch >= utcDayStartEpoch &&
+                        candle.epoch < mitigation.epoch &&
+                        if (zone.direction == "RISE") candle.close < zone.low
+                        else candle.close > zone.high
+                }
+                if (closedThroughBeforeMitigation) continue
+
+                val inducement = if (zone.direction == "RISE") {
+                    swingHighs.lastOrNull {
+                        it.first < mitigationIndex && it.second > zone.high
+                    }
+                } else {
+                    swingLows.lastOrNull {
+                        it.first < mitigationIndex && it.second < zone.low
+                    }
+                }
+                val inducementPrice = inducement?.second
+                    ?: if (zone.direction == "RISE") zone.high else zone.low
+                val inducementEpoch = inducement?.let { closed[it.first].epoch }
+                    ?: zone.originEpoch
+
+                var trigger: DerivApiClient.Candle? = null
+                for (idx in mitigationIndex + 1..closed.lastIndex) {
+                    val candle = closed[idx]
+                    val invalidated = if (zone.direction == "RISE") {
+                        candle.close < zone.low
+                    } else {
+                        candle.close > zone.high
+                    }
+                    if (invalidated) break
+                    val beyondInducement = if (zone.direction == "RISE") {
+                        candle.close > inducementPrice
+                    } else {
+                        candle.close < inducementPrice
+                    }
+                    if (beyondInducement) {
+                        trigger = candle
+                        break
+                    }
+                }
+                val triggerCandle = trigger ?: continue
+                val graceSec = nowSec - (triggerCandle.epoch + 3600L)
+                if (graceSec !in 0L..3600L) continue
+
+                val setupKey = "$symbol|LEG_2|${zone.direction}|$utcDayStartEpoch|" +
+                    "${zone.originEpoch}|${zone.fvgEpoch}|${mitigation.epoch}|" +
+                    "${triggerCandle.epoch}"
+                if (setupKey in consumedEngineSignals) continue
+                if (bestTrigger == null || triggerCandle.epoch < bestTrigger.epoch) {
+                    bestZone = zone
+                    bestMitigation = mitigation
+                    bestTrigger = triggerCandle
+                    bestInducementPrice = inducementPrice
+                    bestInducementEpoch = inducementEpoch
+                    bestSetupKey = setupKey
+                }
+            }
+        }
+
+        val zone = bestZone ?: return
+        val mitigation = bestMitigation ?: return
+        val trigger = bestTrigger ?: return
+        val today = utcDayKey(nowSec)
+        val originalId = "LEG2-$today-$symbol-${UUID.randomUUID()}"
+        val dirWord = if (zone.direction == "RISE") "BULLISH" else "BEARISH"
+        val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
+        fun ts(epoch: Long): String = if (epoch > 0L) fmt.format(Date(epoch * 1000L)) else "N/A"
+
+        val submitted = openPosition(
+            symbol = symbol,
+            direction = zone.direction,
+            role = "LEG_2_H1_TOUCH",
+            stake = stake,
+            originalId = originalId,
+            entryMssDirection = "LEG 2 $dirWord H1 OB+FVG",
+            entryMssCloseEpoch = zone.originEpoch,
+            entryChochDirection = zone.direction,
+            entryChochCloseEpoch = trigger.epoch,
+            entryMssPrice = bestInducementPrice,
+            entryChochPrice = trigger.close,
+            entryLastCandleClosePrice = latestPrices[symbol] ?: trigger.close,
+            entryLastCandleCloseEpoch = nowSec,
+            engineType = "LEG_2_H1_TOUCH_24H",
+            setupKey = bestSetupKey,
+            durationSecondsOverride = 86400L
+        )
+        if (!submitted) return
+        consumedEngineSignals.add(bestSetupKey)
+        positions.values.firstOrNull { it.originalId == originalId }?.apply {
+            initialStake = stake
+            originalSignalDirection = zone.direction
+            auditStage1Text = "LEG 2 · $dirWord LATEST OB+FVG EXISTING AT UTC DAY START · OB ${zone.low}-${zone.high} (origin ${ts(zone.originEpoch)}) · FVG ${zone.fvgLow}-${zone.fvgHigh} (${ts(zone.fvgEpoch)})"
+            auditStage2Text = "LEG 2 · ZONE MITIGATED TODAY · 1H CANDLE ${ts(mitigation.epoch)} · ${mitigation.low}-${mitigation.high}"
+            auditStage3Text = "LEG 2 · INDUCEMENT $bestInducementPrice (${ts(bestInducementEpoch)})"
+            auditStage4Text = "LEG 2 · LATER 1H CLOSE BEYOND INDUCEMENT · CLOSE ${trigger.close} (${ts(trigger.epoch)}) · 60M GRACE"
+            auditStage5Text = "LEG 2 · 24H TOUCH · 1% DAILY CAPITAL · INDEPENDENT"
+            auditStage6Text = "LEG 2 · PROTECTION ARMS +50% · FLOOR PEAK-30 · CLOSE +92%"
+        }
+        savePositions()
+    }
+
     private fun evaluateOriginalEntries(symbol: String, quote: Double) {
         synchronized(engineLock) { evaluateOriginalEntriesLocked(symbol, quote) }
     }
@@ -4258,10 +4527,9 @@ class DerivConnectionService : Service() {
         // first opposing 15M candle inside touch hour is the pink OB; a
         // later 15M candle must tap pink and close beyond it within
         // 180 minutes. Execution then has a 15-minute grace.
-        // No Ends Outside trade is submitted.
-        // Normal and OB-to-OB are equal. Neither prioritises or
-        // supersedes the other: the earliest completed pink trigger
-        // among both paths and both sides executes first.
+        // No Ends Outside trade is submitted. Leg 3 Rise/Fall is
+        // submitted at the same time as Leg 1 when no Leg 3 is running
+        // on this index. Leg 2 does not block this entry.
 
         val readyCandidates = activeList
     .filter { m15ExecutionReady(it, nowSec) }
@@ -4299,7 +4567,7 @@ class DerivConnectionService : Service() {
                 clearM15OrderBlock(ob, rememberExpired = true)
                 syncPrimaryOrderBlock(symbol)
                 val lockFmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
-                val lockStatus = "STAGE 6 ${if (isObToOb(ob)) "OB-TO-OB " else ""}$dirWord TRIGGER EXPIRED · " +
+                val lockStatus = "STAGE 6 $dirWord TRIGGER EXPIRED · " +
                     "SAME-DIRECTION LOCK 3H · ${indexLabel(symbol)} $dirWord LOCKED UNTIL " +
                     "${lockFmt.format(Date(directionLockUntil * 1000L))} · " +
                     "WAITING OTHER SIDE OR FRESH TRIGGER"
@@ -4312,7 +4580,9 @@ class DerivConnectionService : Service() {
 
             if (positions.values.any {
                     it.symbol == symbol && it.status != "CLOSED" &&
-                        !it.status.startsWith("ERROR")
+                        !it.status.startsWith("ERROR") &&
+                        (it.role == "ORIGINAL" || it.role.startsWith("SCALE_") ||
+                            it.role.startsWith("RELAY_") || it.role == "EXISTING")
                 }
             ) return
 
@@ -4323,7 +4593,14 @@ class DerivConnectionService : Service() {
 
             val today = utcDayKey(nowSec)
             val stake = roundStake(dailyCapital * 0.01)
-            if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
+            val leg3Occupied = positions.values.any {
+                it.symbol == symbol && it.role.startsWith("LEG_3") &&
+                    it.status != "CLOSED" && !it.status.startsWith("ERROR")
+            }
+            val requiredStake = if (leg3Occupied) stake else stake * 2.0
+            if (stake <= 0.0 ||
+                availableBalance + 0.000001 < requiredStake + reservedStake()
+            ) return
 
             val (weakScore, weakReasons) = weakSetupScore(symbol, ob, quote)
             if (weakScore >= 2) {
@@ -4333,7 +4610,7 @@ class DerivConnectionService : Service() {
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
                     it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
                 }
-                if (!isObToOb(ob)) {
+                if (true) {
                     freshChochDirection.remove(symbol)
                     freshChochEpoch.remove(symbol)
                     freshChochPrice.remove(symbol)
@@ -4343,7 +4620,7 @@ class DerivConnectionService : Service() {
                 fun rejectedTs(epoch: Long): String =
                     if (epoch > 0L) rejectedFmt.format(Date(epoch * 1000L)) else "N/A"
                 val rejectedStatus = "WEAK SETUP REJECTED · ${indexLabel(symbol)} · " +
-                    "${if (isObToOb(ob)) "OB-TO-OB " else ""}${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} · " +
+                    "${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} · " +
                     "${rejectedTs(nowSec)} · SCORE $weakScore · $weakReasons · " +
                     "1H OB origin ${rejectedTs(ob.originEpoch)}, identified ${rejectedTs(ob.identifiedEpoch)}, " +
                     "touched ${rejectedTs(ob.touchedEpoch)} · SCANNING NEXT SETUP"
@@ -4387,20 +4664,50 @@ class DerivConnectionService : Service() {
             positions.values.firstOrNull { it.originalId == originalId }?.apply {
                 initialStake = stake
                 originalSignalDirection = ob.direction
-                if (isObToOb(ob)) {
-                    val oppositeWord = if (ob.direction == "RISE") "BEARISH" else "BULLISH"
-                    auditStage1Text = "1. OB-TO-OB · $oppositeWord OPPOSITE 1H OB+FVG MITIGATED · OB ${ob.oppositeObLow}-${ob.oppositeObHigh} · FVG ${ob.oppositeFvgLow}-${ob.oppositeFvgHigh} @ ${ob.oppositeMitigationPrice} (${ts(ob.oppositeMitigationEpoch)}) · NO LIQUIDITY SWEEP REQUIRED"
-                    auditStage2Text = "2. OB-TO-OB DELIVERY TO $dirWord OB+FVG (${ts(ob.deliveryEpoch)}) · NO H1 CHoCH REQUIRED"
-                    auditStage3Text = "3. OB-TO-OB $dirWord 1H OB + FVG · OB ${ob.low}-${ob.high} · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (origin ${ts(ob.originEpoch)}, FVG ${ts(ob.poiFvgEpoch)}, pair armed ${ts(ob.identifiedEpoch)})"
-                    auditStage4Text = "4. OB-TO-OB $dirWord H1 FVG MITIGATED (${ts(ob.touchedEpoch)})"
-                } else {
-                    auditStage1Text = "1. $dirWord H1 LIQUIDITY SWEEP @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
-                    auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
-                    auditStage3Text = "3. $dirWord 1H OB + FVG IDENTIFIED · OB ${ob.low}-${ob.high} · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)}, FVG ${ts(ob.poiFvgEpoch)})"
-                    auditStage4Text = "4. $dirWord H1 FVG MITIGATED (${ts(ob.touchedEpoch)})"
+                auditStage1Text = "1. $dirWord H1 LIQUIDITY SWEEP @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
+                auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
+                auditStage3Text = "3. $dirWord 1H OB + FVG IDENTIFIED · OB ${ob.low}-${ob.high} · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)}, FVG ${ts(ob.poiFvgEpoch)})"
+                auditStage4Text = "4. $dirWord H1 FVG MITIGATED (${ts(ob.touchedEpoch)})"
+                auditStage5Text = "5. $dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)}, trigger by ${ts(m15TriggerDeadlineEpoch(ob))})"
+                auditStage6Text = "6. $dirWord FIRST-CANDLE PINK TRIGGER · ${ts(ob.m15FirstTriggerEpoch)} TAPPED PINK OB · CLOSE ${ob.m15FirstTriggerClose} ${if (ob.direction == "RISE") "ABOVE PINK HIGH ${ob.entryObHigh}" else "BELOW PINK LOW ${ob.entryObLow}"} · COMPLETED ${ts(ob.m15ConfirmationEpoch)} · NO SECOND CANDLE · WITHIN 180M WINDOW"
+            }
+
+            var leg3StatusText = if (leg3Occupied) {
+                " · LEG 3 ALREADY RUNNING"
+            } else {
+                " · LEG 3 BLOCKED"
+            }
+            if (!leg3Occupied) {
+                val leg3OriginalId = "LEG3-$today-$symbol-${UUID.randomUUID()}"
+                val leg3Submitted = openPosition(
+                    symbol = symbol,
+                    direction = ob.direction,
+                    role = "LEG_3_RISE_FALL",
+                    stake = stake,
+                    originalId = leg3OriginalId,
+                    entryMssDirection = ob.marketStructure,
+                    entryMssCloseEpoch = ob.originEpoch,
+                    entryChochDirection = ob.direction,
+                    entryChochCloseEpoch = ob.m15ObTouchEpoch,
+                    entryMssPrice = ob.low,
+                    entryChochPrice = if (ob.m15ObTouchPrice > 0.0) ob.m15ObTouchPrice else quote,
+                    entryLastCandleClosePrice = quote,
+                    entryLastCandleCloseEpoch = nowSec,
+                    engineType = "LEG_3_RISE_FALL_24H",
+                    setupKey = "$setupKey|LEG_3",
+                    durationSecondsOverride = 86400L
+                )
+                if (leg3Submitted) {
+                    leg3StatusText = " · LEG 3 EXECUTED"
+                    positions.values.firstOrNull { it.originalId == leg3OriginalId }?.apply {
+                        initialStake = stake
+                        originalSignalDirection = ob.direction
+                        auditStage1Text = "LEG 3 · OPENED WITH LEG 1 · $dirWord ${ob.direction}"
+                        auditStage2Text = "LEG 3 · 24H RISE/FALL · 1% DAILY CAPITAL · INDEPENDENT"
+                        auditStage3Text = "LEG 3 · PROTECTION ARMS +50% · FLOOR PEAK-10 · CLOSE +92%"
+                        auditStage4Text = "LEG 3 · DOES NOT CLOSE WITH LEG 1 BASKET · NO RE-ENTRY · NO DIRECTION LOCK"
+                    }
                 }
-                auditStage5Text = "5. ${if (isObToOb(ob)) "OB-TO-OB " else ""}$dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)}, trigger by ${ts(m15TriggerDeadlineEpoch(ob))})"
-                auditStage6Text = "6. ${if (isObToOb(ob)) "OB-TO-OB " else ""}$dirWord FIRST-CANDLE PINK TRIGGER · ${ts(ob.m15FirstTriggerEpoch)} TAPPED PINK OB · CLOSE ${ob.m15FirstTriggerClose} ${if (ob.direction == "RISE") "ABOVE PINK HIGH ${ob.entryObHigh}" else "BELOW PINK LOW ${ob.entryObLow}"} · COMPLETED ${ts(ob.m15ConfirmationEpoch)} · NO SECOND CANDLE · WITHIN 180M WINDOW"
             }
 
             ob.consumed = true
@@ -4409,13 +4716,13 @@ class DerivConnectionService : Service() {
             activeLiquiditySweepsByIndex[symbol]?.removeAll {
                 it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
             }
-            if (!isObToOb(ob)) {
+            if (true) {
                 freshChochDirection.remove(symbol)
                 freshChochEpoch.remove(symbol)
                 freshChochPrice.remove(symbol)
             }
             syncPrimaryOrderBlock(symbol)
-            obStatus[symbol] = "STAGE 6 ${if (isObToOb(ob)) "OB-TO-OB " else ""}$dirWord SMC EXECUTED (${ob.direction}) · SCANNING NEXT SETUP"
+            obStatus[symbol] = "STAGE 6 $dirWord SMC EXECUTED (${ob.direction})$leg3StatusText · SCANNING NEXT SETUP"
             saveOrderBlockState(symbol)
             savePositions()
             return
@@ -4423,8 +4730,10 @@ class DerivConnectionService : Service() {
     }
 
 
-    // New trades are ONETOUCH only. Legacy Ends Outside is unchanged.
+    // Leg 1 and Leg 2 are ONETOUCH. Leg 3 is Rise/Fall (CALL/PUT).
+    // Legacy Ends Outside is unchanged.
     private fun contractTypeFor(symbol: String, direction: String, role: String): String = when {
+        role.startsWith("LEG_3") -> if (direction == "RISE") "CALL" else "PUT"
         role == "ENDS_OUTSIDE" || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
         else -> "ONETOUCH"
     }
@@ -4627,8 +4936,17 @@ class DerivConnectionService : Service() {
                     it.status != "CLOSED" &&
                     !it.status.startsWith("ERROR") &&
                     it.status !in setOf("BUY FAILED", "PROPOSAL FAILED") &&
-                    (role == "ORIGINAL" || (it.role == role && it.direction == direction) ||
-                        (role.startsWith("SCALE_") && it.role == "EXISTING" && it.direction == direction))
+                    (when {
+                        role == "ORIGINAL" ->
+                            it.role == "ORIGINAL" || it.role.startsWith("SCALE_") ||
+                                it.role.startsWith("RELAY_") || it.role == "EXISTING"
+                        role.startsWith("LEG_2") -> it.role.startsWith("LEG_2")
+                        role.startsWith("LEG_3") -> it.role.startsWith("LEG_3")
+                        else ->
+                            (it.role == role && it.direction == direction) ||
+                                (role.startsWith("SCALE_") && it.role == "EXISTING" &&
+                                    it.direction == direction)
+                    })
             }
             val sameSetupBlocked = setupKey.isNotBlank() && positions.values.any {
                 it.setupKey == setupKey && (
