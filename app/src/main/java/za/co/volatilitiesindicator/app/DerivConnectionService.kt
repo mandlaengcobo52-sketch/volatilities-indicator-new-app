@@ -2982,7 +2982,7 @@ class DerivConnectionService : Service() {
             }
 
             val originalIdentifiedEpoch = pinkCandle.epoch + 900L
-            var currentPinkCandle = pinkCandle
+            var currentPinkCandle: DerivApiClient.Candle = pinkCandle
             var deadline = originalIdentifiedEpoch + m15ObWindowSec
             var pinkRelocated = false
             val inducementCandles = hourCandles.filter {
