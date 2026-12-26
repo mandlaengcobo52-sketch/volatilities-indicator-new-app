@@ -1739,7 +1739,7 @@ render()
         val liquiditySweepsExpanded = symbol in expandedLiquiditySweepLists
 
         fun obSignature(ob: OrderBlockState?): String = if (ob == null) "-" else listOf(
-            ob.direction, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
+            ob.direction, ob.setupMode, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
             ob.h1SweepPrice, ob.h1SweepEpoch, ob.h1ChochPrice, ob.h1ChochEpoch,
             ob.touched, ob.touchedEpoch, ob.entryObLow, ob.entryObHigh,
             ob.entryObEpoch, ob.entryObIdentifiedEpoch, ob.m15ObTouched,
@@ -1753,7 +1753,7 @@ render()
         ).joinToString(",")
         fun sweepSignature(sweep: LiquiditySweepState): String = listOf(
             sweep.direction, sweep.level, sweep.sweepEpoch, sweep.extremePrice,
-            sweep.chochPrice, sweep.chochEpoch, sweep.status
+            sweep.chochPrice, sweep.chochEpoch, sweep.status, sweep.mode
         ).joinToString(",")
 
         val bullReady = executionReady(bullOb) || retestReady(bullOb)
@@ -1859,7 +1859,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: DUAL-SIDED REVERSAL · EXECUTION 1 TOUCH 3% · EXECUTION 2 TOUCH 3% + RISE/FALL 3%"
+            "MODE: REVERSAL + CONTINUATION · NEAREST BUILDING · EXECUTION 1 TOUCH 3% · EXECUTION 2 TOUCH 3% + RISE/FALL 3%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2010,7 +2010,7 @@ render()
                             "15M OB not identified yet"
                         }
                         box.addView(text(
-                            "${index + 1}. $dirWord 1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}\n" +
+                            "${index + 1}. $dirWord ${ob.setupMode} 1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}\n" +
                                 "Origin ${formatDateTime(ob.originEpoch)} · Identified ${formatDateTime(ob.identifiedEpoch)}\n" +
                                 "Sweep ${formatPrice(symbol, ob.h1SweepPrice)} @ ${formatDateTime(ob.h1SweepEpoch)} · CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}\n" +
                                 "1H touch ${if (obMitigated(ob)) formatDateTime(ob.touchedEpoch) else "WAITING"} · $m15Text\n" +
@@ -2050,7 +2050,7 @@ render()
                             "Waiting H1 CHoCH"
                         }
                         box.addView(text(
-                            "${index + 1}. $dirWord SWEEP ${formatPrice(symbol, sweep.level)} @ ${formatDateTime(sweep.sweepEpoch)}\n" +
+                            "${index + 1}. $dirWord ${if (sweep.mode == "CONTINUATION") "CONTINUATION" else "SWEEP"} ${formatPrice(symbol, sweep.level)} @ ${formatDateTime(sweep.sweepEpoch)}\n" +
                                 "Extreme ${if (sweep.extremePrice > 0.0) formatPrice(symbol, sweep.extremePrice) else "N/A"} · $chochText\n" +
                                 sweep.status,
                             10.5f,
@@ -2281,7 +2281,8 @@ render()
                         sweepEpoch = it.h1SweepEpoch,
                         chochPrice = it.h1ChochPrice,
                         chochEpoch = it.h1ChochEpoch,
-                        status = "PIPELINE"
+                        status = "PIPELINE",
+                        mode = it.setupMode
                     )
                 }
             val bearSweep = bearOb
@@ -2293,7 +2294,8 @@ render()
                         sweepEpoch = it.h1SweepEpoch,
                         chochPrice = it.h1ChochPrice,
                         chochEpoch = it.h1ChochEpoch,
-                        status = "PIPELINE"
+                        status = "PIPELINE",
+                        mode = it.setupMode
                     )
                 }
             val activeSweeps = listOfNotNull(bullSweep, bearSweep)
@@ -2335,7 +2337,11 @@ render()
                 } else {
                     Color.rgb(244, 67, 54)
                 }
-                addChartLevel(ob.h1SweepPrice, ob.h1SweepEpoch, "$dir SWEEP", sweepOrange)
+                addChartLevel(
+                    ob.h1SweepPrice, ob.h1SweepEpoch,
+                    if (ob.setupMode == "CONTINUATION") "$dir CONTINUATION" else "$dir SWEEP",
+                    sweepOrange
+                )
                 addChartLevel(ob.h1ChochPrice, ob.h1ChochEpoch, "$dir H1 CHoCH", Color.rgb(33, 150, 243), false)
                 addChartLevel(ob.fvgHigh, ob.fvgEpoch, "$dir FVG HIGH", fvgBlue, false)
                 addChartLevel(ob.fvgLow, ob.fvgEpoch, "$dir FVG LOW", fvgBlue, false)
