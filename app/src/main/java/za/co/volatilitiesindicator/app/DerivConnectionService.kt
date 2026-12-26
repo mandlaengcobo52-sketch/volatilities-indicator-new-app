@@ -3365,15 +3365,41 @@ if (currentPercent > position.trailingPeakPercent) {
     private fun structureDirection(candles: List<DerivApiClient.Candle>): String {
         val (swingHighs, swingLows) = structuralSwings(candles, radius = 2)
         if (swingHighs.size < 2 || swingLows.size < 2) return ""
-        val lastHigh = swingHighs.last().second
-        val prevHigh = swingHighs[swingHighs.lastIndex - 1].second
-        val lastLow = swingLows.last().second
-        val prevLow = swingLows[swingLows.lastIndex - 1].second
-        return when {
-            lastHigh > prevHigh && lastLow > prevLow -> "BULLISH"
-            lastHigh < prevHigh && lastLow < prevLow -> "BEARISH"
-            else -> "RANGE"
+        // Direction persists. Higher high + higher low establishes
+        // BULLISH, lower high + lower low establishes BEARISH, and
+        // mixed swings keep the last established direction instead of
+        // erasing it back to RANGE. RANGE is only before any direction
+        // has been established.
+        var direction = "RANGE"
+        var prevHigh: Double? = null
+        var lastHigh: Double? = null
+        var prevLow: Double? = null
+        var lastLow: Double? = null
+        val highByIndex = swingHighs.toMap()
+        val lowByIndex = swingLows.toMap()
+        val swingIndexes = (highByIndex.keys + lowByIndex.keys).sorted()
+        for (index in swingIndexes) {
+            highByIndex[index]?.let { high ->
+                prevHigh = lastHigh
+                lastHigh = high
+            }
+            lowByIndex[index]?.let { low ->
+                prevLow = lastLow
+                lastLow = low
+            }
+            val ph = prevHigh
+            val lh = lastHigh
+            val pl = prevLow
+            val ll = lastLow
+            if (ph != null && lh != null && pl != null && ll != null) {
+                direction = when {
+                    lh > ph && ll > pl -> "BULLISH"
+                    lh < ph && ll < pl -> "BEARISH"
+                    else -> direction
+                }
+            }
         }
+        return direction
     }
 
     private fun aggregateH4(h1: List<DerivApiClient.Candle>): List<DerivApiClient.Candle> {
@@ -5486,4 +5512,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
