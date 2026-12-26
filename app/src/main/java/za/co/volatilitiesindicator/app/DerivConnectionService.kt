@@ -184,7 +184,8 @@ class DerivConnectionService : Service() {
     // closes beyond it -> execution. No second candle.
     // Leg 2: independent 24H Touch from the latest bullish/bearish
     // OB+FVG zones existing at the start of the UTC day.
-    // Leg 3: independent 24H Rise/Fall opened with Leg 1.
+    // Leg 1 is standalone. Leg 3: independent 24H Rise/Fall opened
+    // simultaneously with Leg 2 only, never with Leg 1.
     @Volatile private var lastPositionsSaveAt = 0L
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
     val originalTriggered = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -4368,8 +4369,10 @@ class DerivConnectionService : Service() {
     // Price must mitigate one of those zones today, then a later closed
     // 1H candle must close beyond the inducement. Execution grace is
     // 60 minutes after that trigger candle closes. One Leg 2 per index.
-    // It does not block Leg 1, SCALE_IN or Leg 3, and it does not close
-    // with them. No direction lock and no re-entry.
+    // Leg 3 Rise/Fall is submitted at the same time as Leg 2 when no
+    // Leg 3 is running on this index. Leg 1 is standalone and does not
+    // open Leg 3. Leg 2/Leg 3 do not close with the Leg 1 basket or
+    // with each other. No direction lock and no re-entry.
     private fun evaluateLeg2EntriesLocked(symbol: String) {
         if (!autoTradingEnabled || !accountConnected) return
         val nowSec = System.currentTimeMillis() / 1000L
@@ -4384,7 +4387,14 @@ class DerivConnectionService : Service() {
         ) return
         if (!canOpenNewTradeByPolicy()) return
         val stake = roundStake(dailyCapital * 0.01)
-        if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
+        val leg3Occupied = positions.values.any {
+            it.symbol == symbol && it.role.startsWith("LEG_3") &&
+                it.status != "CLOSED" && !it.status.startsWith("ERROR")
+        }
+        val requiredStake = if (leg3Occupied) stake else stake * 2.0
+        if (stake <= 0.0 ||
+            availableBalance + 0.000001 < requiredStake + reservedStake()
+        ) return
 
         val closed = candlesByIndex[symbol].orEmpty()
             .sortedBy { it.epoch }
@@ -4511,6 +4521,50 @@ class DerivConnectionService : Service() {
             auditStage5Text = "LEG 2 · 24H TOUCH · 1% DAILY CAPITAL · INDEPENDENT"
             auditStage6Text = "LEG 2 · PROTECTION ARMS +50% · FLOOR PEAK-30 · CLOSE +92%"
         }
+
+        // Leg 3 executes simultaneously with Leg 2 only. Leg 1 never
+        // opens Leg 3. If a Leg 3 is already running on this index,
+        // Leg 2 still executes and no second Leg 3 is opened.
+        var leg3StatusText = if (leg3Occupied) {
+            " · LEG 3 ALREADY RUNNING"
+        } else {
+            " · LEG 3 BLOCKED"
+        }
+        if (!leg3Occupied) {
+            val leg3OriginalId = "LEG3-$today-$symbol-${UUID.randomUUID()}"
+            val leg3Submitted = openPosition(
+                symbol = symbol,
+                direction = zone.direction,
+                role = "LEG_3_RISE_FALL",
+                stake = stake,
+                originalId = leg3OriginalId,
+                entryMssDirection = "LEG 2 $dirWord H1 OB+FVG",
+                entryMssCloseEpoch = zone.originEpoch,
+                entryChochDirection = zone.direction,
+                entryChochCloseEpoch = trigger.epoch,
+                entryMssPrice = bestInducementPrice,
+                entryChochPrice = trigger.close,
+                entryLastCandleClosePrice = latestPrices[symbol] ?: trigger.close,
+                entryLastCandleCloseEpoch = nowSec,
+                engineType = "LEG_3_RISE_FALL_24H",
+                setupKey = "$bestSetupKey|LEG_3",
+                durationSecondsOverride = 86400L
+            )
+            if (leg3Submitted) {
+                leg3StatusText = " · LEG 3 EXECUTED WITH LEG 2"
+                positions.values.firstOrNull { it.originalId == leg3OriginalId }?.apply {
+                    initialStake = stake
+                    originalSignalDirection = zone.direction
+                    auditStage1Text = "LEG 3 · OPENED WITH LEG 2 · $dirWord ${zone.direction}"
+                    auditStage2Text = "LEG 3 · 24H RISE/FALL · 1% DAILY CAPITAL · INDEPENDENT"
+                    auditStage3Text = "LEG 3 · PROTECTION ARMS +50% · FLOOR PEAK-10 · CLOSE +92%"
+                    auditStage4Text = "LEG 3 · DOES NOT CLOSE WITH LEG 1 BASKET OR LEG 2 · NO RE-ENTRY · NO DIRECTION LOCK"
+                }
+            }
+        }
+        positions.values.firstOrNull { it.originalId == originalId }?.apply {
+            auditStage6Text += leg3StatusText
+        }
         savePositions()
     }
 
@@ -4527,9 +4581,9 @@ class DerivConnectionService : Service() {
         // first opposing 15M candle inside touch hour is the pink OB; a
         // later 15M candle must tap pink and close beyond it within
         // 180 minutes. Execution then has a 15-minute grace.
-        // No Ends Outside trade is submitted. Leg 3 Rise/Fall is
-        // submitted at the same time as Leg 1 when no Leg 3 is running
-        // on this index. Leg 2 does not block this entry.
+        // No Ends Outside trade is submitted. Leg 1 is standalone:
+        // it never opens Leg 3. Leg 3 opens only with Leg 2.
+        // Leg 2/Leg 3 do not block this entry.
 
         val readyCandidates = activeList
     .filter { m15ExecutionReady(it, nowSec) }
@@ -4593,13 +4647,8 @@ class DerivConnectionService : Service() {
 
             val today = utcDayKey(nowSec)
             val stake = roundStake(dailyCapital * 0.01)
-            val leg3Occupied = positions.values.any {
-                it.symbol == symbol && it.role.startsWith("LEG_3") &&
-                    it.status != "CLOSED" && !it.status.startsWith("ERROR")
-            }
-            val requiredStake = if (leg3Occupied) stake else stake * 2.0
             if (stake <= 0.0 ||
-                availableBalance + 0.000001 < requiredStake + reservedStake()
+                availableBalance + 0.000001 < stake + reservedStake()
             ) return
 
             val (weakScore, weakReasons) = weakSetupScore(symbol, ob, quote)
@@ -4672,44 +4721,6 @@ class DerivConnectionService : Service() {
                 auditStage6Text = "6. $dirWord FIRST-CANDLE PINK TRIGGER · ${ts(ob.m15FirstTriggerEpoch)} TAPPED PINK OB · CLOSE ${ob.m15FirstTriggerClose} ${if (ob.direction == "RISE") "ABOVE PINK HIGH ${ob.entryObHigh}" else "BELOW PINK LOW ${ob.entryObLow}"} · COMPLETED ${ts(ob.m15ConfirmationEpoch)} · NO SECOND CANDLE · WITHIN 180M WINDOW"
             }
 
-            var leg3StatusText = if (leg3Occupied) {
-                " · LEG 3 ALREADY RUNNING"
-            } else {
-                " · LEG 3 BLOCKED"
-            }
-            if (!leg3Occupied) {
-                val leg3OriginalId = "LEG3-$today-$symbol-${UUID.randomUUID()}"
-                val leg3Submitted = openPosition(
-                    symbol = symbol,
-                    direction = ob.direction,
-                    role = "LEG_3_RISE_FALL",
-                    stake = stake,
-                    originalId = leg3OriginalId,
-                    entryMssDirection = ob.marketStructure,
-                    entryMssCloseEpoch = ob.originEpoch,
-                    entryChochDirection = ob.direction,
-                    entryChochCloseEpoch = ob.m15ObTouchEpoch,
-                    entryMssPrice = ob.low,
-                    entryChochPrice = if (ob.m15ObTouchPrice > 0.0) ob.m15ObTouchPrice else quote,
-                    entryLastCandleClosePrice = quote,
-                    entryLastCandleCloseEpoch = nowSec,
-                    engineType = "LEG_3_RISE_FALL_24H",
-                    setupKey = "$setupKey|LEG_3",
-                    durationSecondsOverride = 86400L
-                )
-                if (leg3Submitted) {
-                    leg3StatusText = " · LEG 3 EXECUTED"
-                    positions.values.firstOrNull { it.originalId == leg3OriginalId }?.apply {
-                        initialStake = stake
-                        originalSignalDirection = ob.direction
-                        auditStage1Text = "LEG 3 · OPENED WITH LEG 1 · $dirWord ${ob.direction}"
-                        auditStage2Text = "LEG 3 · 24H RISE/FALL · 1% DAILY CAPITAL · INDEPENDENT"
-                        auditStage3Text = "LEG 3 · PROTECTION ARMS +50% · FLOOR PEAK-10 · CLOSE +92%"
-                        auditStage4Text = "LEG 3 · DOES NOT CLOSE WITH LEG 1 BASKET · NO RE-ENTRY · NO DIRECTION LOCK"
-                    }
-                }
-            }
-
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
             activeList.remove(ob)
@@ -4722,7 +4733,7 @@ class DerivConnectionService : Service() {
                 freshChochPrice.remove(symbol)
             }
             syncPrimaryOrderBlock(symbol)
-            obStatus[symbol] = "STAGE 6 $dirWord SMC EXECUTED (${ob.direction})$leg3StatusText · SCANNING NEXT SETUP"
+            obStatus[symbol] = "STAGE 6 $dirWord SMC EXECUTED (${ob.direction}) · LEG 1 STANDALONE · SCANNING NEXT SETUP"
             saveOrderBlockState(symbol)
             savePositions()
             return
