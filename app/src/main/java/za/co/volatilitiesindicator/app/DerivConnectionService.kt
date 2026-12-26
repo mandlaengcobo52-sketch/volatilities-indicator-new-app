@@ -220,6 +220,8 @@ class DerivConnectionService : Service() {
         var entryObHigh: Double = 0.0,
         var entryObEpoch: Long = 0L,
         var entryObIdentifiedEpoch: Long = 0L,
+        var entryObDeadlineEpoch: Long = 0L,
+        var entryObRelocated: Boolean = false,
         var m15ObTouched: Boolean = false,
         var m15ObTouchEpoch: Long = 0L,
         var m15ObTouchPrice: Double = 0.0,
@@ -251,6 +253,8 @@ class DerivConnectionService : Service() {
         val touchCandle: DerivApiClient.Candle,
         val pinkCandle: DerivApiClient.Candle,
         val identifiedEpoch: Long,
+        val deadlineEpoch: Long,
+        val relocated: Boolean,
         val inducementPrice: Double,
         val inducementEpoch: Long,
         val inducementSweptEpoch: Long,
@@ -787,6 +791,8 @@ class DerivConnectionService : Service() {
             .put("m15_ob_high", ob?.entryObHigh ?: 0.0)
             .put("m15_ob_epoch", ob?.entryObEpoch ?: 0L)
             .put("m15_ob_identified_epoch", ob?.entryObIdentifiedEpoch ?: 0L)
+            .put("m15_ob_deadline_epoch", ob?.let { m15TriggerDeadlineEpoch(it) } ?: 0L)
+            .put("m15_ob_relocated", ob?.entryObRelocated ?: false)
             .put("m15_ob_touched", ob?.m15ObTouched ?: false)
             .put("m15_ob_touch_epoch", ob?.m15ObTouchEpoch ?: 0L)
             .put("h1_touch_candle_end_epoch", ob?.let { h1TouchCandleEndEpoch(it) } ?: 0L)
@@ -847,6 +853,8 @@ class DerivConnectionService : Service() {
                         .put("m15_ob_high", ob.entryObHigh)
                         .put("m15_ob_epoch", ob.entryObEpoch)
                         .put("m15_ob_identified_epoch", ob.entryObIdentifiedEpoch)
+                        .put("m15_ob_deadline_epoch", m15TriggerDeadlineEpoch(ob))
+                        .put("m15_ob_relocated", ob.entryObRelocated)
                         .put("m15_ob_touched", ob.m15ObTouched)
                         .put("m15_ob_touch_epoch", ob.m15ObTouchEpoch)
                         .put("h1_touch_candle_end_epoch", h1TouchCandleEndEpoch(ob))
@@ -2351,6 +2359,8 @@ class DerivConnectionService : Service() {
         ob.entryObHigh = 0.0
         ob.entryObEpoch = 0L
         ob.entryObIdentifiedEpoch = 0L
+        ob.entryObDeadlineEpoch = 0L
+        ob.entryObRelocated = false
         ob.m15ObTouched = false
         ob.m15ObTouchEpoch = 0L
         ob.m15ObTouchPrice = 0.0
@@ -2404,14 +2414,21 @@ class DerivConnectionService : Service() {
         return nearest / referencePrice * 100.0
     }
 
+    private fun m15TriggerDeadlineEpoch(ob: OrderBlockState): Long {
+        return if (ob.entryObDeadlineEpoch > 0L) {
+            ob.entryObDeadlineEpoch
+        } else {
+            ob.entryObIdentifiedEpoch + m15ObWindowSec
+        }
+    }
+
     private fun hasValidM15OrderBlock(ob: OrderBlockState): Boolean {
         val h1End = h1TouchCandleEndEpoch(ob)
-        val h1Start = h1End - 3600L
         return ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
             ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-            ob.entryObEpoch in h1Start until h1End &&
             ob.entryObEpoch >= (ob.touchedEpoch / 900L) * 900L &&
             ob.entryObIdentifiedEpoch == ob.entryObEpoch + 900L &&
+            m15TriggerDeadlineEpoch(ob) >= ob.entryObIdentifiedEpoch &&
             ob.poiInducementPrice > 0.0 && ob.poiInducementEpoch > 0L
     }
 
@@ -2419,7 +2436,7 @@ class DerivConnectionService : Service() {
         return if (ob.m15ConfirmationEpoch > 0L) {
             ob.m15ConfirmationEpoch + m15ExecutionGraceSec
         } else {
-            ob.entryObIdentifiedEpoch + m15ObWindowSec
+            m15TriggerDeadlineEpoch(ob)
         }
     }
 
@@ -2607,7 +2624,7 @@ class DerivConnectionService : Service() {
     }
 
     private fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
-        val windowEnd = ob.entryObIdentifiedEpoch + m15ObWindowSec
+        val windowEnd = m15TriggerDeadlineEpoch(ob)
         val firstCloseBeyondPink = if (ob.direction == "RISE") {
             ob.m15FirstTriggerClose > ob.entryObHigh
         } else {
@@ -2631,7 +2648,7 @@ class DerivConnectionService : Service() {
             val activeUntil = if (ob.m15ConfirmationEpoch > 0L) {
                 m15ExecutionDeadlineEpoch(ob)
             } else {
-                ob.entryObIdentifiedEpoch + m15ObWindowSec
+                m15TriggerDeadlineEpoch(ob)
             }
             if (nowSec <= activeUntil) return true
         }
@@ -2800,7 +2817,7 @@ class DerivConnectionService : Service() {
             m15ExecutionMissed(ob, nowSec) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
             hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
             hasValidM15OrderBlock(ob) && ob.m15FirstTriggerEpoch > 0L -> "STAGE 5 $dirWord FIRST PINK TRIGGER CONFIRMED · EXECUTION NOT READY"
-            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING FIRST 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
+            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED · WAITING FIRST 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
             poiEpisodeActive(symbol, ob, nowSec) -> "STAGE 4 $dirWord H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
             ob.touched && poiMustLeaveFirst(symbol, ob, nowSec) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
             ob.touched -> "STAGE 4 $dirWord · WAITING PRICE TO RETURN TO H1 FVG"
@@ -2853,6 +2870,8 @@ class DerivConnectionService : Service() {
         ob.entryObHigh = 0.0
         ob.entryObEpoch = 0L
         ob.entryObIdentifiedEpoch = 0L
+        ob.entryObDeadlineEpoch = 0L
+        ob.entryObRelocated = false
         ob.m15ObTouched = false
         ob.m15ObTouchEpoch = 0L
         ob.m15ObTouchPrice = 0.0
@@ -2892,10 +2911,14 @@ class DerivConnectionService : Service() {
         //    15M candle must tap the pink OB range and close beyond it:
         //    above pink high for bullish, below pink low for bearish.
         //    That first candle completes trigger. No second candle.
-        // 4) No inducement sweep or close-inside-POI is required.
-        //    A close beyond the near side of the POI can therefore be the
-        //    valid first trigger. A far-side 15M close before first-candle
-        //    trigger ends the attempt.
+        // 4) If price pushes beyond pink and forms 15M CHoCH against the
+        //    setup, pink relocates to the opposing CHoCH candle. The first
+        //    relocation gets a fresh 180-minute window. Further opposing
+        //    candles beyond relocated pink move the spot again without
+        //    resetting the deadline. An H1 close through the 1H OB still
+        //    invalidates the setup; a far-side 15M close inside the hour
+        //    does not end the attempt by itself.
+        // 5) No inducement sweep or close-inside-POI is required.
         // After a failed, missed, expired or grace-expired attempt, price
         // must leave the FVG and return before another attempt can form.
         var selected: PoiAttempt? = null
@@ -2958,8 +2981,10 @@ class DerivConnectionService : Service() {
                 break
             }
 
-            val identifiedEpoch = pinkCandle.epoch + 900L
-            val deadline = identifiedEpoch + m15ObWindowSec
+            val originalIdentifiedEpoch = pinkCandle.epoch + 900L
+            var currentPinkCandle = pinkCandle
+            var deadline = originalIdentifiedEpoch + m15ObWindowSec
+            var pinkRelocated = false
             val inducementCandles = hourCandles.filter {
                 it.epoch in touchCandle.epoch..pinkCandle.epoch
             }
@@ -2976,6 +3001,20 @@ class DerivConnectionService : Service() {
                 minOf(inducementCandle.high, ob.high)
             }
 
+            val pinkIndex = closed.indexOfFirst { it.epoch == pinkCandle.epoch }
+            val swingSearchStart = maxOf(1, pinkIndex - 12)
+            val m15SwingPrice = if (ob.direction == "RISE") {
+                (pinkIndex - 1 downTo swingSearchStart).firstOrNull { index ->
+                    closed[index].low < closed[index - 1].low &&
+                        closed[index].low < closed[index + 1].low
+                }?.let { closed[it].low } ?: pinkCandle.low
+            } else {
+                (pinkIndex - 1 downTo swingSearchStart).firstOrNull { index ->
+                    closed[index].high > closed[index - 1].high &&
+                        closed[index].high > closed[index + 1].high
+                }?.let { closed[it].high } ?: pinkCandle.high
+            }
+
             var firstTriggerCandle: DerivApiClient.Candle? = null
             var triggerCandle: DerivApiClient.Candle? = null
             var decisionEnd = 0L
@@ -2983,7 +3022,7 @@ class DerivConnectionService : Service() {
 
             for (index in closed.indices) {
                 val candle = closed[index]
-                if (candle.epoch < identifiedEpoch) continue
+                if (candle.epoch < originalIdentifiedEpoch) continue
                 val candleEnd = candle.epoch + 900L
                 if (candleEnd > deadline) break
 
@@ -2992,7 +3031,10 @@ class DerivConnectionService : Service() {
                 } else {
                     candle.close > ob.high
                 }
-                if (farSideClose) {
+                // The last 15M close of the hour is the H1 close. Only that
+                // far-side close invalidates here; an intra-hour far-side
+                // 15M close can still form CHoCH and relocate pink.
+                if (farSideClose && candleEnd % 3600L == 0L) {
                     decisionEnd = candleEnd
                     attemptEnded = true
                     break
@@ -3000,13 +3042,13 @@ class DerivConnectionService : Service() {
 
                 val tapsPink = candleOverlapsZone(
                     candle,
-                    pinkCandle.low,
-                    pinkCandle.high
+                    currentPinkCandle.low,
+                    currentPinkCandle.high
                 )
                 val closeBeyondPink = if (ob.direction == "RISE") {
-                    candle.close > pinkCandle.high
+                    candle.close > currentPinkCandle.high
                 } else {
-                    candle.close < pinkCandle.low
+                    candle.close < currentPinkCandle.low
                 }
                 if (tapsPink && closeBeyondPink) {
                     firstTriggerCandle = candle
@@ -3014,12 +3056,41 @@ class DerivConnectionService : Service() {
                     decisionEnd = candleEnd
                     break
                 }
+
+                val opposingPushCandle = if (ob.direction == "RISE") {
+                    candle.close < candle.open
+                } else {
+                    candle.close > candle.open
+                }
+                val chochRelocation = !pinkRelocated && opposingPushCandle &&
+                    (if (ob.direction == "RISE") {
+                        candle.close < m15SwingPrice &&
+                            candle.close < currentPinkCandle.low
+                    } else {
+                        candle.close > m15SwingPrice &&
+                            candle.close > currentPinkCandle.high
+                    })
+                val furtherRelocation = pinkRelocated && opposingPushCandle &&
+                    (if (ob.direction == "RISE") {
+                        candle.close < currentPinkCandle.low
+                    } else {
+                        candle.close > currentPinkCandle.high
+                    })
+                if (chochRelocation) {
+                    currentPinkCandle = candle
+                    pinkRelocated = true
+                    deadline = candleEnd + m15ObWindowSec
+                } else if (furtherRelocation) {
+                    currentPinkCandle = candle
+                }
             }
 
             val attempt = PoiAttempt(
                 touchCandle = touchCandle,
-                pinkCandle = pinkCandle,
-                identifiedEpoch = identifiedEpoch,
+                pinkCandle = currentPinkCandle,
+                identifiedEpoch = currentPinkCandle.epoch + 900L,
+                deadlineEpoch = deadline,
+                relocated = pinkRelocated,
                 inducementPrice = inducementPrice,
                 inducementEpoch = inducementCandle.epoch,
                 inducementSweptEpoch = 0L,
@@ -3062,6 +3133,7 @@ class DerivConnectionService : Service() {
         if (attempt == null) {
             val changed = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
                 ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
+                ob.entryObDeadlineEpoch > 0L || ob.entryObRelocated ||
                 ob.m15ConfirmationEpoch > 0L || ob.h1ObRearmRequired ||
                 ob.poiInducementPrice > 0.0
             clearM15OrderBlock(ob)
@@ -3086,6 +3158,8 @@ class DerivConnectionService : Service() {
             ob.entryObHigh != attempt.pinkCandle.high ||
             ob.entryObEpoch != attempt.pinkCandle.epoch ||
             ob.entryObIdentifiedEpoch != attempt.identifiedEpoch ||
+            ob.entryObDeadlineEpoch != attempt.deadlineEpoch ||
+            ob.entryObRelocated != attempt.relocated ||
             ob.m15ObTouched != (trigger != null) ||
             ob.m15ObTouchEpoch != (trigger?.epoch ?: 0L) ||
             ob.m15ObTouchPrice != (trigger?.close ?: 0.0) ||
@@ -3112,6 +3186,8 @@ class DerivConnectionService : Service() {
         ob.entryObHigh = attempt.pinkCandle.high
         ob.entryObEpoch = attempt.pinkCandle.epoch
         ob.entryObIdentifiedEpoch = attempt.identifiedEpoch
+        ob.entryObDeadlineEpoch = attempt.deadlineEpoch
+        ob.entryObRelocated = attempt.relocated
         // Legacy field names store first trigger candle:
         // touched=true means first-candle trigger completed.
         ob.m15ObTouched = trigger != null
@@ -3148,8 +3224,10 @@ class DerivConnectionService : Service() {
             changed = true
         }
 
-        // The POI trigger must complete within 180 minutes after the pink
-        // 15M OB is identified. Execution then has a 15-minute grace.
+        // The POI trigger must complete by the pink deadline. Original
+        // pink gets 180 minutes; first CHoCH relocation gets a fresh 180
+        // minutes and later moves do not reset it. Execution then has a
+        // 15-minute grace.
         // identifyM15OrderBlock requires price to leave and return to the
         // FVG before another attempt after failure, miss or expiry.
         if (m15ExecutionMissed(ob, nowSec)) {
@@ -3176,11 +3254,11 @@ class DerivConnectionService : Service() {
             }
         } else if (hasValidM15OrderBlock(ob) &&
             ob.m15ConfirmationEpoch <= 0L &&
-            nowSec > ob.entryObIdentifiedEpoch + m15ObWindowSec
+            nowSec > m15TriggerDeadlineEpoch(ob)
         ) {
             val direction = ob.direction
             val identifiedEpoch = ob.entryObIdentifiedEpoch
-            val triggerDeadline = identifiedEpoch + m15ObWindowSec
+            val triggerDeadline = m15TriggerDeadlineEpoch(ob)
             val wasPrimary = primaryOrderBlock(
                 activeOrderBlocksByIndex[symbol].orEmpty(),
                 direction,
@@ -3969,6 +4047,8 @@ class DerivConnectionService : Service() {
                 ob.entryObHigh = 0.0
                 ob.entryObEpoch = 0L
                 ob.entryObIdentifiedEpoch = 0L
+                ob.entryObDeadlineEpoch = 0L
+                ob.entryObRelocated = false
                 ob.m15ObTouched = false
                 ob.m15ObTouchEpoch = 0L
                 ob.m15ObTouchPrice = 0.0
@@ -4178,7 +4258,7 @@ class DerivConnectionService : Service() {
                 auditStage2Text = "2. $dirWord H1 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
                 auditStage3Text = "3. $dirWord 1H OB + FVG IDENTIFIED · OB ${ob.low}-${ob.high} · FVG ${ob.poiFvgLow}-${ob.poiFvgHigh} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)}, FVG ${ts(ob.poiFvgEpoch)})"
                 auditStage4Text = "4. $dirWord H1 FVG MITIGATED (${ts(ob.touchedEpoch)})"
-                auditStage5Text = "5. $dirWord PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)})"
+                auditStage5Text = "5. $dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)}, trigger by ${ts(m15TriggerDeadlineEpoch(ob))})"
                 auditStage6Text = "6. $dirWord FIRST-CANDLE PINK TRIGGER · ${ts(ob.m15FirstTriggerEpoch)} TAPPED PINK OB · CLOSE ${ob.m15FirstTriggerClose} ${if (ob.direction == "RISE") "ABOVE PINK HIGH ${ob.entryObHigh}" else "BELOW PINK LOW ${ob.entryObLow}"} · COMPLETED ${ts(ob.m15ConfirmationEpoch)} · NO SECOND CANDLE · WITHIN 180M WINDOW"
             }
 
@@ -4532,6 +4612,8 @@ class DerivConnectionService : Service() {
         .put("entryObHigh", ob.entryObHigh)
         .put("entryObEpoch", ob.entryObEpoch)
         .put("entryObIdentifiedEpoch", ob.entryObIdentifiedEpoch)
+        .put("entryObDeadlineEpoch", ob.entryObDeadlineEpoch)
+        .put("entryObRelocated", ob.entryObRelocated)
         .put("m15ObTouched", ob.m15ObTouched)
         .put("m15ObTouchEpoch", ob.m15ObTouchEpoch)
         .put("m15ObTouchPrice", ob.m15ObTouchPrice)
@@ -4585,6 +4667,8 @@ class DerivConnectionService : Service() {
             entryObHigh = j.optDouble("entryObHigh", 0.0),
             entryObEpoch = j.optLong("entryObEpoch", 0L),
             entryObIdentifiedEpoch = j.optLong("entryObIdentifiedEpoch", 0L),
+            entryObDeadlineEpoch = j.optLong("entryObDeadlineEpoch", 0L),
+            entryObRelocated = j.optBoolean("entryObRelocated", false),
             m15ObTouched = j.optBoolean("m15ObTouched", false),
             m15ObTouchEpoch = j.optLong("m15ObTouchEpoch", 0L),
             m15ObTouchPrice = j.optDouble("m15ObTouchPrice", 0.0),
