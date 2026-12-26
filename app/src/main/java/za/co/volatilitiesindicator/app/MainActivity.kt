@@ -2105,6 +2105,14 @@ render()
 
         chartViews[symbol]?.invalidate()
     }
+    private data class ChartLevel(
+        val price: Double,
+        val epoch: Long,
+        val label: String,
+        val color: Int,
+        val dashed: Boolean = true
+    )
+
         private inner class SmcCandleChartView(context: Context, private val symbol: String) : View(context) {
         private val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         private val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -2199,14 +2207,6 @@ render()
             style = android.graphics.Paint.Style.FILL
         }
 
-        private data class ChartLevel(
-            val price: Double,
-            val epoch: Long,
-            val label: String,
-            val color: Int,
-            val dashed: Boolean = true
-        )
-
         override fun onDraw(canvas: android.graphics.Canvas) {
             super.onDraw(canvas)
             val w = width.toFloat()
@@ -2234,11 +2234,11 @@ render()
                         null
                     } else {
                         DerivApiClient.Candle(
-                            epoch = bucket.first().epoch,
-                            open = bucket.first().open,
-                            high = bucket.maxOf { it.high },
-                            low = bucket.minOf { it.low },
-                            close = bucket.last().close
+                            bucket.first().epoch,
+                            bucket.first().open,
+                            bucket.maxOf { it.high },
+                            bucket.minOf { it.low },
+                            bucket.last().close
                         )
                     }
                 }
@@ -4228,4 +4228,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
