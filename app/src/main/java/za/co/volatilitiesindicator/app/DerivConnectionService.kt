@@ -4765,7 +4765,11 @@ class DerivConnectionService : Service() {
     private fun durationValueAndUnit(seconds: Long): Pair<Long, String> {
         val safe = seconds.takeIf { it > 0L } ?: 21600L
         return when {
-            safe % 86400L == 0L -> (safe / 86400L) to "d"
+    private fun durationValueAndUnit(seconds: Long): Pair<Long, String> {
+    val safe = seconds.takeIf { it > 0L } ?: 21600L
+    return when {
+        safe == 86400L -> 24L to "h"
+        safe % 86400L == 0L -> (safe / 86400L) to "d"
             safe % 3600L == 0L -> (safe / 3600L) to "h"
             safe % 60L == 0L -> (safe / 60L) to "m"
             else -> safe to "s"
