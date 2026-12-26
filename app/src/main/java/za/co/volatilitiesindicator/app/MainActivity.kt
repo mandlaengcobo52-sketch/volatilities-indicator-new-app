@@ -1514,8 +1514,20 @@ render()
         lastIndexHeavyUpdateMs[symbol] = nowMs
 
         val svc = connectionService
-        val bullOb = svc?.bullishOrderBlocks?.get(symbol)?.takeIf { !it.invalidated && !it.consumed }
-        val bearOb = svc?.bearishOrderBlocks?.get(symbol)?.takeIf { !it.invalidated && !it.consumed }
+        val currentH4 = svc?.currentH4Structure?.get(symbol) ?: ""
+        val currentH1 = svc?.currentH1Structure?.get(symbol) ?: ""
+        val currentStructureKnown = svc?.currentH4Structure?.containsKey(symbol) == true &&
+            svc.currentH1Structure.containsKey(symbol)
+        fun matchesCurrent(ob: OrderBlockState): Boolean {
+            if (ob.firstExecutionEpoch > 0L && ob.secondExecutionEpoch <= 0L) return true
+            if (!currentStructureKnown) return true
+            val expected = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            return currentH4 == expected && currentH1 == expected
+        }
+        val bullOb = svc?.bullishOrderBlocks?.get(symbol)
+            ?.takeIf { !it.invalidated && !it.consumed && matchesCurrent(it) }
+        val bearOb = svc?.bearishOrderBlocks?.get(symbol)
+            ?.takeIf { !it.invalidated && !it.consumed && matchesCurrent(it) }
         val runningPos = positions.values.firstOrNull {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
@@ -1643,7 +1655,8 @@ render()
                     it.fvgLow > 0.0 && it.fvgHigh > it.fvgLow &&
                     it.h4Structure == it.h1Structure &&
                     ((it.direction == "RISE" && it.h4Structure == "BULLISH") ||
-                        (it.direction == "FALL" && it.h4Structure == "BEARISH"))
+                        (it.direction == "FALL" && it.h4Structure == "BEARISH")) &&
+                    matchesCurrent(it)
             }
         val validLiquiditySweeps = (svc?.activeLiquiditySweepsByIndex?.get(symbol) ?: liquiditySweepPool[symbol].orEmpty())
             .filter { it.level > 0.0 && it.sweepEpoch > 0L }
@@ -1680,6 +1693,7 @@ render()
             append(bearSweepLvl).append(',').append(bearSweepEp).append(',')
             append(bearChochLvl).append(',').append(bearChochEp).append('|')
             append(bullReady).append('|').append(bearReady).append('|')
+            append(currentH4).append('|').append(currentH1).append('|')
             append(validOrderBlocks.size).append('|')
             append(validOrderBlocks.maxOfOrNull { it.identifiedEpoch } ?: 0L).append('|')
             append(validLiquiditySweeps.size).append('|')
@@ -1722,7 +1736,7 @@ render()
         }
         lastIndexCardSignature[symbol] = signature
 
-        val bullS1 = bullOb != null
+        val bullS1 = currentH4 == "BULLISH" && currentH1 == "BULLISH"
         val bullS2 = bullOb != null && bullOb.touched && bullOb.fvgMitigatedEpoch > 0L
         val bullS3 = bullOb != null && bullOb.m15ConfirmationEpoch > 0L
         val bullS4 = bullOb != null && bullOb.firstExecutionEpoch > 0L
@@ -1730,7 +1744,7 @@ render()
         val bullS6 = bullOb != null &&
             (bullOb.secondExecutionEpoch > 0L || retestReady(bullOb))
 
-        val bearS1 = bearOb != null
+        val bearS1 = currentH4 == "BEARISH" && currentH1 == "BEARISH"
         val bearS2 = bearOb != null && bearOb.touched && bearOb.fvgMitigatedEpoch > 0L
         val bearS3 = bearOb != null && bearOb.m15ConfirmationEpoch > 0L
         val bearS4 = bearOb != null && bearOb.firstExecutionEpoch > 0L
@@ -1752,7 +1766,9 @@ render()
             bullOb != null -> stageText(bullOb)
             bearOb != null -> stageText(bearOb)
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
-            else -> "1. WAITING H4 + H1 STRUCTURE TO AGREE BULLISH OR BEARISH"
+            bullS1 -> "1. H4 $currentH4 + H1 $currentH1 AGREE BULLISH · WAITING FVG + OB"
+            bearS1 -> "1. H4 $currentH4 + H1 $currentH1 AGREE BEARISH · WAITING FVG + OB"
+            else -> "1. H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO AGREEMENT"
         }
 
         val decView = decisionViews[symbol]
@@ -1771,6 +1787,7 @@ render()
 
         fun addSideSection(
             headerTitle: String,
+            directionWord: String,
             accentColor: Int,
             isRunningSide: Boolean,
             s1: Boolean, sweepLvl: Double, sweepEp: Long,
@@ -1809,10 +1826,10 @@ render()
                     "FVG BALANCED + OB MITIGATED · WAITING H1 VALID CLOSE"
                 else -> "WAITING"
             }
-            val dirWord = if (ob?.direction == "FALL") "BEARISH" else "BULLISH"
+            val dirWord = directionWord
             val stageLines = listOf(
-                "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (ob != null) "H4 ${ob.h4Structure} + H1 ${ob.h1Structure} AGREE $dirWord" else "WAITING H4 + H1 TO AGREE"}" to s1,
-                "2. FVG & OB [${if (s2) "✓" else " "}] ${if (ob != null) "FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)} ${if (ob.fvgMitigatedEpoch > 0L) "BALANCED @ ${formatDateTime(ob.fvgMitigatedEpoch)}" else "WAITING BALANCE"} · OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} ${if (ob.touched) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)}" else "WAITING MITIGATION"}" else "WAITING"}" to s2,
+                "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "H4 $currentH4 + H1 $currentH1 AGREE $dirWord" else "H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO $dirWord AGREEMENT"}" to s1,
+                "2. FVG & OB [${if (s2) "✓" else " "}] ${if (ob != null) "FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)} ${if (ob.fvgMitigatedEpoch > 0L) "BALANCED @ ${formatDateTime(ob.fvgMitigatedEpoch)}" else "WAITING BALANCE"} · OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} ${if (ob.touched) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)}" else "WAITING MITIGATION"}" else if (s1) "WAITING FVG + OB" else "WAITING"}" to s2,
                 "3. CHOCH [${if (s3) "✓" else " "}] ${when {
                     ob == null -> "WAITING"
                     ob.m15ConfirmationEpoch > 0L -> "H1 CLOSED VALID ${formatPrice(symbol, ob.h1ValidClosePrice)} @ ${formatDateTime(ob.h1ValidCloseEpoch)} · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} · 15M CLOSED BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}"
@@ -1843,6 +1860,7 @@ render()
 
         addSideSection(
             headerTitle = "▲ BULLISH PIPELINE (BULLISH TOUCH)",
+            directionWord = "BULLISH",
             accentColor = green,
             isRunningSide = bullRunning,
             s1 = bullS1, sweepLvl = bullSweepLvl, sweepEp = bullSweepEp,
@@ -1855,6 +1873,7 @@ render()
 
         addSideSection(
             headerTitle = "▼ BEARISH PIPELINE (BEARISH TOUCH)",
+            directionWord = "BEARISH",
             accentColor = red,
             isRunningSide = bearRunning,
             s1 = bearS1, sweepLvl = bearSweepLvl, sweepEp = bearSweepEp,
@@ -2060,10 +2079,26 @@ render()
             // from the active pool, because that can draw a different zone
             // from the setup shown in the pipeline. The full active lists
             // remain available in the collapsible sections.
+            val chartCurrentH4 = svc?.currentH4Structure?.get(symbol) ?: ""
+            val chartCurrentH1 = svc?.currentH1Structure?.get(symbol) ?: ""
+            val chartStructureKnown = svc?.currentH4Structure?.containsKey(symbol) == true &&
+                svc.currentH1Structure.containsKey(symbol)
+            fun chartMatchesCurrent(ob: OrderBlockState): Boolean {
+                if (ob.firstExecutionEpoch > 0L && ob.secondExecutionEpoch <= 0L) return true
+                if (!chartStructureKnown) return true
+                val expected = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                return chartCurrentH4 == expected && chartCurrentH1 == expected
+            }
             val bullOb = svc?.bullishOrderBlocks?.get(symbol)
-                ?.takeIf { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
+                        chartMatchesCurrent(it)
+                }
             val bearOb = svc?.bearishOrderBlocks?.get(symbol)
-                ?.takeIf { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
+                        chartMatchesCurrent(it)
+                }
             val activeObs = listOfNotNull(bullOb, bearOb)
             val identifiedM15Obs = activeObs.filter { ob ->
                 val h1End = if (ob.h1ValidCloseEpoch > 0L) {
