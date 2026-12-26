@@ -151,6 +151,11 @@ class DerivConnectionService : Service() {
     val bearishChochTime = ConcurrentHashMap<String, Long>()
     val bearishStructure = ConcurrentHashMap<String, String>()
     val bearishOrderBlocks = ConcurrentHashMap<String, OrderBlockState>()
+    // Step 1 is CURRENT structure, from the latest closed H1 candles.
+    // A setup identified when structure agreed in the past must not stay
+    // alive after H4/H1 stop agreeing with its direction.
+    val currentH4Structure = ConcurrentHashMap<String, String>()
+    val currentH1Structure = ConcurrentHashMap<String, String>()
     @Volatile var marketFeedConnected = false
     @Volatile var accountConnected = false
     @Volatile var activeAccountId = ""
@@ -715,8 +720,13 @@ class DerivConnectionService : Service() {
     }
 
     private fun pipelineSideJson(symbol: String, direction: String): JSONObject {
+        val currentPair = currentStructurePair(symbol)
+        val currentH4 = currentPair?.first ?: ""
+        val currentH1 = currentPair?.second ?: ""
+        val dirWord = if (direction == "RISE") "BULLISH" else "BEARISH"
+        val structureAgrees = currentH4 == dirWord && currentH1 == dirWord
         val ob = (if (direction == "RISE") bullishOrderBlocks[symbol] else bearishOrderBlocks[symbol])
-            ?.takeIf { !it.invalidated && !it.consumed }
+            ?.takeIf { !it.invalidated && !it.consumed && setupMatchesCurrentStructure(symbol, it) }
         val runningPos = positions.values.firstOrNull {
             it.symbol == symbol && it.direction == direction &&
                 it.status != "CLOSED" && !it.status.startsWith("ERROR")
@@ -748,15 +758,15 @@ class DerivConnectionService : Service() {
         return JSONObject()
             .put("direction", direction)
             .put("running", running)
-            .put("stage1", ob != null)
+            .put("stage1", structureAgrees)
             .put("stage2", ob != null && ob.touched && ob.fvgMitigatedEpoch > 0L)
             .put("stage3", ob != null && ob.m15ConfirmationEpoch > 0L)
             .put("stage4", ob != null && ob.firstExecutionEpoch > 0L)
             .put("stage5", ob != null && ob.retestSweepEpoch > 0L)
             .put("stage6", ob != null &&
                 (ob.secondExecutionEpoch > 0L || secondExecutionReady))
-            .put("h4_structure", ob?.h4Structure ?: "")
-            .put("h1_structure", ob?.h1Structure ?: "")
+            .put("h4_structure", currentH4)
+            .put("h1_structure", currentH1)
             .put("fvg_low", ob?.fvgLow ?: 0.0)
             .put("fvg_high", ob?.fvgHigh ?: 0.0)
             .put("fvg_mitigated_epoch", ob?.fvgMitigatedEpoch ?: 0L)
@@ -812,7 +822,8 @@ class DerivConnectionService : Service() {
                     ob != null && ob.fvgMitigatedEpoch > 0L -> "2. FVG BALANCED · WAITING OB MITIGATION"
                     ob != null -> "1. H4 + H1 STRUCTURE AGREE · WAITING FVG + OB MITIGATION"
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
-                    else -> "1. WAITING H4 + H1 STRUCTURE TO AGREE"
+                    structureAgrees -> "1. H4 $currentH4 + H1 $currentH1 AGREE $dirWord · WAITING FVG + OB"
+                    else -> "1. H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO $dirWord AGREEMENT"
                 }
             )
     }
@@ -820,7 +831,10 @@ class DerivConnectionService : Service() {
     private fun activeOrderBlocksJson(symbol: String): JSONArray {
         val out = JSONArray()
         activeOrderBlocksByIndex[symbol].orEmpty()
-            .filter { isValidH1OrderBlock(it, System.currentTimeMillis() / 1000L) }
+            .filter {
+                isValidH1OrderBlock(it, System.currentTimeMillis() / 1000L) &&
+                    setupMatchesCurrentStructure(symbol, it)
+            }
             .sortedByDescending { it.identifiedEpoch }
             .forEach { ob ->
                 out.put(
@@ -846,8 +860,8 @@ class DerivConnectionService : Service() {
                         .put("h1_ob_rearm_required", ob.h1ObRearmRequired)
                         .put("m15_confirmation_epoch", ob.m15ConfirmationEpoch)
                         .put("m15_confirmation_close", ob.m15ConfirmationClose)
-                        .put("h4_structure", ob.h4Structure)
-                        .put("h1_structure", ob.h1Structure)
+                        .put("h4_structure", currentStructurePair(symbol)?.first ?: ob.h4Structure)
+                        .put("h1_structure", currentStructurePair(symbol)?.second ?: ob.h1Structure)
                         .put("fvg_low", ob.fvgLow)
                         .put("fvg_high", ob.fvgHigh)
                         .put("fvg_mitigated_epoch", ob.fvgMitigatedEpoch)
@@ -2438,6 +2452,11 @@ if (currentPercent > position.trailingPeakPercent) {
         //    Execution must then occur within the 15-minute grace period;
         //    an older confirmation is missed and released. There is no
         //    retouch of the 15M OB.
+        // 3) Pink realignment: if a completed 15M candle closes more than
+        //    one pink width away from pink before confirmation, that far
+        //    pink must not confirm. Pink moves closer to price, to the
+        //    newer opposing 15M candle nearer price, and then waits for a
+        //    completed 15M close beyond the new pink.
         var candidate: DerivApiClient.Candle? = null
         var candidateIdentifiedEpoch = 0L
         var structureExtreme = 0.0
@@ -2461,7 +2480,50 @@ if (currentPercent > position.trailingPeakPercent) {
                 structureExtreme = 0.0
             }
 
+            val opposing = if (ob.direction == "RISE") {
+                candle.close < candle.open
+            } else {
+                candle.close > candle.open
+            }
+
             val activeCandidate = candidate
+            val pinkWidth = if (activeCandidate != null) {
+                activeCandidate.high - activeCandidate.low
+            } else 0.0
+            val priceMovedAwayFromPink = activeCandidate != null &&
+                candle.epoch > activeCandidate.epoch && pinkWidth > 0.0 &&
+                if (ob.direction == "RISE") {
+                    candle.close > activeCandidate.high + pinkWidth
+                } else {
+                    candle.close < activeCandidate.low - pinkWidth
+                }
+
+            if (priceMovedAwayFromPink && activeCandidate != null) {
+                // Price has moved away from pink. Do not confirm the far
+                // pink. Move pink closer: only a newer opposing candle
+                // whose zone is nearer price can replace it.
+                val closerToPrice = if (ob.direction == "RISE") {
+                    candle.low > activeCandidate.low && candle.high > activeCandidate.high
+                } else {
+                    candle.high < activeCandidate.high && candle.low < activeCandidate.low
+                }
+                if (opposing && closerToPrice &&
+                    candleEnd in h1End..(h1End + h1ObWindowSec) &&
+                    candleEnd > locallyExpiredIdentifiedEpoch
+                ) {
+                    candidate = candle
+                    candidateIdentifiedEpoch = candleEnd
+                    structureExtreme = if (ob.direction == "RISE") candle.high else candle.low
+                } else {
+                    structureExtreme = if (ob.direction == "RISE") {
+                        maxOf(structureExtreme, candle.high)
+                    } else {
+                        minOf(structureExtreme, candle.low)
+                    }
+                }
+                continue
+            }
+
             if (activeCandidate != null && candle.epoch > activeCandidate.epoch) {
                 val chochConfirmed = if (ob.direction == "RISE") {
                     candle.close > activeCandidate.high && candle.close > structureExtreme
@@ -2491,11 +2553,6 @@ if (currentPercent > position.trailingPeakPercent) {
                 }
             }
 
-            val opposing = if (ob.direction == "RISE") {
-                candle.close < candle.open
-            } else {
-                candle.close > candle.open
-            }
             if (opposing &&
                 (candleOverlapsZone(candle, ob.low, ob.high) ||
                     candleOverlapsZone(candle, ob.fvgLow, ob.fvgHigh)) &&
@@ -2669,9 +2726,21 @@ if (currentPercent > position.trailingPeakPercent) {
 
     private fun updateObStatus(symbol: String) {
         val nowSec = System.currentTimeMillis() / 1000L
-        val primary = primaryOrderBlock(activeOrderBlocksByIndex[symbol].orEmpty(), null, nowSec)
+        val primary = primaryOrderBlock(
+            activeOrderBlocksByIndex[symbol].orEmpty()
+                .filter { setupMatchesCurrentStructure(symbol, it) },
+            null,
+            nowSec
+        )
+        val currentPair = currentStructurePair(symbol)
+        val currentH4 = currentPair?.first ?: ""
+        val currentH1 = currentPair?.second ?: ""
         obStatus[symbol] = when {
             primary != null -> orderBlockStageText(primary, nowSec)
+            currentH4.isNotBlank() && currentH4 == currentH1 ->
+                "1. H4 $currentH4 + H1 $currentH1 AGREE · WAITING FVG + OB"
+            currentPair != null ->
+                "1. H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO AGREEMENT"
             activeLiquiditySweepsByIndex[symbol].orEmpty().isNotEmpty() ->
                 "STAGE 1-2 · MONITORING H1 LIQUIDITY SWEEPS AND CHoCH"
             else -> "WAITING FOR H1 LIQUIDITY SWEEP"
@@ -2692,7 +2761,9 @@ if (currentPercent > position.trailingPeakPercent) {
         val iterator = list.iterator()
         while (iterator.hasNext()) {
             val ob = iterator.next()
-            if (!isValidH1OrderBlock(ob, nowSec)) {
+            if (!isValidH1OrderBlock(ob, nowSec) ||
+                !setupMatchesCurrentStructure(symbol, ob)
+            ) {
                 iterator.remove()
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
                     it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
@@ -2736,7 +2807,10 @@ if (currentPercent > position.trailingPeakPercent) {
     private fun syncPrimaryOrderBlock(symbol: String) {
         val nowSec = System.currentTimeMillis() / 1000L
         val active = activeOrderBlocksByIndex[symbol].orEmpty()
-            .filter { isValidH1OrderBlock(it, nowSec) }
+            .filter {
+                isValidH1OrderBlock(it, nowSec) &&
+                    setupMatchesCurrentStructure(symbol, it)
+            }
             .sortedBy { it.identifiedEpoch }
             .toMutableList()
         activeOrderBlocksByIndex[symbol] = active
@@ -2766,8 +2840,9 @@ if (currentPercent > position.trailingPeakPercent) {
         val linkedSweepKeys = active.map { "${it.direction}|${it.h1SweepEpoch}" }.toSet()
         val retainedSweeps = sweeps
             .filter { sweep ->
-                (nowSec - sweep.sweepEpoch in 0L..activeSetupWindowSec) ||
-                    "${sweep.direction}|${sweep.sweepEpoch}" in linkedSweepKeys
+                "${sweep.direction}|${sweep.sweepEpoch}" in linkedSweepKeys ||
+                    ((nowSec - sweep.sweepEpoch in 0L..activeSetupWindowSec) &&
+                        directionMatchesCurrentStructure(symbol, sweep.direction))
             }
             .distinctBy { "${it.direction}|${it.sweepEpoch}" }
             .sortedByDescending { it.sweepEpoch }
@@ -3035,6 +3110,44 @@ if (currentPercent > position.trailingPeakPercent) {
             .sortedBy { it.epoch }
     }
 
+    // Current step-1 structure. Computed from the latest closed H1
+    // candles only, never from the time an old OB was identified.
+    private fun refreshCurrentStructure(
+        symbol: String,
+        closedH1: List<DerivApiClient.Candle>
+    ): Pair<String, String> {
+        val h1 = structureDirection(closedH1)
+        val h4 = structureDirection(aggregateH4(closedH1))
+        currentH4Structure[symbol] = h4
+        currentH1Structure[symbol] = h1
+        return h4 to h1
+    }
+
+    private fun currentStructurePair(symbol: String): Pair<String, String>? {
+        val knownH4 = currentH4Structure[symbol]
+        val knownH1 = currentH1Structure[symbol]
+        if (knownH4 != null && knownH1 != null) return knownH4 to knownH1
+        val nowSec = System.currentTimeMillis() / 1000L
+        val closed = candlesByIndex[symbol].orEmpty()
+            .sortedBy { it.epoch }
+            .filter { it.epoch + 3600L <= nowSec }
+        if (closed.size < 30) return null
+        return refreshCurrentStructure(symbol, closed)
+    }
+
+    private fun directionMatchesCurrentStructure(symbol: String, direction: String): Boolean {
+        val pair = currentStructurePair(symbol) ?: return true
+        val expected = if (direction == "RISE") "BULLISH" else "BEARISH"
+        return pair.first == expected && pair.second == expected
+    }
+
+    private fun setupMatchesCurrentStructure(symbol: String, ob: OrderBlockState): Boolean {
+        // After execution 1 the setup must stay alive for steps 5-6
+        // retest, even if structure then flips.
+        if (ob.firstExecutionEpoch > 0L && ob.secondExecutionEpoch <= 0L) return true
+        return directionMatchesCurrentStructure(symbol, ob.direction)
+    }
+
     // FVG from the displacement that produced the OB. It must overlap or
     // touch the OB and be at least 10% of the OB width.
     private fun findDisplacementFvg(
@@ -3202,6 +3315,7 @@ if (currentPercent > position.trailingPeakPercent) {
             val nowSec = System.currentTimeMillis() / 1000L
             val closed = candles.sortedBy { it.epoch }.filter { it.epoch + 3600L <= nowSec }
             if (closed.size < 30) return
+            val (currentH4, currentH1) = refreshCurrentStructure(symbol, closed)
 
             val existingByKey = activeOrderBlocksByIndex[symbol].orEmpty()
                 .associateBy { "${it.direction}|${it.h1SweepEpoch}" }
@@ -3257,11 +3371,12 @@ if (currentPercent > position.trailingPeakPercent) {
                     }
                 }
                 val obCandle = found ?: return null
-                // Step 1: H4 and H1 structure must agree with the setup.
+                // Step 1: CURRENT H4 and H1 structure must agree with
+                // the setup now. Agreement at the old break time is not
+                // enough, otherwise bullish and bearish can both agree.
                 val expectedStructure = if (direction == "RISE") "BULLISH" else "BEARISH"
-                val historyToBreak = closed.subList(0, breakIndex + 1)
-                val h1Structure = structureDirection(historyToBreak)
-                val h4Structure = structureDirection(aggregateH4(historyToBreak))
+                val h1Structure = currentH1
+                val h4Structure = currentH4
                 if (h1Structure != expectedStructure || h4Structure != expectedStructure) {
                     return null
                 }
@@ -3366,7 +3481,9 @@ if (currentPercent > position.trailingPeakPercent) {
                     if (failedBeforeChoch) continue
 
                     if (breakIndex < 0) {
-                        if (nowSec - sweepEpoch in 0L..activeSetupWindowSec) {
+                        if (nowSec - sweepEpoch in 0L..activeSetupWindowSec &&
+                            directionMatchesCurrentStructure(symbol, direction)
+                        ) {
                             rebuiltSweeps.add(
                                 LiquiditySweepState(
                                     direction = direction,
@@ -3426,6 +3543,7 @@ if (currentPercent > position.trailingPeakPercent) {
             // does not rebuild it, provided it has not been closed through.
             existingByKey.values.forEach { existing ->
                 if (!isValidH1OrderBlock(existing, nowSec)) return@forEach
+                if (!setupMatchesCurrentStructure(symbol, existing)) return@forEach
                 val retestPending = existing.firstExecutionEpoch > 0L &&
                     existing.secondExecutionEpoch <= 0L
                 if (existing.h1SweepEpoch <= lastClosedTradeEpoch(symbol, existing.direction) &&
@@ -3491,11 +3609,23 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             activeOrderBlocksByIndex[symbol] = rebuiltObs
-                .filter { isValidH1OrderBlock(it, nowSec) }
+                .filter {
+                    isValidH1OrderBlock(it, nowSec) &&
+                        setupMatchesCurrentStructure(symbol, it)
+                }
                 .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
                 .sortedBy { it.identifiedEpoch }
                 .toMutableList()
             activeLiquiditySweepsByIndex[symbol] = rebuiltSweeps
+                .filter { sweep ->
+                    directionMatchesCurrentStructure(symbol, sweep.direction) ||
+                        rebuiltObs.any {
+                            it.direction == sweep.direction &&
+                                it.h1SweepEpoch == sweep.sweepEpoch &&
+                                it.firstExecutionEpoch > 0L &&
+                                it.secondExecutionEpoch <= 0L
+                        }
+                }
                 .distinctBy { "${it.direction}|${it.sweepEpoch}" }
                 .sortedByDescending { it.sweepEpoch }
                 .toMutableList()
@@ -3520,7 +3650,9 @@ if (currentPercent > position.trailingPeakPercent) {
         val iterator = activeList.iterator()
         while (iterator.hasNext()) {
             val ob = iterator.next()
-            if (!isValidH1OrderBlock(ob, nowSec)) {
+            if (!isValidH1OrderBlock(ob, nowSec) ||
+                !setupMatchesCurrentStructure(symbol, ob)
+            ) {
                 iterator.remove()
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
                     it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
@@ -3666,7 +3798,9 @@ if (currentPercent > position.trailingPeakPercent) {
         val firstCandidates = listOfNotNull(
             primaryOrderBlock(activeList, "RISE", nowSec),
             primaryOrderBlock(activeList, "FALL", nowSec)
-        ).filter { m15ExecutionReady(it, nowSec) }
+        ).filter {
+            setupMatchesCurrentStructure(symbol, it) && m15ExecutionReady(it, nowSec)
+        }
         val retestCandidates = activeList.filter { retestExecutionReady(it, nowSec) }
         val readyCandidates = (retestCandidates + firstCandidates)
             .distinct()
@@ -4786,4 +4920,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
