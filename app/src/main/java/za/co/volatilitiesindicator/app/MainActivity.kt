@@ -1627,7 +1627,7 @@ render()
                 ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
                 ob.entryObEpoch >= h1End &&
                 ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-                ob.entryObIdentifiedEpoch in h1End..(h1End + 8L * 3600L)
+                ob.entryObIdentifiedEpoch >= h1End
         }
         fun executionDeadline(ob: OrderBlockState?): Long {
             if (ob == null || ob.m15ConfirmationEpoch <= 0L) return 0L
@@ -2267,7 +2267,7 @@ render()
                     ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
                     ob.entryObEpoch >= h1End &&
                     ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-                    ob.entryObIdentifiedEpoch in h1End..(h1End + 8L * 3600L)
+                    ob.entryObIdentifiedEpoch >= h1End
             }
 
             // Sweep and CHoCH markings also come from those same pipeline
