@@ -201,15 +201,13 @@ class MainActivity : Activity() {
     private val cyan get() = if (darkInterface) Color.rgb(77, 208, 225) else Color.rgb(106, 27, 154)
     private val blue get() = Color.rgb(33, 150, 243)
     private val red get() = Color.rgb(244, 67, 54)
-    // Structure palette: the same colour means the same structure in the
-    // checklist, legend, chart zone, level line, label and price badge.
+    private val purple get() = Color.rgb(156, 39, 176)
+    // Chart marking colours only. Do not use these for checklist or card text.
     private val sweepOrange = Color.rgb(255, 152, 0)
     private val fvgBlue = Color.rgb(33, 150, 243)
     private val pink = Color.rgb(255, 64, 170)
     private val retestYellow = Color.rgb(255, 214, 0)
     private val prevDayCyan = Color.rgb(77, 208, 225)
-    private val validCloseColor get() = if (darkInterface) Color.WHITE else Color.BLACK
-    private val purple get() = Color.rgb(186, 104, 255)
     private val pageColor get() = if (darkInterface) Color.rgb(0, 7, 5) else Color.rgb(245, 247, 250)
     private val cardColor get() = if (darkInterface) Color.rgb(5, 25, 18) else Color.WHITE
     private val lineColor get() = Color.rgb(0, 200, 83)
@@ -1365,8 +1363,8 @@ render()
             val levels = dailyLevels[symbol]
             if (levels != null) {
                 idxCard.addView(space(4))
-                idxCard.addView(text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, prevDayCyan, true))
-                idxCard.addView(text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, prevDayCyan, true))
+                idxCard.addView(text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, green, true))
+                idxCard.addView(text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, red, true))
             }
 
             idxCard.addView(divider())
@@ -1479,31 +1477,31 @@ render()
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
             }
-            keysRow1.addView(text("■ Orange: H1 Sweep", 10.5f, sweepOrange, true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow1.addView(text("■ Blue: FVG / Balanced", 10.5f, fvgBlue, true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow1.addView(text("■ Orange: Sweep / Retest Sweep", 10.5f, Color.rgb(255, 152, 0), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow1.addView(text("■ Blue: FVG Zone / H1 CHoCH", 10.5f, Color.rgb(33, 150, 243), true), LinearLayout.LayoutParams(0, -2, 1f))
             val keysRow2 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
             }
-            keysRow2.addView(text("■ Green: Bullish 1H OB / Mitigated", 10.5f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow2.addView(text("■ Red: Bearish 1H OB / Mitigated", 10.5f, red, true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow2.addView(text("■ Green Zone: Bullish 1H OB", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow2.addView(text("■ Red Zone: Bearish 1H OB", 10.5f, Color.rgb(244, 67, 54), true), LinearLayout.LayoutParams(0, -2, 1f))
             val keysRow3 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
             }
-            keysRow3.addView(text("■ Pink: 15M OB / 1st CHoCH", 10.5f, pink, true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow3.addView(text("■ H1 CHoCH / Valid Close", 10.5f, validCloseColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow3.addView(text("■ Pink Zone: 15M OB / 1st CHoCH", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow3.addView(text("■ White: H1 Valid Close", 10.5f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             val keysRow4 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
             }
-            keysRow4.addView(text("■ Purple: 2nd 15M CHoCH", 10.5f, purple, true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow4.addView(text("■ Yellow: Retest / Entry", 10.5f, retestYellow, true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow4.addView(text("■ Purple: 2nd 15M CHoCH", 10.5f, Color.rgb(186, 104, 255), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow4.addView(text("■ Yellow: Entry / Live Price", 10.5f, Color.rgb(255, 214, 0), true), LinearLayout.LayoutParams(0, -2, 1f))
             val keysRow5 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(2), 0, 0)
             }
-            keysRow5.addView(text("■ Cyan: Prev Day / Live Price", 10.5f, prevDayCyan, true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow5.addView(text("■ Cyan: Previous Day High/Low", 10.5f, Color.rgb(77, 208, 225), true), LinearLayout.LayoutParams(0, -2, 1f))
             keysRow5.addView(text("Labels show level + price", 10.5f, cyan, true), LinearLayout.LayoutParams(0, -2, 1f))
             legendRow.addView(keysRow1)
             legendRow.addView(keysRow2)
@@ -1852,34 +1850,12 @@ render()
             else -> "1. H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO AGREEMENT"
         }
 
-        fun stageColor(ob: OrderBlockState?): Int {
-            if (ob == null) return cyan
-            val obColor = if (ob.direction == "RISE") green else red
-            return when {
-                ob.secondExecutionEpoch > 0L || retestReady(ob) -> retestYellow
-                ob.retestConfirmationEpoch > 0L -> purple
-                ob.retestSweepEpoch > 0L || ob.firstExecutionEpoch > 0L -> retestYellow
-                executionReady(ob) -> retestYellow
-                ob.m15ConfirmationEpoch > 0L || hasM15Ob(ob) -> pink
-                obMitigated(ob) && fvgBalanced(ob) -> validCloseColor
-                obMitigated(ob) -> obColor
-                fvgBalanced(ob) -> fvgBlue
-                else -> obColor
-            }
-        }
         val decView = decisionViews[symbol]
         decView?.text = masterDecision
         decView?.setTextColor(when {
-            bullOb != null && bearOb != null &&
-                !retestReady(bullOb) && !retestReady(bearOb) &&
-                !executionReady(bullOb) && !executionReady(bearOb) -> cyan
-            bullOb != null && (bearOb == null || retestReady(bullOb) || executionReady(bullOb)) ->
-                stageColor(bullOb)
-            bearOb != null -> stageColor(bearOb)
             runningPos != null -> blue
-            bullS1 -> green
-            bearS1 -> red
-            else -> cyan
+            bearS2 && !bullS2 -> red
+            else -> green
         })
 
         qualificationViews[symbol]?.text =
@@ -1934,13 +1910,12 @@ render()
             }
             val dirWord = directionWord
             val riseFallWord = if (dirWord == "BULLISH") "RISE" else "FALL"
-            val obColor = if (dirWord == "BULLISH") green else red
             val stageLines = listOf(
-                Triple("1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "H4 $currentH4 + H1 $currentH1 AGREE $dirWord" else "H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO $dirWord AGREEMENT"}", s1, obColor),
-                Triple("2. FAIR VALUE GAP [${if (s2) "✓" else " "}] ${if (ob != null && s2) "IDENTIFIED ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)} @ ${formatDateTime(ob.fvgEpoch)} · ${if (fvgBalanced(ob)) "BALANCED @ ${formatDateTime(ob.fvgMitigatedEpoch)}" else "WAITING FULL BALANCE"}" else if (s1) "WAITING FVG IDENTIFICATION" else "WAITING"}", s2, fvgBlue),
-                Triple("3. 1H ORDER BLOCK [${if (s3) "✓" else " "}] ${if (ob != null) "OB CANDLE ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)}" else if (s1) "WAITING 1H OB IDENTIFICATION" else "WAITING"}", s3, obColor),
-                Triple("4. 1H OB MITIGATION [${if (s4) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)}" else if (s3) "WAITING PRICE TO MITIGATE 1H OB" else "WAITING"}", s4, obColor),
-                Triple("5. FIRST 15M CHoCH [${if (s5) "✓" else " "}] ${when {
+                "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "H4 $currentH4 + H1 $currentH1 AGREE $dirWord" else "H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO $dirWord AGREEMENT"}" to s1,
+                "2. FAIR VALUE GAP [${if (s2) "✓" else " "}] ${if (ob != null && s2) "IDENTIFIED ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)} @ ${formatDateTime(ob.fvgEpoch)} · ${if (fvgBalanced(ob)) "BALANCED @ ${formatDateTime(ob.fvgMitigatedEpoch)}" else "WAITING FULL BALANCE"}" else if (s1) "WAITING FVG IDENTIFICATION" else "WAITING"}" to s2,
+                "3. 1H ORDER BLOCK [${if (s3) "✓" else " "}] ${if (ob != null) "OB CANDLE ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)}" else if (s1) "WAITING 1H OB IDENTIFICATION" else "WAITING"}" to s3,
+                "4. 1H OB MITIGATION [${if (s4) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)}" else if (s3) "WAITING PRICE TO MITIGATE 1H OB" else "WAITING"}" to s4,
+                "5. FIRST 15M CHoCH [${if (s5) "✓" else " "}] ${when {
                     ob == null -> "WAITING"
                     ob.m15ConfirmationEpoch > 0L -> "CONFIRMED · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}"
                     hasM15Ob(ob) -> "NOT CONFIRMED · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} FORMED"
@@ -1948,24 +1923,24 @@ render()
                     obMitigated(ob) && fvgBalanced(ob) -> "WAITING H1 VALID CLOSE"
                     obMitigated(ob) -> "WAITING FVG FULL BALANCE"
                     else -> "WAITING 1H OB MITIGATION"
-                }}", s5, pink),
-                Triple("6. EXECUTION 1 [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · TOUCH 3% · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}", s6, retestYellow),
-                Triple("7. RETEST TO STOP LOSSES [${if (s7) "✓" else " "}] ${if (ob != null && ob.retestSweepEpoch > 0L) "RETESTED @ ${formatPrice(symbol, ob.retestSweepPrice)} · ${formatDateTime(ob.retestSweepEpoch)}" else if (s6) "WAITING PRICE TO COME BACK AND SWEEP ENTRY-AREA STOPS" else "WAITING EXECUTION 1"}", s7, retestYellow),
-                Triple("8. SECOND 15M CHoCH [${if (s8) "✓" else " "}] ${if (ob != null && ob.retestConfirmationEpoch > 0L) "CONFIRMED · CLOSE ${formatPrice(symbol, ob.retestConfirmationClose)} @ ${formatDateTime(ob.retestConfirmationEpoch)}" else if (s7) "WAITING COMPLETED 15M CHoCH CANDLE AFTER SWEEP" else "WAITING RETEST"}", s8, purple),
-                Triple("9. EXECUTION 2 [${if (s9) "✓" else " "}] ${when {
+                }}" to s5,
+                "6. EXECUTION 1 [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · TOUCH 3% · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
+                "7. RETEST TO STOP LOSSES [${if (s7) "✓" else " "}] ${if (ob != null && ob.retestSweepEpoch > 0L) "RETESTED @ ${formatPrice(symbol, ob.retestSweepPrice)} · ${formatDateTime(ob.retestSweepEpoch)}" else if (s6) "WAITING PRICE TO COME BACK AND SWEEP ENTRY-AREA STOPS" else "WAITING EXECUTION 1"}" to s7,
+                "8. SECOND 15M CHoCH [${if (s8) "✓" else " "}] ${if (ob != null && ob.retestConfirmationEpoch > 0L) "CONFIRMED · CLOSE ${formatPrice(symbol, ob.retestConfirmationClose)} @ ${formatDateTime(ob.retestConfirmationEpoch)}" else if (s7) "WAITING COMPLETED 15M CHoCH CANDLE AFTER SWEEP" else "WAITING RETEST"}" to s8,
+                "9. EXECUTION 2 [${if (s9) "✓" else " "}] ${when {
                     ob != null && ob.secondExecutionEpoch > 0L -> "EXECUTED @ ${formatDateTime(ob.secondExecutionEpoch)} · TOUCH 3% + $riseFallWord 3%"
                     retestReady(ob) -> "READY · TOUCH 3% + $riseFallWord 3% · $executionText"
                     s8 -> "WAITING EXECUTION 2"
                     else -> "WAITING SECOND 15M CHoCH"
-                }}", s9, retestYellow)
+                }}" to s9
             )
 
-            stageLines.forEach { (txt, done, stageColor) ->
+            stageLines.forEach { (txt, done) ->
                 box.addView(TextView(this).apply {
                     text = txt
                     textSize = 10.5f
                     typeface = if (done) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(stageColor)
+                    setTextColor(if (done) (if (isRunningSide) blue else accentColor) else cyan)
                     setPadding(dp(6), dp(1), 0, dp(1))
                 })
             }
@@ -2035,31 +2010,14 @@ render()
                             "15M OB not identified yet"
                         }
                         box.addView(text(
-                            "${index + 1}. $dirWord 1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · " +
-                                "Origin ${formatDateTime(ob.originEpoch)} · Identified ${formatDateTime(ob.identifiedEpoch)} · " +
-                                "Mitigation ${if (obMitigated(ob)) formatDateTime(ob.touchedEpoch) else "WAITING"}",
-                            10.5f, color
+                            "${index + 1}. $dirWord 1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}\n" +
+                                "Origin ${formatDateTime(ob.originEpoch)} · Identified ${formatDateTime(ob.identifiedEpoch)}\n" +
+                                "Sweep ${formatPrice(symbol, ob.h1SweepPrice)} @ ${formatDateTime(ob.h1SweepEpoch)} · CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}\n" +
+                                "1H touch ${if (obMitigated(ob)) formatDateTime(ob.touchedEpoch) else "WAITING"} · $m15Text\n" +
+                                stageText(ob),
+                            10.5f,
+                            color
                         ))
-                        box.addView(text(
-                            "Sweep ${formatPrice(symbol, ob.h1SweepPrice)} @ ${formatDateTime(ob.h1SweepEpoch)}",
-                            10.5f, sweepOrange
-                        ))
-                        box.addView(text(
-                            "H1 CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}" +
-                                if (ob.h1ValidCloseEpoch > 0L) {
-                                    " · Valid close ${formatPrice(symbol, ob.h1ValidClosePrice)} @ ${formatDateTime(ob.h1ValidCloseEpoch)}"
-                                } else "",
-                            10.5f, validCloseColor
-                        ))
-                        box.addView(text(
-                            "FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)} @ ${formatDateTime(ob.fvgEpoch)} · " +
-                                if (fvgBalanced(ob)) {
-                                    "BALANCED @ ${formatDateTime(ob.fvgMitigatedEpoch)}"
-                                } else "WAITING FULL BALANCE",
-                            10.5f, fvgBlue
-                        ))
-                        box.addView(text(m15Text, 10.5f, pink))
-                        box.addView(text(stageText(ob), 10.5f, stageColor(ob)))
                         box.addView(space(4))
                     }
             }
@@ -2068,7 +2026,7 @@ render()
         box.addView(divider())
         box.addView(text(
             "${if (liquiditySweepsExpanded) "▼" else "▶"} ACTIVE LIQUIDITY SWEEPS (${validLiquiditySweeps.size}) · ${if (liquiditySweepsExpanded) "TAP TO COLLAPSE" else "TAP TO EXPAND"}",
-            11.5f, sweepOrange, true
+            11.5f, Color.rgb(255, 152, 0), true
         ).apply {
             setPadding(0, dp(8), 0, dp(8))
             isClickable = true
@@ -2092,12 +2050,12 @@ render()
                             "Waiting H1 CHoCH"
                         }
                         box.addView(text(
-                            "${index + 1}. $dirWord SWEEP ${formatPrice(symbol, sweep.level)} @ ${formatDateTime(sweep.sweepEpoch)} · " +
-                                "Extreme ${if (sweep.extremePrice > 0.0) formatPrice(symbol, sweep.extremePrice) else "N/A"}",
-                            10.5f, sweepOrange
+                            "${index + 1}. $dirWord SWEEP ${formatPrice(symbol, sweep.level)} @ ${formatDateTime(sweep.sweepEpoch)}\n" +
+                                "Extreme ${if (sweep.extremePrice > 0.0) formatPrice(symbol, sweep.extremePrice) else "N/A"} · $chochText\n" +
+                                sweep.status,
+                            10.5f,
+                            color
                         ))
-                        box.addView(text(chochText, 10.5f, validCloseColor))
-                        box.addView(text(sweep.status, 10.5f, color))
                         box.addView(space(4))
                     }
             }
@@ -2165,16 +2123,16 @@ render()
             pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 6f), 0f)
         }
         private val chochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = validCloseColor
+            color = Color.rgb(33, 150, 243)
             strokeWidth = dp(2).toFloat()
         }
         private val livePricePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = prevDayCyan
+            color = Color.rgb(255, 214, 0)
             strokeWidth = dp(1).toFloat().coerceAtLeast(2.5f)
             pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 4f), 0f)
         }
         private val livePriceBadgePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = prevDayCyan
+            color = Color.rgb(255, 214, 0)
             style = android.graphics.Paint.Style.FILL
         }
         private val livePriceTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -2372,15 +2330,19 @@ render()
             }
             activeObs.forEach { ob ->
                 val dir = if (ob.direction == "RISE") "BULL" else "BEAR"
-                val obColor = if (ob.direction == "RISE") green else red
+                val obColor = if (ob.direction == "RISE") {
+                    Color.rgb(0, 200, 83)
+                } else {
+                    Color.rgb(244, 67, 54)
+                }
                 addChartLevel(ob.h1SweepPrice, ob.h1SweepEpoch, "$dir SWEEP", sweepOrange)
-                addChartLevel(ob.h1ChochPrice, ob.h1ChochEpoch, "$dir H1 CHoCH", validCloseColor, false)
+                addChartLevel(ob.h1ChochPrice, ob.h1ChochEpoch, "$dir H1 CHoCH", Color.rgb(33, 150, 243), false)
                 addChartLevel(ob.fvgHigh, ob.fvgEpoch, "$dir FVG HIGH", fvgBlue, false)
                 addChartLevel(ob.fvgLow, ob.fvgEpoch, "$dir FVG LOW", fvgBlue, false)
                 if (chartFvgBalanced(ob)) {
                     // Balance level is the far side that had to be reached.
                     val balancePrice = if (ob.direction == "RISE") ob.fvgLow else ob.fvgHigh
-                    addChartLevel(balancePrice, ob.fvgMitigatedEpoch, "$dir FVG BALANCED", fvgBlue, false)
+                    addChartLevel(balancePrice, ob.fvgMitigatedEpoch, "$dir FVG BALANCED", Color.rgb(77, 208, 225), false)
                 }
                 addChartLevel(ob.high, ob.originEpoch, "$dir 1H OB HIGH", obColor, false)
                 addChartLevel(ob.low, ob.originEpoch, "$dir 1H OB LOW", obColor, false)
@@ -2392,17 +2354,17 @@ render()
                         ob.touchedCandleHigh.takeIf { it > 0.0 }
                             ?.coerceIn(ob.low, ob.high) ?: ob.low
                     }
-                    addChartLevel(mitigationPrice, ob.touchedEpoch, "$dir OB MITIGATED", obColor, false)
+                    addChartLevel(mitigationPrice, ob.touchedEpoch, "$dir OB MITIGATED", Color.WHITE, false)
                 }
-                addChartLevel(ob.h1ValidClosePrice, ob.h1ValidCloseEpoch, "$dir H1 VALID CLOSE", validCloseColor)
+                addChartLevel(ob.h1ValidClosePrice, ob.h1ValidCloseEpoch, "$dir H1 VALID CLOSE", Color.WHITE)
                 if (identifiedM15Obs.contains(ob)) {
                     addChartLevel(ob.entryObHigh, ob.entryObEpoch, "$dir PINK HIGH", pink, false)
                     addChartLevel(ob.entryObLow, ob.entryObEpoch, "$dir PINK LOW", pink, false)
                 }
                 addChartLevel(ob.m15ConfirmationClose, ob.m15ConfirmationEpoch, "$dir 1ST 15M CHoCH", pink, false)
                 addChartLevel(ob.firstEntryPrice, ob.firstExecutionEpoch, "$dir EXEC 1 ENTRY", retestYellow, false)
-                addChartLevel(ob.retestSweepPrice, ob.retestSweepEpoch, "$dir RETEST SWEEP", retestYellow)
-                addChartLevel(ob.retestConfirmationClose, ob.retestConfirmationEpoch, "$dir 2ND 15M CHoCH", purple, false)
+                addChartLevel(ob.retestSweepPrice, ob.retestSweepEpoch, "$dir RETEST SWEEP", Color.rgb(255, 152, 0))
+                addChartLevel(ob.retestConfirmationClose, ob.retestConfirmationEpoch, "$dir 2ND 15M CHoCH", Color.rgb(186, 104, 255), false)
                 addChartLevel(ob.secondEntryPrice, ob.secondExecutionEpoch, "$dir EXEC 2 ENTRY", retestYellow, false)
             }
 
@@ -2587,16 +2549,15 @@ render()
             if (liveQuote > 0.0) {
                 val liveY = priceToY(liveQuote)
                 canvas.drawLine(padLeft, liveY, badgeLeft, liveY, livePricePaint)
-                rightTags.add(Triple(liveQuote, prevDayCyan, Color.BLACK))
+                rightTags.add(Triple(liveQuote, Color.rgb(255, 214, 0), Color.BLACK))
             }
             chartLevels.forEach { level ->
                 val textColor = if (
-                    level.color == retestYellow ||
-                    level.color == sweepOrange ||
-                    level.color == green ||
+                    level.color == Color.rgb(255, 214, 0) ||
+                    level.color == Color.rgb(255, 152, 0) ||
+                    level.color == Color.rgb(0, 200, 83) ||
                     level.color == Color.WHITE ||
-                    level.color == prevDayCyan ||
-                    level.color == purple
+                    level.color == Color.rgb(77, 208, 225)
                 ) Color.BLACK else Color.WHITE
                 rightTags.add(Triple(level.price, level.color, textColor))
             }
@@ -2634,7 +2595,7 @@ render()
                 val textBaseline = topY + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
                 canvas.drawText(label, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
             }
-            livePriceBadgePaint.color = prevDayCyan
+            livePriceBadgePaint.color = Color.rgb(255, 214, 0)
             livePriceTextPaint.color = Color.BLACK
         }
         }
