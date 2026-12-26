@@ -3797,9 +3797,13 @@ class DerivConnectionService : Service() {
                 val priorHigh = prior24.maxOf { it.high }
                 val priorLow = prior24.minOf { it.low }
 
+                // A 24H sweep may reclaim immediately or within the next
+                // two H1 candles. VIX 10 fell through the prior 24H low,
+                // closed below it, then reclaimed and travelled up; the
+                // old same-candle-only reclaim recorded no bullish sweep.
                 val directions = ArrayList<String>()
-                if (sweepCandle.high > priorHigh && closed[i - 1].high <= priorHigh && sweepCandle.close < priorHigh) directions.add("FALL")
-                if (sweepCandle.low < priorLow && closed[i - 1].low >= priorLow && sweepCandle.close > priorLow) directions.add("RISE")
+                if (sweepCandle.high > priorHigh && closed[i - 1].high <= priorHigh) directions.add("FALL")
+                if (sweepCandle.low < priorLow && closed[i - 1].low >= priorLow) directions.add("RISE")
 
                 for (direction in directions) {
                     val sweepLevel = if (direction == "FALL") priorHigh else priorLow
@@ -3809,11 +3813,19 @@ class DerivConnectionService : Service() {
                     if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == sweepEpoch) continue
                     if (sweepEpoch <= lastClosedTradeEpoch(symbol, direction)) continue
 
-                    val reclaimIndex = i
+                    val reclaimIndex = (i until minOf(i + 3, closed.size))
+                        .firstOrNull { idx ->
+                            if (direction == "FALL") {
+                                closed[idx].close < sweepLevel
+                            } else {
+                                closed[idx].close > sweepLevel
+                            }
+                        } ?: continue
+                    val sweepCandles = closed.subList(i, reclaimIndex + 1)
                     val extremePrice = if (direction == "FALL") {
-                        sweepCandle.high
+                        sweepCandles.maxOf { it.high }
                     } else {
-                        sweepCandle.low
+                        sweepCandles.minOf { it.low }
                     }
 
                     val targetSwing = if (direction == "FALL") {
@@ -3822,7 +3834,7 @@ class DerivConnectionService : Service() {
                         swingHighs.lastOrNull { it.first in 1 until i }
                     }
                     val breakIndex = if (targetSwing != null) {
-                        (i + 1 until closed.size).firstOrNull { idx ->
+                        (reclaimIndex + 1 until closed.size).firstOrNull { idx ->
                             if (direction == "FALL") closed[idx].close < targetSwing.second
                             else closed[idx].close > targetSwing.second
                         } ?: -1
@@ -3859,10 +3871,11 @@ class DerivConnectionService : Service() {
                     val breakLevel = targetSwing!!.second
                     val breakEpoch = closed[breakIndex].epoch
                     if (nowSec - breakEpoch !in 0L..activeSetupWindowSec) continue
+                    val reclaimLabel = if (reclaimIndex > i) ", DELAYED RECLAIM" else ""
                     val structureLabel = if (direction == "FALL") {
-                        "BEARISH REVERSAL (24H HIGH SWEEP → BEARISH H1 CHoCH)"
+                        "BEARISH REVERSAL (24H HIGH SWEEP$reclaimLabel → BEARISH H1 CHoCH)"
                     } else {
-                        "BULLISH REVERSAL (24H LOW SWEEP → BULLISH H1 CHoCH)"
+                        "BULLISH REVERSAL (24H LOW SWEEP$reclaimLabel → BULLISH H1 CHoCH)"
                     }
                     val ob = buildOrderBlock(
                         direction = direction,
