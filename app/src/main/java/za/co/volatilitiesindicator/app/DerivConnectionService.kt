@@ -2471,7 +2471,7 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
             ob.entryObEpoch >= h1End &&
             ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-            ob.entryObIdentifiedEpoch in h1End..(h1End + h1ObWindowSec)
+            ob.entryObIdentifiedEpoch >= h1End
     }
 
     private fun m15ExecutionDeadlineEpoch(ob: OrderBlockState): Long {
@@ -2791,7 +2791,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     candle.high < activeCandidate.high && candle.low < activeCandidate.low
                 }
                 if (opposing && closerToPrice &&
-                    candleEnd in h1End..(h1End + h1ObWindowSec) &&
+                    candleEnd >= h1End &&
                     candleEnd > locallyExpiredIdentifiedEpoch
                 ) {
                     candidate = candle
@@ -2839,7 +2839,7 @@ if (currentPercent > position.trailingPeakPercent) {
             if (opposing &&
                 (candleTouchesZone(candle, ob.low, ob.high) ||
                     candleTouchesZone(candle, ob.fvgLow, ob.fvgHigh)) &&
-                candleEnd in h1End..(h1End + h1ObWindowSec) &&
+                candleEnd >= h1End &&
                 candleEnd > locallyExpiredIdentifiedEpoch
             ) {
                 candidate = candle
@@ -2949,61 +2949,10 @@ if (currentPercent > position.trailingPeakPercent) {
             changed = true
         }
 
-        // 1H OB window: the 15M OB must be identified within 8 hours after
-        // the H1 touch candle expires. After that, price must exit and
-        // retouch the 1H OB to start a new episode.
-        if (ob.touched && !hasValidM15OrderBlock(ob)) {
-            val h1End = h1TouchCandleEndEpoch(ob)
-            val windowEnd = h1End + h1ObWindowSec
-            if (h1End > 0L && nowSec > windowEnd) {
-                var exited = false
-                var retouch: DerivApiClient.Candle? = null
-                val closed = candles.sortedBy { it.epoch }
-                    .filter { it.epoch + 900L <= nowSec && it.epoch >= windowEnd }
-                for (candle in closed) {
-                    val fullyOutside = candle.low > ob.high || candle.high < ob.low
-                    if (fullyOutside) {
-                        exited = true
-                    } else if (exited && candleTouchesZone(candle, ob.low, ob.high)) {
-                        retouch = candle
-                        break
-                    }
-                }
-                if (retouch != null) {
-                    clearM15OrderBlock(ob)
-                    ob.m15ExpiredIdentifiedEpoch = 0L
-                    ob.fvgMitigatedEpoch = 0L
-                    ob.h1ValidCloseEpoch = 0L
-                    ob.h1ValidClosePrice = 0.0
-                    ob.touched = true
-                    ob.touchedEpoch = retouch.epoch
-                    ob.touchedCandleHigh = retouch.high
-                    ob.touchedCandleLow = retouch.low
-                    ob.h1ObRearmRequired = false
-                    touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = retouch.epoch
-                } else {
-                    clearM15OrderBlock(ob)
-                    if (!ob.h1ObRearmRequired) changed = true
-                    ob.h1ObRearmRequired = true
-                    if (quote > 0.0 && quote !in ob.low..ob.high) {
-                        ob.touched = false
-                        ob.touchedEpoch = 0L
-                        ob.touchedCandleHigh = 0.0
-                        ob.touchedCandleLow = 0.0
-                        ob.fvgMitigatedEpoch = 0L
-                        ob.h1ValidCloseEpoch = 0L
-                        ob.h1ValidClosePrice = 0.0
-                        ob.h1ObRearmRequired = false
-                        ob.m15ExpiredIdentifiedEpoch = 0L
-                        touchedOrderBlockEpochs.remove("$symbol|${ob.identifiedEpoch}")
-                    }
-                }
-                changed = true
-            } else if (ob.h1ObRearmRequired) {
-                ob.h1ObRearmRequired = false
-                changed = true
-            }
-        }
+        // FVG balance, 1H OB mitigation and H1 valid close are proved
+        // steps. They are not cleared because pink did not form within
+        // 8 hours, and a later retouch does not send the setup back to
+        // waiting FVG full balance after price already balanced it.
         return changed
     }
 
@@ -3561,22 +3510,26 @@ if (currentPercent > position.trailingPeakPercent) {
             }
         }
 
-        if (!ob.touched) {
-            val touch = closed.firstOrNull { candleTouchesZone(it, ob.low, ob.high) }
-            if (touch != null) {
-                ob.touched = true
-                ob.touchedEpoch = touch.epoch
-                ob.touchedCandleHigh = touch.high
-                ob.touchedCandleLow = touch.low
-                changed = true
-            }
+        // First proved mitigation/balance after identification governs.
+        // A later retouch must not replace the first mitigation time or
+        // erase an FVG balance that price already completed.
+        val firstTouch = closed.firstOrNull { candleTouchesZone(it, ob.low, ob.high) }
+        if (firstTouch != null &&
+            (!ob.touched || ob.touchedEpoch > firstTouch.epoch + 3600L)
+        ) {
+            ob.touched = true
+            ob.touchedEpoch = firstTouch.epoch
+            ob.touchedCandleHigh = firstTouch.high
+            ob.touchedCandleLow = firstTouch.low
+            changed = true
         }
-        if (ob.fvgMitigatedEpoch <= 0L) {
-            val balance = closed.firstOrNull { candleBalancesFvg(ob, it) }
-            if (balance != null) {
-                ob.fvgMitigatedEpoch = balance.epoch
-                changed = true
-            }
+        val firstBalance = closed.firstOrNull { candleBalancesFvg(ob, it) }
+        if (firstBalance != null &&
+            (ob.fvgMitigatedEpoch <= 0L ||
+                ob.fvgMitigatedEpoch > firstBalance.epoch + 3600L)
+        ) {
+            ob.fvgMitigatedEpoch = firstBalance.epoch
+            changed = true
         }
         if (ob.touched && ob.fvgMitigatedEpoch > 0L && ob.h1ValidCloseEpoch <= 0L) {
             val mitigationEpoch = maxOf(ob.touchedEpoch, ob.fvgMitigatedEpoch)
