@@ -1587,14 +1587,21 @@ render()
                 (ob.touchedEpoch / 3600L) * 3600L + 3600L
             } else 0L
         }
+        fun pinkDeadline(ob: OrderBlockState?): Long {
+            if (ob == null) return 0L
+            return if (ob.entryObDeadlineEpoch > 0L) {
+                ob.entryObDeadlineEpoch
+            } else {
+                ob.entryObIdentifiedEpoch + 180L * 60L
+            }
+        }
         fun hasM15Ob(ob: OrderBlockState?): Boolean {
             val h1End = h1TouchEnd(ob)
-            val h1Start = h1End - 3600L
             return ob != null && ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
                 ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                ob.entryObEpoch in h1Start until h1End &&
                 ob.entryObEpoch >= (ob.touchedEpoch / 900L) * 900L &&
                 ob.entryObIdentifiedEpoch == ob.entryObEpoch + 900L &&
+                pinkDeadline(ob) >= ob.entryObIdentifiedEpoch &&
                 ob.poiInducementPrice > 0.0 && ob.poiInducementEpoch > 0L
         }
         fun executionDeadline(ob: OrderBlockState?): Long {
@@ -1606,7 +1613,7 @@ render()
                 nowSec > executionDeadline(ob)
         fun executionReady(ob: OrderBlockState?): Boolean {
             if (ob == null || !hasM15Ob(ob)) return false
-            val windowEnd = ob.entryObIdentifiedEpoch + 180L * 60L
+            val windowEnd = pinkDeadline(ob)
             val closeBeyondPink = if (ob.direction == "RISE") {
                 ob.m15ConfirmationClose > ob.entryObHigh
             } else {
@@ -1626,7 +1633,7 @@ render()
                 val activeUntil = if (ob.m15ConfirmationEpoch > 0L) {
                     executionDeadline(ob)
                 } else {
-                    ob.entryObIdentifiedEpoch + 180L * 60L
+                    pinkDeadline(ob)
                 }
                 if (nowSec <= activeUntil) return true
             }
@@ -1672,7 +1679,7 @@ render()
                 executionReady(ob) -> "STAGE 6 $dirWord POI TRIGGER CONFIRMED · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
                 executionMissed(ob) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
                 hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-                hasM15Ob(ob) -> "STAGE 5 $dirWord PINK 15M OB IDENTIFIED · WAITING 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
+                hasM15Ob(ob) -> "STAGE 5 $dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED · WAITING 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
                 poiEpisodeActive(ob) -> "STAGE 4 $dirWord H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
                 ob.touched && poiMustLeaveFirst(ob) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
                 ob.touched -> "STAGE 4 $dirWord · WAITING PRICE TO RETURN TO H1 FVG"
@@ -1691,7 +1698,8 @@ render()
             ob.direction, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
             ob.h1SweepPrice, ob.h1SweepEpoch, ob.h1ChochPrice, ob.h1ChochEpoch,
             ob.touched, ob.touchedEpoch, ob.entryObLow, ob.entryObHigh,
-            ob.entryObEpoch, ob.entryObIdentifiedEpoch, ob.m15ObTouched,
+            ob.entryObEpoch, ob.entryObIdentifiedEpoch, ob.entryObDeadlineEpoch,
+            ob.entryObRelocated, ob.m15ObTouched,
             ob.m15ObTouchEpoch, ob.m15ObRearmRequired, ob.h1ObRearmRequired,
             ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, ob.m15ExpiredIdentifiedEpoch,
             ob.poiInducementPrice, ob.poiInducementEpoch, ob.poiInducementSweptEpoch,
@@ -1843,7 +1851,7 @@ render()
                     isRunningSide -> "ACTIVE TRADE"
                     else -> "WAITING"
                 }}" to s4,
-                "5. PINK 15M OB [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}) · TRIGGER BY ${formatDateTime(ob.entryObIdentifiedEpoch + 180L * 60L)}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
+                "5. ${if (ob?.entryObRelocated == true) "RELOCATED " else ""}PINK 15M OB [${if (s5) "✓" else " "}] ${if (hasM15Ob(ob) && ob != null) "${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)}) · TRIGGER BY ${formatDateTime(pinkDeadline(ob))}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s5,
                 "6. POI TRIGGER / EXECUTION [${if (s6) "✓" else " "}] ${when {
                     ob != null && ob.m15ConfirmationEpoch > 0L -> "TRIGGER CONFIRMED @ ${formatDateTime(ob.m15ConfirmationEpoch)} · TAPPED PINK · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} ${if (ob.direction == "RISE") "ABOVE PINK HIGH" else "BELOW PINK LOW"} · $executionText"
                     else -> executionText
@@ -2102,11 +2110,11 @@ render()
                 val h1End = if (ob.touchedEpoch > 0L) {
                     (ob.touchedEpoch / 3600L) * 3600L + 3600L
                 } else 0L
-                val h1Start = h1End - 3600L
                 ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
                     ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                    ob.entryObEpoch in h1Start until h1End &&
+                    ob.entryObEpoch >= (ob.touchedEpoch / 900L) * 900L &&
                     ob.entryObIdentifiedEpoch == ob.entryObEpoch + 900L &&
+                    (if (ob.entryObDeadlineEpoch > 0L) ob.entryObDeadlineEpoch else ob.entryObIdentifiedEpoch + 180L * 60L) >= ob.entryObIdentifiedEpoch &&
                     ob.poiInducementPrice > 0.0 && ob.poiInducementEpoch > 0L
             }
 
