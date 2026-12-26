@@ -4513,13 +4513,8 @@ class DerivConnectionService : Service() {
         // supersedes the other: the earliest completed pink trigger
         // among both paths and both sides executes first.
 
-        val readyCandidates = listOfNotNull(
-            primaryOrderBlock(activeList, "RISE", nowSec, "REVERSAL"),
-            primaryOrderBlock(activeList, "RISE", nowSec, "OB_TO_OB"),
-            primaryOrderBlock(activeList, "FALL", nowSec, "REVERSAL"),
-            primaryOrderBlock(activeList, "FALL", nowSec, "OB_TO_OB")
-        )
-            .filter { m15ExecutionReady(it, nowSec) }
+        val readyCandidates = activeList
+    .filter { m15ExecutionReady(it, nowSec) }
             .sortedWith(
                 compareBy<OrderBlockState> { it.m15ConfirmationEpoch }
                     .thenBy { it.entryObIdentifiedEpoch }
