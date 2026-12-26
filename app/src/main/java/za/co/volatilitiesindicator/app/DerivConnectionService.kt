@@ -2411,22 +2411,6 @@ class DerivConnectionService : Service() {
             "REVERSAL" -> ob.h1SweepEpoch > 0L &&
                 ob.h1ChochEpoch > ob.h1SweepEpoch &&
                 ob.identifiedEpoch >= ob.h1ChochEpoch
-            "OB_TO_OB" -> ob.oppositeObLow > 0.0 &&
-                ob.oppositeObHigh > ob.oppositeObLow &&
-                ob.oppositeObOriginEpoch > 0L &&
-                ob.oppositeFvgLow > 0.0 && ob.oppositeFvgHigh > ob.oppositeFvgLow &&
-                ob.oppositeFvgEpoch > 0L &&
-                ob.oppositeMitigationEpoch > ob.oppositeFvgEpoch &&
-                ob.oppositeMitigationPrice > 0.0 &&
-                ob.identifiedEpoch == ob.oppositeMitigationEpoch &&
-                ob.originEpoch < ob.oppositeMitigationEpoch &&
-                ob.poiFvgEpoch < ob.oppositeMitigationEpoch &&
-                if (ob.deliveryEpoch > 0L) {
-                    ob.deliveryEpoch - ob.oppositeMitigationEpoch in
-                        3600L..7L * 24L * 3600L
-                } else {
-                    nowSec - ob.oppositeMitigationEpoch in 0L..7L * 24L * 3600L
-                }
             else -> false
         }
     }
@@ -3405,7 +3389,7 @@ class DerivConnectionService : Service() {
             primary != null -> orderBlockStageText(symbol, primary, nowSec)
             activeLiquiditySweepsByIndex[symbol].orEmpty().isNotEmpty() ->
                 "STAGE 1-2 · MONITORING H1 LIQUIDITY SWEEPS AND CHoCH"
-            else -> "WAITING FOR H1 LIQUIDITY SWEEP OR OB-TO-OB MITIGATION"
+            else -> "WAITING FOR H1 LIQUIDITY SWEEP"
         }
     }
 
@@ -4030,240 +4014,6 @@ class DerivConnectionService : Service() {
             }
 
 
-            // OB-to-OB equal path. Scan every H1 OB+FVG zone, not only
-            // zones produced by a liquidity sweep and CHoCH. A pair arms
-            // when the opposite zone is mitigated first and price then
-            // delivers to a fresh opposing zone. No sweep is required.
-            val obFvgZones = ArrayList<ObFvgZone>()
-            for (patternIndex in 2..closed.lastIndex) {
-                val firstCandle = closed[patternIndex - 2]
-                val thirdCandle = closed[patternIndex]
-                if (thirdCandle.low > firstCandle.high) {
-                    val fvgLow = firstCandle.high
-                    val fvgHigh = thirdCandle.low
-                    val originIndex = (patternIndex - 1 downTo maxOf(0, patternIndex - 4))
-                        .firstOrNull { idx ->
-                            val candidate = closed[idx]
-                            candidate.close < candidate.open &&
-                                fvgLow <= candidate.high && fvgHigh >= candidate.low &&
-                                fvgHigh - fvgLow >= (candidate.high - candidate.low) * 0.10
-                        }
-                    if (originIndex != null) {
-                        val origin = closed[originIndex]
-                        obFvgZones.add(
-                            ObFvgZone(
-                                direction = "RISE",
-                                low = origin.low,
-                                high = origin.high,
-                                originEpoch = origin.epoch,
-                                fvgLow = fvgLow,
-                                fvgHigh = fvgHigh,
-                                fvgEpoch = thirdCandle.epoch
-                            )
-                        )
-                    }
-                }
-                if (thirdCandle.high < firstCandle.low) {
-                    val fvgLow = thirdCandle.high
-                    val fvgHigh = firstCandle.low
-                    val originIndex = (patternIndex - 1 downTo maxOf(0, patternIndex - 4))
-                        .firstOrNull { idx ->
-                            val candidate = closed[idx]
-                            candidate.close > candidate.open &&
-                                fvgLow <= candidate.high && fvgHigh >= candidate.low &&
-                                fvgHigh - fvgLow >= (candidate.high - candidate.low) * 0.10
-                        }
-                    if (originIndex != null) {
-                        val origin = closed[originIndex]
-                        obFvgZones.add(
-                            ObFvgZone(
-                                direction = "FALL",
-                                low = origin.low,
-                                high = origin.high,
-                                originEpoch = origin.epoch,
-                                fvgLow = fvgLow,
-                                fvgHigh = fvgHigh,
-                                fvgEpoch = thirdCandle.epoch
-                            )
-                        )
-                    }
-                }
-            }
-            val dedupedZones = obFvgZones
-                .groupBy { "${it.direction}|${it.originEpoch}" }
-                .values
-                .mapNotNull { group ->
-                    group.minWithOrNull(
-                        compareBy<ObFvgZone> { zone ->
-                            if (zone.direction == "RISE") {
-                                kotlin.math.abs(zone.high - zone.fvgLow)
-                            } else {
-                                kotlin.math.abs(zone.fvgHigh - zone.low)
-                            }
-                        }.thenBy { it.fvgEpoch }
-                    )
-                }
-
-            fun zoneClosedThrough(
-                zone: ObFvgZone,
-                fromExclusiveEpoch: Long,
-                untilInclusiveEpoch: Long
-            ): Boolean = closed.any { candle ->
-                candle.epoch > fromExclusiveEpoch &&
-                    candle.epoch <= untilInclusiveEpoch &&
-                    if (zone.direction == "RISE") candle.close < zone.low
-                    else candle.close > zone.high
-            }
-
-            fun firstZoneMitigation(
-                zone: ObFvgZone,
-                earliestEpoch: Long,
-                latestEpoch: Long
-            ): DerivApiClient.Candle? = closed.firstOrNull { candle ->
-                candle.epoch >= maxOf(zone.fvgEpoch + 3600L, earliestEpoch) &&
-                    candle.epoch <= latestEpoch &&
-                    candleOverlapsZone(candle, zone.fvgLow, zone.fvgHigh)
-            }
-
-            fun zoneMitigationEpisodes(zone: ObFvgZone): List<DerivApiClient.Candle> {
-                val episodes = ArrayList<DerivApiClient.Candle>()
-                var requireLeave = false
-                for (candle in closed) {
-                    if (candle.epoch < zone.fvgEpoch + 3600L) continue
-                    val overlaps = candleOverlapsZone(candle, zone.fvgLow, zone.fvgHigh)
-                    if (requireLeave) {
-                        if (!overlaps) requireLeave = false
-                        continue
-                    }
-                    if (overlaps) {
-                        episodes.add(candle)
-                        requireLeave = true
-                    }
-                }
-                return episodes
-            }
-
-            for (targetDirection in listOf("RISE", "FALL")) {
-                val sourceDirection = if (targetDirection == "RISE") "FALL" else "RISE"
-                val sourceZones = dedupedZones.filter { it.direction == sourceDirection }
-                val targetZones = dedupedZones.filter { it.direction == targetDirection }
-                for (source in sourceZones) {
-                    for (sourceMitigation in zoneMitigationEpisodes(source)) {
-                        if (sourceMitigation.epoch <= lastClosedTradeEpoch(symbol, targetDirection)) continue
-                        if (nowSec - sourceMitigation.epoch !in 0L..activeSetupWindowSec) continue
-                        if (zoneClosedThrough(source, source.fvgEpoch, sourceMitigation.epoch)) continue
-
-                        val candidates = targetZones.mapNotNull { target ->
-                            val gap = if (targetDirection == "FALL") {
-                                target.low - source.high
-                            } else {
-                                source.low - target.high
-                            }
-                            val midpoint = if (targetDirection == "FALL") {
-                                (source.high + target.low) / 2.0
-                            } else {
-                                (target.high + source.low) / 2.0
-                            }
-                            val volatility = volatilityForSymbol(symbol)
-                            val minGap = if (volatility > 0.0 && midpoint > 0.0) {
-                                midpoint * volatility * 0.0001 * 2.0
-                            } else {
-                                0.0
-                            }
-                            if (gap <= minGap) return@mapNotNull null
-                            if (target.originEpoch >= sourceMitigation.epoch ||
-                                target.fvgEpoch >= sourceMitigation.epoch
-                            ) return@mapNotNull null
-                            if (firstZoneMitigation(
-                                    target,
-                                    target.fvgEpoch + 3600L,
-                                    sourceMitigation.epoch
-                                ) != null
-                            ) return@mapNotNull null
-                            val targetMitigation = firstZoneMitigation(
-                                target,
-                                sourceMitigation.epoch + 3600L,
-                                sourceMitigation.epoch + 7L * 24L * 3600L
-                            )
-                            if (targetMitigation == null &&
-                                nowSec - sourceMitigation.epoch > 7L * 24L * 3600L
-                            ) return@mapNotNull null
-                            val deliveryEnd = targetMitigation?.epoch
-                                ?: minOf(nowSec, sourceMitigation.epoch + 7L * 24L * 3600L)
-                            if (zoneClosedThrough(source, sourceMitigation.epoch, deliveryEnd)) {
-                                return@mapNotNull null
-                            }
-                            if (zoneClosedThrough(target, target.fvgEpoch, deliveryEnd)) {
-                                return@mapNotNull null
-                            }
-                            val candidateKey = "$targetDirection|OB_TO_OB|${target.originEpoch}|" +
-                                "${source.originEpoch}|${sourceMitigation.epoch}"
-                            val candidateExisting = existingByKey[candidateKey]
-                            if (candidateExisting != null &&
-                                (candidateExisting.consumed || candidateExisting.invalidated)
-                            ) return@mapNotNull null
-                            Triple(target, gap, targetMitigation)
-                        }
-                        val selected = candidates.minWithOrNull(
-                            compareBy<Triple<ObFvgZone, Double, DerivApiClient.Candle?>> { it.second }
-                                .thenByDescending { it.first.originEpoch }
-                        ) ?: continue
-                        val target = selected.first
-                        val targetMitigation = selected.third
-                        val key = "$targetDirection|OB_TO_OB|${target.originEpoch}|" +
-                            "${source.originEpoch}|${sourceMitigation.epoch}"
-                        val existing = existingByKey[key]
-                        if (existing != null && (existing.consumed || existing.invalidated)) continue
-                        val dirWord = if (targetDirection == "RISE") "BULLISH" else "BEARISH"
-                        val oppositeWord = if (targetDirection == "RISE") "BEARISH" else "BULLISH"
-                        val state = existing ?: OrderBlockState(
-                            direction = targetDirection,
-                            low = target.low,
-                            high = target.high,
-                            identifiedEpoch = sourceMitigation.epoch,
-                            originEpoch = target.originEpoch,
-                            setupMode = "OB_TO_OB",
-                            marketStructure = "$dirWord OB-TO-OB MITIGATION " +
-                                "($oppositeWord OB MITIGATED → $dirWord OB+FVG · NO LIQUIDITY SWEEP REQUIRED)"
-                        )
-                        if (state.poiFvgLow != target.fvgLow ||
-                            state.poiFvgHigh != target.fvgHigh ||
-                            state.poiFvgEpoch != target.fvgEpoch
-                        ) {
-                            if (state.touched) {
-                                state.touched = false
-                                state.touchedEpoch = 0L
-                                state.touchedCandleHigh = 0.0
-                                state.touchedCandleLow = 0.0
-                                clearM15OrderBlock(state)
-                            }
-                        }
-                        state.low = target.low
-                        state.high = target.high
-                        state.poiFvgLow = target.fvgLow
-                        state.poiFvgHigh = target.fvgHigh
-                        state.poiFvgEpoch = target.fvgEpoch
-                        state.oppositeObLow = source.low
-                        state.oppositeObHigh = source.high
-                        state.oppositeObOriginEpoch = source.originEpoch
-                        state.oppositeFvgLow = source.fvgLow
-                        state.oppositeFvgHigh = source.fvgHigh
-                        state.oppositeFvgEpoch = source.fvgEpoch
-                        state.oppositeMitigationEpoch = sourceMitigation.epoch
-                        state.oppositeMitigationPrice = if (sourceDirection == "RISE") {
-                            source.fvgHigh
-                        } else {
-                            source.fvgLow
-                        }
-                        state.deliveryEpoch = targetMitigation?.epoch ?: 0L
-                        if (isValidH1OrderBlock(state, nowSec) &&
-                            rebuiltObs.none { orderBlockKey(it) == key }
-                        ) {
-                            rebuiltObs.add(state)
-                        }
-                    }
-                }
-            }
 
             // Preserve a still-valid restored OB if the current history page
             // does not rebuild it, provided it has not been closed through.
@@ -5044,7 +4794,7 @@ class DerivConnectionService : Service() {
             private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
         val savedStructure = j.optString("marketStructure")
         val savedMode = j.optString("setupMode", "REVERSAL")
-        if (savedStructure.isBlank() || (savedMode != "REVERSAL" && savedMode != "OB_TO_OB") || savedStructure.contains("CONTINUATION")) return null
+        if (savedStructure.isBlank() || savedMode != "REVERSAL" || savedStructure.contains("CONTINUATION")) return null
         return OrderBlockState(
             direction = j.getString("direction"),
             low = j.getDouble("low"),
