@@ -1560,22 +1560,22 @@ render()
         // Keep each pipeline internally consistent: when a primary OB exists,
         // show that OB's own sweep and CHoCH. Do not mix in a newer waiting
         // sweep, which previously produced "CHoCH 0.000".
-        val bullSweepLvl = if (bullOb?.setupMode == "OB_TO_OB") 0.0 else bullOb?.h1SweepPrice?.takeIf { it > 0.0 }
+        val bullSweepLvl = bullOb?.h1SweepPrice?.takeIf { it > 0.0 }
             ?: (svc?.bullishSweepLevel?.get(symbol) ?: 0.0)
-        val bullSweepEp = if (bullOb?.setupMode == "OB_TO_OB") 0L else bullOb?.h1SweepEpoch?.takeIf { it > 0L }
+        val bullSweepEp = bullOb?.h1SweepEpoch?.takeIf { it > 0L }
             ?: (svc?.bullishSweepTime?.get(symbol) ?: 0L)
-        val bullChochLvl = if (bullOb?.setupMode == "OB_TO_OB") 0.0 else bullOb?.h1ChochPrice?.takeIf { it > 0.0 }
+        val bullChochLvl = bullOb?.h1ChochPrice?.takeIf { it > 0.0 }
             ?: (svc?.bullishChochLevel?.get(symbol) ?: 0.0)
-        val bullChochEp = if (bullOb?.setupMode == "OB_TO_OB") 0L else bullOb?.h1ChochEpoch?.takeIf { it > 0L }
+        val bullChochEp = bullOb?.h1ChochEpoch?.takeIf { it > 0L }
             ?: (svc?.bullishChochTime?.get(symbol) ?: 0L)
 
-        val bearSweepLvl = if (bearOb?.setupMode == "OB_TO_OB") 0.0 else bearOb?.h1SweepPrice?.takeIf { it > 0.0 }
+        val bearSweepLvl = bearOb?.h1SweepPrice?.takeIf { it > 0.0 }
             ?: (svc?.bearishSweepLevel?.get(symbol) ?: 0.0)
-        val bearSweepEp = if (bearOb?.setupMode == "OB_TO_OB") 0L else bearOb?.h1SweepEpoch?.takeIf { it > 0L }
+        val bearSweepEp = bearOb?.h1SweepEpoch?.takeIf { it > 0L }
             ?: (svc?.bearishSweepTime?.get(symbol) ?: 0L)
-        val bearChochLvl = if (bearOb?.setupMode == "OB_TO_OB") 0.0 else bearOb?.h1ChochPrice?.takeIf { it > 0.0 }
+        val bearChochLvl = bearOb?.h1ChochPrice?.takeIf { it > 0.0 }
             ?: (svc?.bearishChochLevel?.get(symbol) ?: 0.0)
-        val bearChochEp = if (bearOb?.setupMode == "OB_TO_OB") 0L else bearOb?.h1ChochEpoch?.takeIf { it > 0L }
+        val bearChochEp = bearOb?.h1ChochEpoch?.takeIf { it > 0L }
             ?: (svc?.bearishChochTime?.get(symbol) ?: 0L)
 
         val bullRunning = runningPos?.direction == "RISE"
@@ -1675,16 +1675,14 @@ render()
         }
         fun stageText(ob: OrderBlockState): String {
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-            val pathWord = if (ob.setupMode == "OB_TO_OB") "OB-TO-OB " else ""
             return when {
-                executionReady(ob) -> "STAGE 6 $pathWord$dirWord POI TRIGGER CONFIRMED · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
-                executionMissed(ob) -> "$pathWord$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
-                hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "$pathWord$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
-                hasM15Ob(ob) -> "STAGE 5 $pathWord$dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED · WAITING 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
-                poiEpisodeActive(ob) -> "STAGE 4 $pathWord$dirWord H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
-                ob.touched && poiMustLeaveFirst(ob) -> "STAGE 4 $pathWord$dirWord · WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
-                ob.touched -> "STAGE 4 $pathWord$dirWord · WAITING PRICE TO RETURN TO H1 FVG"
-                ob.setupMode == "OB_TO_OB" -> "STAGE 3 OB-TO-OB $dirWord · OPPOSITE OB MITIGATED · WAITING DELIVERY TO THIS OB+FVG"
+                executionReady(ob) -> "STAGE 6 $dirWord POI TRIGGER CONFIRMED · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
+                executionMissed(ob) -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION MISSED · RELEASED"
+                hasM15Ob(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord POI TRIGGER CONFIRMED · EXECUTION NOT READY"
+                hasM15Ob(ob) -> "STAGE 5 $dirWord ${if (ob.entryObRelocated) "RELOCATED " else ""}PINK 15M OB IDENTIFIED · WAITING 15M TAP + CLOSE BEYOND PINK WITHIN 180M"
+                poiEpisodeActive(ob) -> "STAGE 4 $dirWord H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
+                ob.touched && poiMustLeaveFirst(ob) -> "STAGE 4 $dirWord · WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
+                ob.touched -> "STAGE 4 $dirWord · WAITING PRICE TO RETURN TO H1 FVG"
                 else -> "STAGE 3 $dirWord 1H OB + FVG IDENTIFIED · WAITING PRICE TO MITIGATE H1 FVG"
             }
         }
@@ -1770,15 +1768,15 @@ render()
         }
         lastIndexCardSignature[symbol] = signature
 
-        val bullS1 = bullRunning || bullOb?.setupMode == "OB_TO_OB" || (bullSweepLvl > 0.0 && bullSweepEp > 0L)
-        val bullS2 = bullRunning || (bullOb?.setupMode == "OB_TO_OB" && bullOb.deliveryEpoch > 0L) || (bullChochLvl > 0.0 && bullChochEp > 0L)
+        val bullS1 = bullRunning || (bullSweepLvl > 0.0 && bullSweepEp > 0L)
+        val bullS2 = bullRunning || (bullChochLvl > 0.0 && bullChochEp > 0L)
         val bullS3 = bullRunning || bullOb != null
         val bullS4 = bullRunning || (bullOb != null && (poiEpisodeActive(bullOb) || hasM15Ob(bullOb)))
         val bullS5 = bullRunning || (hasM15Ob(bullOb) && !executionMissed(bullOb))
         val bullS6 = bullRunning || bullReady
 
-        val bearS1 = bearRunning || bearOb?.setupMode == "OB_TO_OB" || (bearSweepLvl > 0.0 && bearSweepEp > 0L)
-        val bearS2 = bearRunning || (bearOb?.setupMode == "OB_TO_OB" && bearOb.deliveryEpoch > 0L) || (bearChochLvl > 0.0 && bearChochEp > 0L)
+        val bearS1 = bearRunning || (bearSweepLvl > 0.0 && bearSweepEp > 0L)
+        val bearS2 = bearRunning || (bearChochLvl > 0.0 && bearChochEp > 0L)
         val bearS3 = bearRunning || bearOb != null
         val bearS4 = bearRunning || (bearOb != null && (poiEpisodeActive(bearOb) || hasM15Ob(bearOb)))
         val bearS5 = bearRunning || (hasM15Ob(bearOb) && !executionMissed(bearOb))
@@ -1786,15 +1784,13 @@ render()
 
         val masterDecision = when {
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
-            bullReady -> "STAGE 6 ${if (bullOb?.setupMode == "OB_TO_OB") "OB-TO-OB " else ""}BULLISH POI TRIGGER CONFIRMED · EXECUTING RISE"
-            bearReady -> "STAGE 6 ${if (bearOb?.setupMode == "OB_TO_OB") "OB-TO-OB " else ""}BEARISH POI TRIGGER CONFIRMED · EXECUTING FALL"
+            bullReady -> "STAGE 6 BULLISH POI TRIGGER CONFIRMED · EXECUTING RISE"
+            bearReady -> "STAGE 6 BEARISH POI TRIGGER CONFIRMED · EXECUTING FALL"
             bullOb != null && bearOb != null && (bullOb.touched || bearOb.touched) ->
                 "DUAL PIPELINE · ${stageText(bullOb)} | ${stageText(bearOb)}"
             bullOb != null && bullOb.touched -> stageText(bullOb)
             bearOb != null && bearOb.touched -> stageText(bearOb)
             bullOb != null && bearOb != null -> "DUAL STAGE 3 · BULL OB + FVG (${formatPrice(symbol, bullOb.poiFvgLow)}-${formatPrice(symbol, bullOb.poiFvgHigh)}) & BEAR OB + FVG (${formatPrice(symbol, bearOb.poiFvgLow)}-${formatPrice(symbol, bearOb.poiFvgHigh)})"
-            bullOb != null && bullOb.setupMode == "OB_TO_OB" -> stageText(bullOb)
-            bearOb != null && bearOb.setupMode == "OB_TO_OB" -> stageText(bearOb)
             bullOb != null -> "STAGE 3 BULLISH 1H OB + FVG (${formatPrice(symbol, bullOb.poiFvgLow)}-${formatPrice(symbol, bullOb.poiFvgHigh)}) · WAITING PRICE TO MITIGATE H1 FVG"
             bearOb != null -> "STAGE 3 BEARISH 1H OB + FVG (${formatPrice(symbol, bearOb.poiFvgLow)}-${formatPrice(symbol, bearOb.poiFvgHigh)}) · WAITING PRICE TO MITIGATE H1 FVG"
             bullS1 || bearS1 -> "DUAL SCANNER · MONITORING H1 SWEEPS & CHoCH (BOTH SIDES)"
@@ -1810,7 +1806,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: DUAL-SIDED REVERSAL + OB-TO-OB · FIRST TRIGGER EXECUTES · BULLISH TOUCH & BEARISH TOUCH"
+            "MODE: LEG 1 DUAL-SIDED REVERSAL · LEG 2 H1 OB+FVG TOUCH · LEG 3 RISE/FALL WITH LEG 1"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1844,22 +1840,13 @@ render()
                 poiEpisodeActive(ob) -> "H1 FVG MITIGATED · WAITING PINK 15M OB IDENTIFICATION"
                 poiMustLeaveFirst(ob) -> "WAITING PRICE TO LEAVE AND RETURN TO H1 FVG"
                 ob != null && ob.touched -> "WAITING PRICE TO RETURN TO H1 FVG"
-                ob != null && ob.setupMode == "OB_TO_OB" -> "OB-TO-OB · OPPOSITE OB MITIGATED · WAITING DELIVERY TO THIS OB+FVG"
                 ob != null -> "OB + FVG · WAITING PRICE TO MITIGATE H1 FVG"
                 else -> "WAITING"
             }
             val stageLines = listOf(
-                (if (ob?.setupMode == "OB_TO_OB") {
-                    "1. OB-TO-OB OPPOSITE OB+FVG MITIGATED [✓] OB ${formatPrice(symbol, ob.oppositeObLow)}-${formatPrice(symbol, ob.oppositeObHigh)} · FVG ${formatPrice(symbol, ob.oppositeFvgLow)}-${formatPrice(symbol, ob.oppositeFvgHigh)} @ ${formatPrice(symbol, ob.oppositeMitigationPrice)} @ ${formatDateTime(ob.oppositeMitigationEpoch)}"
-                } else {
-                    "1. LIQUIDITY SWEEP H1 [${if (s1) "✓" else " "}] ${if (s1) "${formatPrice(symbol, sweepLvl)} @ ${formatDateTime(sweepEp)}" else "WAITING"}"
-                }) to s1,
-                (if (ob?.setupMode == "OB_TO_OB") {
-                    "2. OB-TO-OB DELIVERY [${if (s2) "✓" else " "}] ${if (ob.deliveryEpoch > 0L) "DELIVERED @ ${formatDateTime(ob.deliveryEpoch)}" else "WAITING DELIVERY TO THIS OB+FVG"}"
-                } else {
-                    "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else "WAITING"}"
-                }) to s2,
-                "${if (ob?.setupMode == "OB_TO_OB") "3. OB-TO-OB TARGET 1H OB + FVG" else "3. 1H OB + FVG IDENTIFIED"} [${if (s3) "✓" else " "}] ${if (ob != null) "OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · FVG ${formatPrice(symbol, ob.poiFvgLow)}-${formatPrice(symbol, ob.poiFvgHigh)} (origin ${formatDateTime(ob.originEpoch)}, ${if (ob.setupMode == "OB_TO_OB") "pair armed" else "identified"} ${formatDateTime(ob.identifiedEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
+                (                    "1. LIQUIDITY SWEEP H1 [${if (s1) "✓" else " "}] ${if (s1) "${formatPrice(symbol, sweepLvl)} @ ${formatDateTime(sweepEp)}" else "WAITING"}") to s1,
+                (                    "2. H1 CHoCH [${if (s2) "✓" else " "}] ${if (s2) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else "WAITING"}") to s2,
+                "3. 1H OB + FVG IDENTIFIED [${if (s3) "✓" else " "}] ${if (ob != null) "OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · FVG ${formatPrice(symbol, ob.poiFvgLow)}-${formatPrice(symbol, ob.poiFvgHigh)} (origin ${formatDateTime(ob.originEpoch)}, identified ${formatDateTime(ob.identifiedEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}" to s3,
                 "4. MITIGATE H1 FVG [${if (s4) "✓" else " "}] ${when {
                     ob?.touched == true && poiEpisodeActive(ob) -> "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · EPISODE ACTIVE"
                     ob?.touched == true && poiMustLeaveFirst(ob) -> "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · WAITING LEAVE AND RETURN"
@@ -1944,13 +1931,9 @@ render()
                             else -> "Pink 15M OB waiting price to mitigate H1 FVG"
                         }
                         box.addView(text(
-                            "${index + 1}. ${if (ob.setupMode == "OB_TO_OB") "OB-TO-OB " else ""}$dirWord 1H OB + FVG · OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · FVG ${formatPrice(symbol, ob.poiFvgLow)}-${formatPrice(symbol, ob.poiFvgHigh)}\n" +
-                                "Origin ${formatDateTime(ob.originEpoch)} · ${if (ob.setupMode == "OB_TO_OB") "Pair armed" else "Identified"} ${formatDateTime(ob.identifiedEpoch)}\n" +
-                                (if (ob.setupMode == "OB_TO_OB") {
-                                    "Opposite OB ${formatPrice(symbol, ob.oppositeObLow)}-${formatPrice(symbol, ob.oppositeObHigh)} · Opposite FVG ${formatPrice(symbol, ob.oppositeFvgLow)}-${formatPrice(symbol, ob.oppositeFvgHigh)} mitigated @ ${formatPrice(symbol, ob.oppositeMitigationPrice)} @ ${formatDateTime(ob.oppositeMitigationEpoch)} · Delivery ${if (ob.deliveryEpoch > 0L) formatDateTime(ob.deliveryEpoch) else "WAITING"}\n"
-                                } else {
-                                    "Sweep ${formatPrice(symbol, ob.h1SweepPrice)} @ ${formatDateTime(ob.h1SweepEpoch)} · CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}\n"
-                                }) +
+                            "${index + 1}. $dirWord 1H OB + FVG · OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} · FVG ${formatPrice(symbol, ob.poiFvgLow)}-${formatPrice(symbol, ob.poiFvgHigh)}\n" +
+                                "Origin ${formatDateTime(ob.originEpoch)} · Identified ${formatDateTime(ob.identifiedEpoch)}\n" +
+                                (                                    "Sweep ${formatPrice(symbol, ob.h1SweepPrice)} @ ${formatDateTime(ob.h1SweepEpoch)} · CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}\n") +
                                 "FVG mitigation ${if (ob.touched) formatDateTime(ob.touchedEpoch) else "WAITING"} · $m15Text\n" +
                                 stageText(ob),
                             10.5f,
@@ -2594,17 +2577,17 @@ render()
             tradePlViews[p.localId]?.text = plText
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            val basketOriginal = if (p.role == "ORIGINAL") p else positions.values.firstOrNull { candidate ->
+            val basketOriginal = if (p.role == "ORIGINAL") p else if (p.role.startsWith("SCALE_")) positions.values.firstOrNull { candidate ->
                     candidate.role == "ORIGINAL" &&
                         candidate.originalId.ifBlank { candidate.localId } == p.originalId
-                }
-            val triggerLabel = "+5.0%"
+                } else null
+            val triggerLabel = if (p.role.startsWith("LEG_2") || p.role.startsWith("LEG_3")) "+50.0%" else "+5.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (!p.canSell) {
                         "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
                     } else {
-                        "Basket Exit: PENDING · Closing with original" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                        if (p.role.startsWith("LEG_2") || p.role.startsWith("LEG_3")) "Profit Protection: EXIT PENDING" else "Basket Exit: PENDING · Closing with original" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                     }
                 } else if (p.basketClosePending) {
                     setTextColor(red)
@@ -2617,10 +2600,15 @@ render()
                     text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
                 } else {
                     setTextColor(yellow)
-                    text = if (p.role == "ORIGINAL") {
-                        "Profit Protection: ON · Waiting original peak $triggerLabel early floor · Floor peak-5 cap +30.0% · Scale at +50.0%"
-                    } else {
-                        "Basket Protection: ON · Waiting basket +50.0% · Floor +30.0%"
+                    text = when {
+                        p.role == "ORIGINAL" ->
+                            "Profit Protection: ON · Waiting original peak $triggerLabel early floor · Floor peak-5 cap +30.0% · Scale at +50.0%"
+                        p.role.startsWith("LEG_2") ->
+                            "Leg 2 Protection: ON · Waiting peak +50.0% · Floor peak-30 · Close +92.0%"
+                        p.role.startsWith("LEG_3") ->
+                            "Leg 3 Protection: ON · Waiting peak +50.0% · Floor peak-10 · Close +92.0%"
+                        else ->
+                            "Basket Protection: ON · Waiting basket +50.0% · Floor +30.0%"
                     }
                 }
             }
@@ -2643,8 +2631,8 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H1 sweep → CHoCH → 1H OB + FVG only · OB NO FVG removed → FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → execution · no second candle") {})
-sCard.addView(settingRow("Profit Protection", "ON · Original 1% · 6H · No stop loss · Early floor peak +5%, floor peak-5 cap +30% · One scale 1% only at original +50% · Expires with original · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Basket floor closes both · If basket closes before initial execution +60M, immediate repeated re-entry same setup/direction at 1% with no fresh trigger · At/after +60M no re-entry · Same index + same direction locked 3H after basket close, bypassed only by that re-entry · Opposite direction allowed") {})
+sCard.addView(settingRow("Strategy Engine", "Leg 1: H1 sweep → CHoCH → 1H OB + FVG only · FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → 6H Touch · Leg 2: latest bullish/bearish OB+FVG at UTC day start → mitigation today → later 1H close beyond inducement → 24H Touch · Leg 3: opened with Leg 1 → 24H Rise/Fall") {})
+sCard.addView(settingRow("Profit Protection", "Leg 1 original 1% · 6H · No stop loss · Early floor peak +5%, floor peak-5 cap +30% · One scale 1% at original +50% · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Leg 2 1% · 24H Touch · Arms +50% · Floor peak-30 · Close +92% · Leg 3 1% · 24H Rise/Fall · Arms +50% · Floor peak-10 · Close +92% · Leg 2/Leg 3 independent, no basket close, no re-entry, no direction lock") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
