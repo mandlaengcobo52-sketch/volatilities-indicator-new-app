@@ -1806,7 +1806,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: LEG 1 DUAL-SIDED REVERSAL · LEG 2 H1 OB+FVG TOUCH · LEG 3 RISE/FALL WITH LEG 1"
+            "MODE: LEG 1 STANDALONE · LEG 2 H1 OB+FVG TOUCH · LEG 3 RISE/FALL WITH LEG 2"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2631,7 +2631,7 @@ render()
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "Leg 1: H1 sweep → CHoCH → 1H OB + FVG only · FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → 6H Touch · Leg 2: latest bullish/bearish OB+FVG at UTC day start → mitigation today → later 1H close beyond inducement → 24H Touch · Leg 3: opened with Leg 1 → 24H Rise/Fall") {})
+sCard.addView(settingRow("Strategy Engine", "Leg 1: H1 sweep → CHoCH → 1H OB + FVG only · FVG mitigation → pink 15M OB → first candle tap pink + close beyond it → 6H Touch · Leg 2: latest bullish/bearish OB+FVG at UTC day start → mitigation today → later 1H close beyond inducement → 24H Touch · Leg 3: opened simultaneously with Leg 2 only → 24H Rise/Fall · Leg 1 standalone") {})
 sCard.addView(settingRow("Profit Protection", "Leg 1 original 1% · 6H · No stop loss · Early floor peak +5%, floor peak-5 cap +30% · One scale 1% at original +50% · Basket floor +30% at +50% peak, then peak-20 · Basket +85% protect +85%, then +95%, +105% · Leg 2 1% · 24H Touch · Arms +50% · Floor peak-30 · Close +92% · Leg 3 1% · 24H Rise/Fall · Arms +50% · Floor peak-10 · Close +92% · Leg 2/Leg 3 independent, no basket close, no re-entry, no direction lock") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
