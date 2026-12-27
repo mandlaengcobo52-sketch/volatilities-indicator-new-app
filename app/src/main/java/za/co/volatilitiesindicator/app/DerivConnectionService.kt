@@ -2761,6 +2761,10 @@ if (currentPercent > position.trailingPeakPercent) {
     // 1) First 15M CHoCH within 3H after 1H OB mitigation / FVG balance.
     // 2) CHoCH close at least 25% of pink height beyond pink.
     // 3) Previous day high/low must not sit between entry and Touch barrier.
+    // 4) Late entrance: chase distance beyond pink must not exceed 50%
+    //    of the Touch offset. The farther of confirmation close and
+    //    actual entry quote is measured, so a spike after confirmation
+    //    cannot turn a valid confirmation into a late entrance.
     private fun execution1FilterBlockReason(
         symbol: String,
         ob: OrderBlockState,
@@ -2793,6 +2797,22 @@ if (currentPercent > position.trailingPeakPercent) {
                 reasons.add(
                     "FILTER 2 WEAK PINK CLOSE · DISPLACEMENT ${fmt(displacement)} " +
                         "< REQUIRED ${fmt(required)} (25% PINK HEIGHT)"
+                )
+            }
+        }
+        if (pinkHeight > 0.0 && confirmationClose > 0.0 && entryPrice > 0.0) {
+            val touchOffset = (entryPrice * touchOffsetPercent(symbol))
+                .coerceAtLeast(0.0001)
+            val chaseDistance = if (ob.direction == "RISE") {
+                maxOf(confirmationClose, entryPrice) - pinkHigh
+            } else {
+                pinkLow - minOf(confirmationClose, entryPrice)
+            }
+            val maxChase = touchOffset * 0.50
+            if (chaseDistance > maxChase + 0.000000001) {
+                reasons.add(
+                    "FILTER 4 LATE ENTRANCE · CHASE ${fmt(chaseDistance)} " +
+                        "> MAX ${fmt(maxChase)} (50% TOUCH OFFSET)"
                 )
             }
         }
@@ -3237,7 +3257,19 @@ if (currentPercent > position.trailingPeakPercent) {
                         // Stale building cannot become fresh again. Weak
                         // close / barrier room may still pass on a later
                         // completed 15M close, so keep scanning for those.
+                        // Late entrance releases that pink: do not chase
+                        // it, wait for pullback to form a new pink or for
+                        // a new latest OB.
                         if (blockReason.contains("FILTER 1")) break
+                        if (blockReason.contains("FILTER 4")) {
+                            locallyExpiredIdentifiedEpoch = maxOf(
+                                locallyExpiredIdentifiedEpoch,
+                                candidateIdentifiedEpoch
+                            )
+                            candidate = null
+                            candidateIdentifiedEpoch = 0L
+                            structureExtreme = 0.0
+                        }
                     } else {
                         // Missed execution: expire this 15M OB and keep
                         // scanning so a later 15M OB can replace it instead
