@@ -1528,18 +1528,13 @@ render()
         val svc = connectionService
         val currentH4 = svc?.currentH4Structure?.get(symbol) ?: ""
         val currentH1 = svc?.currentH1Structure?.get(symbol) ?: ""
-        val currentStructureKnown = svc?.currentH4Structure?.containsKey(symbol) == true &&
-            svc.currentH1Structure.containsKey(symbol)
-        fun matchesCurrent(ob: OrderBlockState): Boolean {
-            if (ob.firstExecutionEpoch > 0L && ob.secondExecutionEpoch <= 0L) return true
-            if (!currentStructureKnown) return true
-            val expected = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-            return currentH4 == expected && currentH1 == expected
-        }
+        // Both sides may appear and build up. An unmitigated OB on
+        // one side must not hide or prohibit the other-side building.
+        // Step 1 still shows current H4 + H1 agreement separately.
         val bullOb = svc?.bullishOrderBlocks?.get(symbol)
-            ?.takeIf { !it.invalidated && !it.consumed && matchesCurrent(it) }
+            ?.takeIf { !it.invalidated && !it.consumed }
         val bearOb = svc?.bearishOrderBlocks?.get(symbol)
-            ?.takeIf { !it.invalidated && !it.consumed && matchesCurrent(it) }
+            ?.takeIf { !it.invalidated && !it.consumed }
         val runningPos = positions.values.firstOrNull {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
@@ -2238,25 +2233,15 @@ render()
             // bearish pipelines. Do not independently select another OB
             // from the active pool, because that can draw a different zone
             // from the setup shown in the pipeline.
-            val chartCurrentH4 = svc?.currentH4Structure?.get(symbol) ?: ""
-            val chartCurrentH1 = svc?.currentH1Structure?.get(symbol) ?: ""
-            val chartStructureKnown = svc?.currentH4Structure?.containsKey(symbol) == true &&
-                svc.currentH1Structure.containsKey(symbol)
-            fun chartMatchesCurrent(ob: OrderBlockState): Boolean {
-                if (ob.firstExecutionEpoch > 0L && ob.secondExecutionEpoch <= 0L) return true
-                if (!chartStructureKnown) return true
-                val expected = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-                return chartCurrentH4 == expected && chartCurrentH1 == expected
-            }
+            // Both identified buildings may appear: bullish green,
+            // bearish red, FVG blue, pink when identified.
             val bullOb = svc?.bullishOrderBlocks?.get(symbol)
                 ?.takeIf {
-                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
-                        chartMatchesCurrent(it)
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low
                 }
             val bearOb = svc?.bearishOrderBlocks?.get(symbol)
                 ?.takeIf {
-                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
-                        chartMatchesCurrent(it)
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low
                 }
             val activeObs = listOfNotNull(bullOb, bearOb)
             fun chartContainingH1(epoch: Long): DerivApiClient.Candle? =
