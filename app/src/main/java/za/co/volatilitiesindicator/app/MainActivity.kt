@@ -84,10 +84,6 @@ class MainActivity : Activity() {
     private val checklistContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
     private val chartViews = HashMap(mapOf("R_10" to null as SmcCandleChartView?)).apply { clear() }
     private val chartTimeframes = HashMap(mapOf("R_10" to "H1")).apply { clear() }
-    // Both lists start collapsed for every symbol. A symbol is present in a
-    // set only after the user taps that list header to expand it.
-    private val expandedOrderBlockLists = HashSet<String>()
-    private val expandedLiquiditySweepLists = HashSet<String>()
     private val lastIndexHeavyUpdateMs = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val lastIndexCardSignature = HashMap(mapOf("R_10" to "")).apply { clear() }
     private val tradePlViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
@@ -110,6 +106,7 @@ class MainActivity : Activity() {
     private var accountCurrency = "USD"
     private var tradingDayKey = ""
     private var autoTradingEnabled = false
+    private var notificationsEnabled = true
     private var pendingOAuthUri: Uri? = null
     private var darkInterface = true
     private var isActivityVisible = false
@@ -227,6 +224,7 @@ class MainActivity : Activity() {
 
         darkInterface = settingsPrefs.getBoolean("dark_interface", true)
         autoTradingEnabled = settingsPrefs.getBoolean("auto_trading_enabled", false)
+        notificationsEnabled = settingsPrefs.getBoolean("notifications_enabled", true)
         executionMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
         platformToken = platformPrefs.getString("token", "").orEmpty()
         loadNotifications()
@@ -249,7 +247,7 @@ class MainActivity : Activity() {
         handleOAuthCallback(intent?.data)
         handleNotificationIntent(intent)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (notificationsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
                 if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
@@ -509,26 +507,23 @@ class MainActivity : Activity() {
         }
 
         override fun onMarketDataError(symbol: String, message: String) {
-            runOnUiThread {
-                val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
-                    message.contains("520") ||
-                    message.contains("timeout", ignoreCase = true) ||
-                    message.contains("timed out", ignoreCase = true) ||
-                    message.contains("invalid symbol", ignoreCase = true)
-                if (isActivityVisible && !isTransientRetry) {
-                    toast("${displayIndexName(symbol)}: $message")
-                }
-            }
+            // Suppressed: market-data / connection errors must not pop up
+            // when there is no data or no network. Auto-reconnect continues
+            // silently and connection state remains visible in the app.
         }
 
         override fun onError(message: String) {
             runOnUiThread {
-                val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
-                    message.contains("reconnect", ignoreCase = true) ||
-                    message.contains("520") ||
-                    message.contains("timeout", ignoreCase = true) ||
-                    message.contains("timed out", ignoreCase = true)
-                if (isActivityVisible && !isTransientRetry) {
+                // Suppressed: connection / network errors must not pop up
+                // when there is no data or no network.
+                val isConnectionMessage = listOf(
+                    "retrying", "reconnect", "connect", "disconnect", "network",
+                    "internet", "offline", "no data", "socket", "websocket",
+                    "unable to resolve", "failed to connect", "connection reset",
+                    "broken pipe", "unreachable", "timeout", "timed out",
+                    "520", "502", "503", "504"
+                ).any { message.contains(it, ignoreCase = true) }
+                if (isActivityVisible && !isConnectionMessage) {
                     toast(message)
                 }
             }
@@ -1210,7 +1205,11 @@ render()
         loadNotifications()
         val unreadCount = notifications.count { !it.optBoolean("read", false) }
         val bellBtn = TextView(this).apply {
-            text = if (unreadCount > 0) "🔔 $unreadCount" else "🔔"
+            text = when {
+                !notificationsEnabled -> "🔕"
+                unreadCount > 0 -> "🔔 $unreadCount"
+                else -> "🔔"
+            }
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(cyan)
@@ -1384,11 +1383,18 @@ render()
             checklistContainers[symbol] = chkBox
             idxCard.addView(chkBox)
 
-            val activeTf = chartTimeframes[symbol] ?: "H1"
-            val chartView = SmcCandleChartView(this, symbol).apply {
-                visibility = if (activeTf == "HIDE") View.GONE else View.VISIBLE
-            }
+            // Chart is collapsed by default. It expands only when the
+            // user taps H4 CHART, H1 CHART or 15M CHART.
+            val activeTf = chartTimeframes[symbol] ?: "HIDE"
+            val chartView = SmcCandleChartView(this, symbol)
             chartViews[symbol] = chartView
+            val chartContainer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = if (activeTf == "HIDE") View.GONE else View.VISIBLE
+                addView(chartView, LinearLayout.LayoutParams(-1, dp(300)).apply {
+                    topMargin = dp(4)
+                })
+            }
 
             val tfRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1435,25 +1441,28 @@ render()
             btnH4.setOnClickListener {
                 chartTimeframes[symbol] = "H4"
                 styleChartButtons("H4")
+                chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
                 chartView.invalidate()
             }
             btnH1.setOnClickListener {
                 chartTimeframes[symbol] = "H1"
                 styleChartButtons("H1")
+                chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
                 chartView.invalidate()
             }
             btnM15.setOnClickListener {
                 chartTimeframes[symbol] = "15M"
                 styleChartButtons("15M")
+                chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
                 chartView.invalidate()
             }
             btnHide.setOnClickListener {
                 chartTimeframes[symbol] = "HIDE"
                 styleChartButtons("HIDE")
-                chartView.visibility = View.GONE
+                chartContainer.visibility = View.GONE
             }
 
             tfRow.addView(btnH4)
@@ -1464,9 +1473,7 @@ render()
             tfRow.addView(spaceWidth(6))
             tfRow.addView(btnHide)
             idxCard.addView(tfRow)
-            idxCard.addView(chartView, LinearLayout.LayoutParams(-1, dp(300)).apply {
-                topMargin = dp(4)
-            })
+            idxCard.addView(chartContainer)
 
             val legendRow = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1502,27 +1509,18 @@ render()
                 setPadding(0, dp(2), 0, 0)
             }
             keysRow5.addView(text("■ Cyan: Previous Day High/Low", 10.5f, Color.rgb(77, 208, 225), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow5.addView(text("Labels show level + price", 10.5f, cyan, true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow5.addView(text("Dotted lines: strategy levels", 10.5f, cyan, true), LinearLayout.LayoutParams(0, -2, 1f))
             legendRow.addView(keysRow1)
             legendRow.addView(keysRow2)
             legendRow.addView(keysRow3)
             legendRow.addView(keysRow4)
             legendRow.addView(keysRow5)
-            idxCard.addView(legendRow)
+            chartContainer.addView(legendRow)
 
             body.addView(idxCard)
             updateIndexCardLive(symbol, forceHeavy = true)
         }
         body.addView(space(10))
-        val dlCard = card()
-        dlCard.addView(text("DOWNLOAD ANDROID APP", 13f, green, true))
-        dlCard.addView(text("Install or share the latest Volatilities Indicator APK.", 12f, muted))
-        dlCard.addView(space(8))
-        dlCard.addView(actionButton("⬇ DOWNLOAD ANDROID APP", true) {
-            val apkUri = Uri.parse("https://" + "volatilitiesindicator.org.za/volatilities-indicator-release.apk")
-            startActivity(Intent(Intent.ACTION_VIEW, apkUri))
-        })
-        body.addView(dlCard)
     }
 
     private fun updateHomeAccountSummary() {
@@ -1717,27 +1715,6 @@ render()
             }
         }
 
-        val validOrderBlocks = (svc?.activeOrderBlocksByIndex?.get(symbol) ?: orderBlockPool[symbol].orEmpty())
-            .filter {
-                !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
-                    it.fvgLow > 0.0 && it.fvgHigh > it.fvgLow &&
-                    (it.firstExecutionEpoch > 0L ||
-                        (it.originEpoch > 0L && it.fvgEpoch > 0L &&
-                            (if (it.fvgEpoch >= it.originEpoch) {
-                                it.fvgEpoch - it.originEpoch
-                            } else {
-                                it.originEpoch - it.fvgEpoch
-                            }) <= 2L * 3600L)) &&
-                    it.h4Structure == it.h1Structure &&
-                    ((it.direction == "RISE" && it.h4Structure == "BULLISH") ||
-                        (it.direction == "FALL" && it.h4Structure == "BEARISH")) &&
-                    matchesCurrent(it)
-            }
-        val validLiquiditySweeps = (svc?.activeLiquiditySweepsByIndex?.get(symbol) ?: liquiditySweepPool[symbol].orEmpty())
-            .filter { it.level > 0.0 && it.sweepEpoch > 0L }
-        val orderBlocksExpanded = symbol in expandedOrderBlockLists
-        val liquiditySweepsExpanded = symbol in expandedLiquiditySweepLists
-
         fun obSignature(ob: OrderBlockState?): String = if (ob == null) "-" else listOf(
             ob.direction, ob.setupMode, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
             ob.h1SweepPrice, ob.h1SweepEpoch, ob.h1ChochPrice, ob.h1ChochEpoch,
@@ -1750,10 +1727,6 @@ render()
             ob.firstExecutionEpoch, ob.retestSweepEpoch, ob.retestSweepPrice,
             ob.retestConfirmationEpoch, ob.retestConfirmationClose,
             ob.secondExecutionEpoch
-        ).joinToString(",")
-        fun sweepSignature(sweep: LiquiditySweepState): String = listOf(
-            sweep.direction, sweep.level, sweep.sweepEpoch, sweep.extremePrice,
-            sweep.chochPrice, sweep.chochEpoch, sweep.status, sweep.mode
         ).joinToString(",")
 
         val bullReady = executionReady(bullOb) || retestReady(bullOb)
@@ -1768,22 +1741,7 @@ render()
             append(bearSweepLvl).append(',').append(bearSweepEp).append(',')
             append(bearChochLvl).append(',').append(bearChochEp).append('|')
             append(bullReady).append('|').append(bearReady).append('|')
-            append(currentH4).append('|').append(currentH1).append('|')
-            append(validOrderBlocks.size).append('|')
-            append(validOrderBlocks.maxOfOrNull { it.identifiedEpoch } ?: 0L).append('|')
-            append(validLiquiditySweeps.size).append('|')
-            append(validLiquiditySweeps.maxOfOrNull { it.sweepEpoch } ?: 0L).append('|')
-            append(orderBlocksExpanded).append('|').append(liquiditySweepsExpanded)
-            // Collapsed lists need only their counts. Expanded lists include
-            // every row in the signature so a stage change refreshes them.
-            if (orderBlocksExpanded) {
-                append('|')
-                validOrderBlocks.forEach { append(obSignature(it)).append(';') }
-            }
-            if (liquiditySweepsExpanded) {
-                append('|')
-                validLiquiditySweeps.forEach { append(sweepSignature(it)).append(';') }
-            }
+            append(currentH4).append('|').append(currentH1)
         }
 
         // Audit line is cheap enough at the throttled rate and is not part of
@@ -1987,89 +1945,6 @@ render()
             s9 = bearS9
         )
 
-        box.addView(divider())
-        box.addView(text(
-            "${if (orderBlocksExpanded) "▼" else "▶"} ACTIVE ORDER BLOCKS (${validOrderBlocks.size}) · ${if (orderBlocksExpanded) "TAP TO COLLAPSE" else "TAP TO EXPAND"}",
-            11.5f, cyan, true
-        ).apply {
-            setPadding(0, dp(8), 0, dp(8))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (!expandedOrderBlockLists.add(symbol)) expandedOrderBlockLists.remove(symbol)
-                updateIndexCardLive(symbol, forceHeavy = true)
-            }
-        })
-        if (orderBlocksExpanded) {
-            if (validOrderBlocks.isEmpty()) {
-                box.addView(text("No active Order Blocks.", 10.5f, muted))
-            } else {
-                validOrderBlocks.sortedByDescending { it.identifiedEpoch }
-                    .forEachIndexed { index, ob ->
-                        val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-                        val color = if (ob.direction == "RISE") green else red
-                        val m15Text = if (hasM15Ob(ob)) {
-                            "15M OB ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} identified ${formatDateTime(ob.entryObIdentifiedEpoch)}" +
-                                when {
-                                    executionMissed(ob) -> " · CHoCH confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)} · MISSED · RELEASED"
-                                    ob.m15ConfirmationEpoch > 0L -> " · CHoCH confirmed ${formatDateTime(ob.m15ConfirmationEpoch)} close ${formatPrice(symbol, ob.m15ConfirmationClose)}"
-                                    else -> " · waiting 15M CHoCH within 6H"
-                                }
-                        } else {
-                            "15M OB not identified yet"
-                        }
-                        box.addView(text(
-                            "${index + 1}. $dirWord ${ob.setupMode} 1H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}\n" +
-                                "Origin ${formatDateTime(ob.originEpoch)} · Identified ${formatDateTime(ob.identifiedEpoch)}\n" +
-                                "Sweep ${formatPrice(symbol, ob.h1SweepPrice)} @ ${formatDateTime(ob.h1SweepEpoch)} · CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}\n" +
-                                "1H touch ${if (obMitigated(ob)) formatDateTime(ob.touchedEpoch) else "WAITING"} · $m15Text\n" +
-                                stageText(ob),
-                            10.5f,
-                            color
-                        ))
-                        box.addView(space(4))
-                    }
-            }
-        }
-
-        box.addView(divider())
-        box.addView(text(
-            "${if (liquiditySweepsExpanded) "▼" else "▶"} ACTIVE LIQUIDITY SWEEPS (${validLiquiditySweeps.size}) · ${if (liquiditySweepsExpanded) "TAP TO COLLAPSE" else "TAP TO EXPAND"}",
-            11.5f, Color.rgb(255, 152, 0), true
-        ).apply {
-            setPadding(0, dp(8), 0, dp(8))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (!expandedLiquiditySweepLists.add(symbol)) expandedLiquiditySweepLists.remove(symbol)
-                updateIndexCardLive(symbol, forceHeavy = true)
-            }
-        })
-        if (liquiditySweepsExpanded) {
-            if (validLiquiditySweeps.isEmpty()) {
-                box.addView(text("No active liquidity sweeps.", 10.5f, muted))
-            } else {
-                validLiquiditySweeps.sortedByDescending { it.sweepEpoch }
-                    .forEachIndexed { index, sweep ->
-                        val dirWord = if (sweep.direction == "RISE") "BULLISH" else "BEARISH"
-                        val color = if (sweep.direction == "RISE") green else red
-                        val chochText = if (sweep.chochEpoch > 0L) {
-                            "CHoCH ${formatPrice(symbol, sweep.chochPrice)} @ ${formatDateTime(sweep.chochEpoch)}"
-                        } else {
-                            "Waiting H1 CHoCH"
-                        }
-                        box.addView(text(
-                            "${index + 1}. $dirWord ${if (sweep.mode == "CONTINUATION") "CONTINUATION" else "SWEEP"} ${formatPrice(symbol, sweep.level)} @ ${formatDateTime(sweep.sweepEpoch)}\n" +
-                                "Extreme ${if (sweep.extremePrice > 0.0) formatPrice(symbol, sweep.extremePrice) else "N/A"} · $chochText\n" +
-                                sweep.status,
-                            10.5f,
-                            color
-                        ))
-                        box.addView(space(4))
-                    }
-            }
-        }
-
         chartViews[symbol]?.invalidate()
     }
     private data class ChartLevel(
@@ -2188,7 +2063,7 @@ render()
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), bgPaint)
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), borderPaint)
 
-            val tf = chartTimeframes[symbol] ?: "H1"
+            val tf = chartTimeframes[symbol] ?: "HIDE"
             val h1List = candlesByIndex[symbol]?.takeIf { it.size >= 2 }
                 ?: connectionService?.candlesByIndex?.get(symbol)
             fun aggregateH4(h1: List<DerivApiClient.Candle>): List<DerivApiClient.Candle> {
@@ -2219,8 +2094,7 @@ render()
             val visibleCount = if (tf == "15M") 46 else 40
             val candles = rawList?.takeLast(visibleCount).orEmpty()
             if (candles.size < 2) {
-                labelPaint.color = cyan
-                canvas.drawText("Loading $tf candles...", dp(12).toFloat(), h / 2f, labelPaint)
+                // No words on the chart itself.
                 return
             }
 
@@ -2228,8 +2102,7 @@ render()
             // Chart rule: draw the exact OBs selected for the bullish and
             // bearish pipelines. Do not independently select another OB
             // from the active pool, because that can draw a different zone
-            // from the setup shown in the pipeline. The full active lists
-            // remain available in the collapsible sections.
+            // from the setup shown in the pipeline.
             val chartCurrentH4 = svc?.currentH4Structure?.get(symbol) ?: ""
             val chartCurrentH1 = svc?.currentH1Structure?.get(symbol) ?: ""
             val chartStructureKnown = svc?.currentH4Structure?.containsKey(symbol) == true &&
@@ -2477,11 +2350,9 @@ render()
                 val y = priceToY(level.price)
                 val startX = levelStartX(level.epoch)
                 levelPaint.color = level.color
-                levelPaint.pathEffect = if (level.dashed) {
+                // Strategy levels are dotted lines only, with no words.
+                levelPaint.pathEffect =
                     android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
-                } else {
-                    null
-                }
                 canvas.drawLine(startX, y, padLeft + plotW, y, levelPaint)
                 epochVisibleX(level.epoch)?.let { eventX ->
                     labelPaint.color = level.color
@@ -2506,53 +2377,8 @@ render()
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
             }
 
-            // Level labels with prices. Labels are stacked when levels are
-            // close together so one label does not hide another.
-            val placedLabelRects = ArrayList<android.graphics.RectF>()
-            val levelLabelH = dp(13).toFloat()
-            chartLevels.sortedBy { priceToY(it.price) }.forEach { level ->
-                val labelText = "${level.label} ${formatPrice(symbol, level.price)}"
-                val labelW = levelLabelPaint.measureText(labelText) + dp(8).toFloat()
-                val maxLabelX = (padLeft + plotW - labelW - dp(2).toFloat())
-                    .coerceAtLeast(padLeft + dp(2).toFloat())
-                val labelX = (levelStartX(level.epoch) + dp(4).toFloat())
-                    .coerceIn(padLeft + dp(2).toFloat(), maxLabelX)
-                var labelTop = (priceToY(level.price) - levelLabelH / 2f)
-                    .coerceIn(padTop, padTop + plotH - levelLabelH)
-                var guard = 0
-                while (guard < 48 && placedLabelRects.any { prev ->
-                        labelX < prev.right && labelX + labelW > prev.left &&
-                            labelTop < prev.bottom + 1f &&
-                            labelTop + levelLabelH > prev.top - 1f
-                    }
-                ) {
-                    labelTop += levelLabelH + dp(2).toFloat()
-                    if (labelTop + levelLabelH > padTop + plotH) {
-                        labelTop = padTop
-                        break
-                    }
-                    guard++
-                }
-                val labelRect = android.graphics.RectF(
-                    labelX, labelTop, labelX + labelW, labelTop + levelLabelH
-                )
-                placedLabelRects.add(labelRect)
-                levelLabelBgPaint.color = if (darkInterface) {
-                    Color.argb(195, 0, 0, 0)
-                } else {
-                    Color.argb(215, 255, 255, 255)
-                }
-                canvas.drawRoundRect(
-                    labelRect, dp(4).toFloat(), dp(4).toFloat(), levelLabelBgPaint
-                )
-                levelLabelPaint.color = level.color
-                val labelFm = levelLabelPaint.fontMetrics
-                val labelBaseline = labelTop +
-                    (levelLabelH - (labelFm.descent - labelFm.ascent)) / 2f - labelFm.ascent
-                canvas.drawText(
-                    labelText, labelX + dp(4).toFloat(), labelBaseline, levelLabelPaint
-                )
-            }
+            // No level words or level prices on the chart. Zones remain
+            // boxes and strategy levels remain dotted lines.
 
             // 5. Live Price Line + Right-Side Price Badges
             val badgeLeft = padLeft + plotW + dp(4).toFloat()
@@ -2566,16 +2392,7 @@ render()
                 canvas.drawLine(padLeft, liveY, badgeLeft, liveY, livePricePaint)
                 rightTags.add(Triple(liveQuote, Color.rgb(255, 214, 0), Color.BLACK))
             }
-            chartLevels.forEach { level ->
-                val textColor = if (
-                    level.color == Color.rgb(255, 214, 0) ||
-                    level.color == Color.rgb(255, 152, 0) ||
-                    level.color == Color.rgb(0, 200, 83) ||
-                    level.color == Color.WHITE ||
-                    level.color == Color.rgb(77, 208, 225)
-                ) Color.BLACK else Color.WHITE
-                rightTags.add(Triple(level.price, level.color, textColor))
-            }
+            // Only the live chart price is shown on the right side.
 
             val sortedTags = rightTags
                 .distinctBy { formatPrice(symbol, it.first) }
@@ -2867,6 +2684,20 @@ hc.addView(text(peakText, 12f, when {
         })
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
+        })
+        sCard.addView(settingRow("Notifications", if (notificationsEnabled) "ON" else "OFF") {
+            notificationsEnabled = !notificationsEnabled
+            settingsPrefs.edit().putBoolean("notifications_enabled", notificationsEnabled).apply()
+            if (!notificationsEnabled) {
+                connectionService?.clearAlertNotifications()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
+                    }
+                } catch (_: Throwable) { }
+            }
+            render()
         })
 sCard.addView(settingRow("Strategy Engine", "1 Market structure H4+H1 agree → 2 FVG identified/balanced → 3 1H OB identified → 4 1H OB mitigation → 5 H1 valid close + pink + first 15M CHoCH → 6 Execution 1 Touch 3% → 7 Retest to stop losses → 8 Second 15M CHoCH → 9 Execution 2 Touch 3% + Rise/Fall 3%") {})
 sCard.addView(settingRow("Profit Protection", "ON · +50%→+35% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramid entries OFF") {})
@@ -3596,6 +3427,7 @@ body.addView(sCard)
     }
 
     private fun addNotification(page: String, title: String, message: String) {
+        if (!notificationsEnabled) return
         loadNotifications()
         val obj = JSONObject()
             .put("page", page)
