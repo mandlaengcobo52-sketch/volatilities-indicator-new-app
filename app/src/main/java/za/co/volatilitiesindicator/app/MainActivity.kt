@@ -18,6 +18,7 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -84,6 +85,10 @@ class MainActivity : Activity() {
     private val checklistContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
     private val chartViews = HashMap(mapOf("R_10" to null as SmcCandleChartView?)).apply { clear() }
     private val chartTimeframes = HashMap(mapOf("R_10" to "H1")).apply { clear() }
+    // Chart scroll position per symbol/timeframe. Candle offset 0 is the
+    // latest candles; price offset 0 is the normal fitted price scale.
+    private val chartCandleOffsets = HashMap(mapOf("R_10|H1" to 0)).apply { clear() }
+    private val chartPriceOffsets = HashMap(mapOf("R_10|H1" to 0.0)).apply { clear() }
     private val lastIndexHeavyUpdateMs = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val lastIndexCardSignature = HashMap(mapOf("R_10" to "")).apply { clear() }
     private val tradePlViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
@@ -1440,6 +1445,8 @@ render()
 
             btnH4.setOnClickListener {
                 chartTimeframes[symbol] = "H4"
+                chartCandleOffsets.remove("$symbol|H4")
+                chartPriceOffsets.remove("$symbol|H4")
                 styleChartButtons("H4")
                 chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
@@ -1447,6 +1454,8 @@ render()
             }
             btnH1.setOnClickListener {
                 chartTimeframes[symbol] = "H1"
+                chartCandleOffsets.remove("$symbol|H1")
+                chartPriceOffsets.remove("$symbol|H1")
                 styleChartButtons("H1")
                 chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
@@ -1454,6 +1463,8 @@ render()
             }
             btnM15.setOnClickListener {
                 chartTimeframes[symbol] = "15M"
+                chartCandleOffsets.remove("$symbol|15M")
+                chartPriceOffsets.remove("$symbol|15M")
                 styleChartButtons("15M")
                 chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
@@ -1475,47 +1486,6 @@ render()
             idxCard.addView(tfRow)
             idxCard.addView(chartContainer)
 
-            val legendRow = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(6), 0, 0)
-            }
-            legendRow.addView(text("${displayIndexName(symbol)} · DUAL STRUCTURE MARKINGS", 11f, cyan, true))
-            val keysRow1 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow1.addView(text("■ Orange: Sweep / Retest Sweep", 10.5f, Color.rgb(255, 152, 0), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow1.addView(text("■ Blue: FVG Zone / H1 CHoCH", 10.5f, Color.rgb(33, 150, 243), true), LinearLayout.LayoutParams(0, -2, 1f))
-            val keysRow2 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow2.addView(text("■ Green Zone: Bullish 1H OB", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow2.addView(text("■ Red Zone: Bearish 1H OB", 10.5f, Color.rgb(244, 67, 54), true), LinearLayout.LayoutParams(0, -2, 1f))
-            val keysRow3 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow3.addView(text("■ Pink Zone: 15M OB / 1st CHoCH", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow3.addView(text("■ White: H1 Valid Close", 10.5f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
-            val keysRow4 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow4.addView(text("■ Purple: 2nd 15M CHoCH", 10.5f, Color.rgb(186, 104, 255), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow4.addView(text("■ Yellow: Entry / Live Price", 10.5f, Color.rgb(255, 214, 0), true), LinearLayout.LayoutParams(0, -2, 1f))
-            val keysRow5 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow5.addView(text("■ Cyan: Previous Day High/Low", 10.5f, Color.rgb(77, 208, 225), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow5.addView(text("Dotted lines: strategy levels", 10.5f, cyan, true), LinearLayout.LayoutParams(0, -2, 1f))
-            legendRow.addView(keysRow1)
-            legendRow.addView(keysRow2)
-            legendRow.addView(keysRow3)
-            legendRow.addView(keysRow4)
-            legendRow.addView(keysRow5)
-            chartContainer.addView(legendRow)
 
             body.addView(idxCard)
             updateIndexCardLive(symbol, forceHeavy = true)
@@ -1947,14 +1917,6 @@ render()
 
         chartViews[symbol]?.invalidate()
     }
-    private data class ChartLevel(
-        val price: Double,
-        val epoch: Long,
-        val label: String,
-        val color: Int,
-        val dashed: Boolean = true
-    )
-
         private inner class SmcCandleChartView(context: Context, private val symbol: String) : View(context) {
         private val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         private val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -2001,20 +1963,6 @@ render()
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
         }
-        private val sweepPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = sweepOrange
-            strokeWidth = dp(2).toFloat()
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 6f), 0f)
-        }
-        private val chochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(33, 150, 243)
-            strokeWidth = dp(2).toFloat()
-        }
-        private val livePricePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 214, 0)
-            strokeWidth = dp(1).toFloat().coerceAtLeast(2.5f)
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 4f), 0f)
-        }
         private val livePriceBadgePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 214, 0)
             style = android.graphics.Paint.Style.FILL
@@ -2024,29 +1972,62 @@ render()
             textSize = 9.5f * resources.displayMetrics.density
             typeface = Typeface.DEFAULT_BOLD
         }
-        private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 9.5f * resources.displayMetrics.density
-            typeface = Typeface.DEFAULT_BOLD
+        private var lastTouchX = 0f
+        private var lastTouchY = 0f
+        private var dragRemainderX = 0f
+        private var lastPlotH = 0f
+        private var lastTotalSpan = 0.0
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
         }
-        private val fvgFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(55, 33, 150, 243) // fvgBlue
-            style = android.graphics.Paint.Style.FILL
-        }
-        private val fvgStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = fvgBlue
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = dp(2).toFloat()
-        }
-        private val levelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = dp(1).toFloat().coerceAtLeast(1.5f)
-        }
-        private val levelLabelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 8.5f * resources.displayMetrics.density
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        private val levelLabelBgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.FILL
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val tf = chartTimeframes[symbol] ?: "HIDE"
+            if (tf == "HIDE") return false
+            val scrollKey = "$symbol|$tf"
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    dragRemainderX = 0f
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastTouchX
+                    val dy = event.y - lastTouchY
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+
+                    // Drag right for older candles, drag left back to latest.
+                    dragRemainderX += dx
+                    val candleStepPx = dp(7).toFloat().coerceAtLeast(1f)
+                    val candleShift = (dragRemainderX / candleStepPx).toInt()
+                    if (candleShift != 0) {
+                        dragRemainderX -= candleShift * candleStepPx
+                        val current = chartCandleOffsets[scrollKey] ?: 0
+                        chartCandleOffsets[scrollKey] =
+                            (current + candleShift).coerceAtLeast(0)
+                    }
+
+                    // Drag down/up to scroll the price scale.
+                    if (lastPlotH > 0f && lastTotalSpan > 0.0 && dy != 0f) {
+                        val current = chartPriceOffsets[scrollKey] ?: 0.0
+                        chartPriceOffsets[scrollKey] = current +
+                            dy.toDouble() / lastPlotH.toDouble() * lastTotalSpan
+                    }
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    performClick()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
         }
 
         override fun onDraw(canvas: android.graphics.Canvas) {
@@ -2091,8 +2072,20 @@ render()
                 "H4" -> h1List?.let { aggregateH4(it) }
                 else -> h1List
             }
-            val visibleCount = if (tf == "15M") 46 else 40
-            val candles = rawList?.takeLast(visibleCount).orEmpty()
+            val visibleCount = if (tf == "15M") 36 else 30
+            val allCandles = rawList.orEmpty()
+            val scrollKey = "$symbol|$tf"
+            val maxCandleOffset = (allCandles.size - visibleCount).coerceAtLeast(0)
+            val candleOffset = (chartCandleOffsets[scrollKey] ?: 0)
+                .coerceIn(0, maxCandleOffset)
+            chartCandleOffsets[scrollKey] = candleOffset
+            val endExclusive = allCandles.size - candleOffset
+            val startIndex = (endExclusive - visibleCount).coerceAtLeast(0)
+            val candles = if (endExclusive > startIndex) {
+                allCandles.subList(startIndex, endExclusive)
+            } else {
+                emptyList()
+            }
             if (candles.size < 2) {
                 // No words on the chart itself.
                 return
@@ -2152,129 +2145,26 @@ render()
                     ob.entryObIdentifiedEpoch >= h1End
             }
 
-            // Sweep and CHoCH markings also come from those same pipeline
-            // OBs, never from a different latest sweep in the pool.
-            val bullSweep = bullOb
-                ?.takeIf { it.h1SweepPrice > 0.0 && it.h1SweepEpoch > 0L }
-                ?.let {
-                    LiquiditySweepState(
-                        direction = "RISE",
-                        level = it.h1SweepPrice,
-                        sweepEpoch = it.h1SweepEpoch,
-                        chochPrice = it.h1ChochPrice,
-                        chochEpoch = it.h1ChochEpoch,
-                        status = "PIPELINE",
-                        mode = it.setupMode
-                    )
-                }
-            val bearSweep = bearOb
-                ?.takeIf { it.h1SweepPrice > 0.0 && it.h1SweepEpoch > 0L }
-                ?.let {
-                    LiquiditySweepState(
-                        direction = "FALL",
-                        level = it.h1SweepPrice,
-                        sweepEpoch = it.h1SweepEpoch,
-                        chochPrice = it.h1ChochPrice,
-                        chochEpoch = it.h1ChochEpoch,
-                        status = "PIPELINE",
-                        mode = it.setupMode
-                    )
-                }
-            val activeSweeps = listOfNotNull(bullSweep, bearSweep)
-
-            val bullSweepLvl = bullSweep?.level ?: 0.0
-            val bullSweepEp = bullSweep?.sweepEpoch ?: 0L
-            val bearSweepLvl = bearSweep?.level ?: 0.0
-            val bearSweepEp = bearSweep?.sweepEpoch ?: 0L
-
-            val bullChochLvl = bullSweep?.chochPrice ?: 0.0
-            val bullChochEp = bullSweep?.chochEpoch ?: 0L
-            val bearChochLvl = bearSweep?.chochPrice ?: 0.0
-            val bearChochEp = bearSweep?.chochEpoch ?: 0L
-
-            // Every stored level for the selected pipeline OBs. The chart
-            // must not invent levels and must not omit FVG, mitigation,
-            // valid-close, pink, confirmation, entry or retest levels.
-            val chartLevels = ArrayList<ChartLevel>()
-            fun addChartLevel(
-                price: Double,
-                epoch: Long,
-                label: String,
-                color: Int,
-                dashed: Boolean = true
-            ) {
-                if (price > 0.0 && price.isFinite()) {
-                    chartLevels.add(ChartLevel(price, epoch, label, color, dashed))
-                }
-            }
-            val prevDayLevels = svc?.dailyLevels?.get(symbol) ?: dailyLevels[symbol]
-            if (prevDayLevels != null) {
-                addChartLevel(prevDayLevels.first, 0L, "PREV DAY HIGH", prevDayCyan)
-                addChartLevel(prevDayLevels.second, 0L, "PREV DAY LOW", prevDayCyan)
-            }
-            activeObs.forEach { ob ->
-                val dir = if (ob.direction == "RISE") "BULL" else "BEAR"
-                val obColor = if (ob.direction == "RISE") {
-                    Color.rgb(0, 200, 83)
-                } else {
-                    Color.rgb(244, 67, 54)
-                }
-                addChartLevel(
-                    ob.h1SweepPrice, ob.h1SweepEpoch,
-                    if (ob.setupMode == "CONTINUATION") "$dir CONTINUATION" else "$dir SWEEP",
-                    sweepOrange
-                )
-                addChartLevel(ob.h1ChochPrice, ob.h1ChochEpoch, "$dir H1 CHoCH", Color.rgb(33, 150, 243), false)
-                addChartLevel(ob.fvgHigh, ob.fvgEpoch, "$dir FVG HIGH", fvgBlue, false)
-                addChartLevel(ob.fvgLow, ob.fvgEpoch, "$dir FVG LOW", fvgBlue, false)
-                if (chartFvgBalanced(ob)) {
-                    // Balance level is the far side that had to be reached.
-                    val balancePrice = if (ob.direction == "RISE") ob.fvgLow else ob.fvgHigh
-                    addChartLevel(balancePrice, ob.fvgMitigatedEpoch, "$dir FVG BALANCED", Color.rgb(77, 208, 225), false)
-                }
-                addChartLevel(ob.high, ob.originEpoch, "$dir 1H OB HIGH", obColor, false)
-                addChartLevel(ob.low, ob.originEpoch, "$dir 1H OB LOW", obColor, false)
-                if (chartObMitigated(ob)) {
-                    val mitigationPrice = if (ob.direction == "RISE") {
-                        ob.touchedCandleLow.takeIf { it > 0.0 }
-                            ?.coerceIn(ob.low, ob.high) ?: ob.high
-                    } else {
-                        ob.touchedCandleHigh.takeIf { it > 0.0 }
-                            ?.coerceIn(ob.low, ob.high) ?: ob.low
-                    }
-                    addChartLevel(mitigationPrice, ob.touchedEpoch, "$dir OB MITIGATED", Color.WHITE, false)
-                }
-                addChartLevel(ob.h1ValidClosePrice, ob.h1ValidCloseEpoch, "$dir H1 VALID CLOSE", Color.WHITE)
-                if (identifiedM15Obs.contains(ob)) {
-                    addChartLevel(ob.entryObHigh, ob.entryObEpoch, "$dir PINK HIGH", pink, false)
-                    addChartLevel(ob.entryObLow, ob.entryObEpoch, "$dir PINK LOW", pink, false)
-                }
-                addChartLevel(ob.m15ConfirmationClose, ob.m15ConfirmationEpoch, "$dir 1ST 15M CHoCH", pink, false)
-                addChartLevel(ob.firstEntryPrice, ob.firstExecutionEpoch, "$dir EXEC 1 ENTRY", retestYellow, false)
-                addChartLevel(ob.retestSweepPrice, ob.retestSweepEpoch, "$dir RETEST SWEEP", Color.rgb(255, 152, 0))
-                addChartLevel(ob.retestConfirmationClose, ob.retestConfirmationEpoch, "$dir 2ND 15M CHoCH", Color.rgb(186, 104, 255), false)
-                addChartLevel(ob.secondEntryPrice, ob.secondExecutionEpoch, "$dir EXEC 2 ENTRY", retestYellow, false)
-            }
-
             val liveQuote = latestPrices[symbol] ?: candles.last().close
 
             var minP = candles.minOf { it.low }
             var maxP = candles.maxOf { it.high }
-            if (liveQuote > 0.0) {
+            if (candleOffset == 0 && liveQuote > 0.0) {
                 minP = minOf(minP, liveQuote)
                 maxP = maxOf(maxP, liveQuote)
-            }
-            chartLevels.forEach { level ->
-                minP = minOf(minP, level.price)
-                maxP = maxOf(maxP, level.price)
             }
 
             val span = (maxP - minP).coerceAtLeast(0.0001)
             minP -= span * 0.10
             maxP += span * 0.12
             val totalSpan = maxP - minP
+            val priceOffset = (chartPriceOffsets[scrollKey] ?: 0.0)
+                .coerceIn(-totalSpan * 3.0, totalSpan * 3.0)
+            chartPriceOffsets[scrollKey] = priceOffset
+            minP += priceOffset
+            maxP += priceOffset
 
-            val samplePrice = listOf(liveQuote, maxP, bullSweepLvl, bearSweepLvl).firstOrNull { it > 0.0 } ?: 10000.0
+            val samplePrice = listOf(liveQuote, maxP).firstOrNull { it > 0.0 } ?: 10000.0
             val badgePadX = dp(5).toFloat()
             val badgeW = livePriceTextPaint.measureText(formatPrice(symbol, samplePrice)) + badgePadX * 2f
 
@@ -2284,28 +2174,31 @@ render()
             val padBottom = dp(20).toFloat()
             val plotW = (w - padLeft - padRight).coerceAtLeast(10f)
             val plotH = (h - padTop - padBottom).coerceAtLeast(10f)
+            lastPlotH = plotH
+            lastTotalSpan = totalSpan
 
             fun priceToY(p: Double): Float {
-                val ratio = ((p - minP) / totalSpan).toFloat().coerceIn(0f, 1f)
+                val ratio = ((p - minP) / totalSpan).toFloat()
                 return padTop + plotH * (1f - ratio)
             }
 
             val stepX = plotW / candles.size.toFloat()
-            fun epochToX(ep: Long): Float {
+            val candleDurationSec = when (tf) {
+                "15M" -> 900L
+                "H4" -> 14400L
+                else -> 3600L
+            }
+            // Null when the OB was not yet identified in the visible
+            // scrolled window, so it does not appear before its time.
+            fun epochStartX(ep: Long): Float? {
                 if (ep <= 0L) return padLeft
+                if (ep >= candles.last().epoch + candleDurationSec) return null
                 val idx = candles.indexOfLast { it.epoch <= ep }
                 return if (idx < 0) padLeft else padLeft + (idx + 0.5f) * stepX
             }
-            fun epochVisibleX(ep: Long): Float? {
-                if (ep <= 0L) return null
-                val idx = candles.indexOfLast { it.epoch <= ep }
-                return if (idx < 0) null else padLeft + (idx + 0.5f) * stepX
-            }
-            fun levelStartX(ep: Long): Float {
-                val eventX = epochVisibleX(ep) ?: padLeft
-                val minStartX = padLeft + plotW - (stepX * 10f)
-                return minOf(eventX, minStartX).coerceAtLeast(padLeft)
-            }
+
+            canvas.save()
+            canvas.clipRect(padLeft, padTop, padLeft + plotW, padTop + plotH)
 
             for (g in 0..3) {
                 val frac = g / 3f
@@ -2314,54 +2207,31 @@ render()
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
             }
 
-            // FVG zones — Blue, drawn under the 1H OB zones.
-            activeObs.filter { it.fvgLow > 0.0 && it.fvgHigh > it.fvgLow }.forEach { zone ->
-                val fvgStartX = epochToX(zone.fvgEpoch)
-                val fvgTopY = priceToY(zone.fvgHigh)
-                val fvgBotY = priceToY(zone.fvgLow)
-                canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgFillPaint)
-                canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgStrokePaint)
-            }
-
-            // 1. Dual Order Block Zones — Green for Bullish (RISE), Red for Bearish (FALL)
+            // ONLY markings on the chart:
+            // 1. 1H Bullish OB - Green box, when identified.
+            // 2. 1H Bearish OB - Red box, when identified.
+            // 3. 15M Bullish OB - Pink box, when identified.
+            // 4. 15M Bearish OB - Pink box, when identified.
             activeObs.forEach { zone ->
-                val obStartX = epochToX(zone.originEpoch)
-                val obTopY = priceToY(zone.high)
-                val obBotY = priceToY(zone.low)
-                val fill = if (zone.direction == "RISE") bullObFillPaint else bearObFillPaint
-                val stroke = if (zone.direction == "RISE") bullObStrokePaint else bearObStrokePaint
-                canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, fill)
-                canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, stroke)
-            }
-
-            // Identified 15M OB zones — Pink, drawn above the 1H zones.
-            identifiedM15Obs.forEach { zone ->
-                val m15StartX = epochToX(zone.entryObEpoch)
-                val m15TopY = priceToY(zone.entryObHigh)
-                val m15BotY = priceToY(zone.entryObLow)
-                canvas.drawRect(m15StartX, m15TopY, padLeft + plotW, m15BotY, m15ObFillPaint)
-                canvas.drawRect(m15StartX, m15TopY, padLeft + plotW, m15BotY, m15ObStrokePaint)
-            }
-
-            // All strategy level lines. Event dots are drawn only when the
-            // event candle is visible; the price line itself always extends
-            // to the right edge so the level can be read against live price.
-            chartLevels.forEach { level ->
-                val y = priceToY(level.price)
-                val startX = levelStartX(level.epoch)
-                levelPaint.color = level.color
-                // Strategy levels are dotted lines only, with no words.
-                levelPaint.pathEffect =
-                    android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
-                canvas.drawLine(startX, y, padLeft + plotW, y, levelPaint)
-                epochVisibleX(level.epoch)?.let { eventX ->
-                    labelPaint.color = level.color
-                    canvas.drawCircle(eventX, y, dp(3).toFloat(), labelPaint)
+                epochStartX(zone.originEpoch)?.let { obStartX ->
+                    val obTopY = priceToY(zone.high)
+                    val obBotY = priceToY(zone.low)
+                    val fill = if (zone.direction == "RISE") bullObFillPaint else bearObFillPaint
+                    val stroke = if (zone.direction == "RISE") bullObStrokePaint else bearObStrokePaint
+                    canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, fill)
+                    canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, stroke)
                 }
             }
-            levelPaint.pathEffect = null
+            identifiedM15Obs.forEach { zone ->
+                epochStartX(zone.entryObEpoch)?.let { m15StartX ->
+                    val m15TopY = priceToY(zone.entryObHigh)
+                    val m15BotY = priceToY(zone.entryObLow)
+                    canvas.drawRect(m15StartX, m15TopY, padLeft + plotW, m15BotY, m15ObFillPaint)
+                    canvas.drawRect(m15StartX, m15TopY, padLeft + plotW, m15BotY, m15ObStrokePaint)
+                }
+            }
 
-            // 4. Candlesticks
+            // Candlesticks
             val bodyHalfW = (stepX * 0.34f).coerceAtLeast(1.5f)
             candles.forEachIndexed { idx, c ->
                 val cx = padLeft + (idx + 0.5f) * stepX
@@ -2377,58 +2247,26 @@ render()
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
             }
 
-            // No level words or level prices on the chart. Zones remain
-            // boxes and strategy levels remain dotted lines.
+            canvas.restore()
 
-            // 5. Live Price Line + Right-Side Price Badges
+            // Only the live chart price badge on the right side.
+            // No live-price line across the chart.
             val badgeLeft = padLeft + plotW + dp(4).toFloat()
             val badgeRight = w - dp(6).toFloat()
             val fm = livePriceTextPaint.fontMetrics
             val badgeH = (fm.descent - fm.ascent) + dp(3).toFloat()
 
-            val rightTags = ArrayList<Triple<Double, Int, Int>>()
             if (liveQuote > 0.0) {
-                val liveY = priceToY(liveQuote)
-                canvas.drawLine(padLeft, liveY, badgeLeft, liveY, livePricePaint)
-                rightTags.add(Triple(liveQuote, Color.rgb(255, 214, 0), Color.BLACK))
-            }
-            // Only the live chart price is shown on the right side.
-
-            val sortedTags = rightTags
-                .distinctBy { formatPrice(symbol, it.first) }
-                .sortedBy { priceToY(it.first) }
-            val tagTops = ArrayList<Float>()
-            for (tag in sortedTags) {
-                var topY = (priceToY(tag.first) - badgeH / 2f)
+                val topY = (priceToY(liveQuote) - badgeH / 2f)
                     .coerceIn(padTop, padTop + plotH - badgeH)
-                for (prevTop in tagTops) {
-                    if (topY < prevTop + badgeH + 2f) {
-                        topY = prevTop + badgeH + 2f
-                    }
-                }
-                tagTops.add(topY)
-            }
-            for (i in tagTops.lastIndex downTo 0) {
-                val maxTop = padTop + plotH - badgeH -
-                    (tagTops.lastIndex - i) * (badgeH + 2f)
-                if (tagTops[i] > maxTop) {
-                    tagTops[i] = maxTop.coerceAtLeast(padTop)
-                }
-            }
-            for (i in sortedTags.indices) {
-                val (priceVal, bgCol, txtCol) = sortedTags[i]
-                val topY = tagTops[i]
                 val bRect = android.graphics.RectF(badgeLeft, topY, badgeRight, topY + badgeH)
-
-                livePriceBadgePaint.color = bgCol
-                livePriceTextPaint.color = txtCol
+                livePriceBadgePaint.color = Color.rgb(255, 214, 0)
+                livePriceTextPaint.color = Color.BLACK
                 canvas.drawRoundRect(bRect, dp(4).toFloat(), dp(4).toFloat(), livePriceBadgePaint)
-                val label = formatPrice(symbol, priceVal)
+                val label = formatPrice(symbol, liveQuote)
                 val textBaseline = topY + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
                 canvas.drawText(label, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
             }
-            livePriceBadgePaint.color = Color.rgb(255, 214, 0)
-            livePriceTextPaint.color = Color.BLACK
         }
         }
         private fun showTrade(body: LinearLayout) {
