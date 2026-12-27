@@ -3993,13 +3993,25 @@ if (currentPercent > position.trailingPeakPercent) {
         fun containingH1(epoch: Long): DerivApiClient.Candle? =
             allClosed.firstOrNull { epoch in it.epoch until it.epoch + 3600L }
 
+        // Live-quote and closed-15M balance/mitigation can happen inside
+        // the current, still-forming H1 candle. That H1 is not in
+        // allClosed yet, so proof == null there does not mean the
+        // balance/mitigation is false. Clearing it delayed pink until
+        // that H1 closed, while price continued without pink. Only
+        // clear when a closed H1 proves it false, or it is too old
+        // to still be inside the forming H1.
+        val lastClosedH1End = allClosed.lastOrNull()?.let { it.epoch + 3600L } ?: 0L
+        fun inFormingH1(epoch: Long): Boolean =
+            epoch >= lastClosedH1End && epoch <= nowSec && nowSec - epoch < 3600L
+
         // Clear stored balance/mitigation that cannot be proved under the
         // exact rules. This repairs every index, including setups saved
         // when near-side FVG entry or pre-identification retrace counted.
         if (ob.touched) {
             val proof = containingH1(ob.touchedEpoch)
-            if (ob.touchedEpoch < mitigationStart || proof == null ||
-                !candleTouchesZone(proof, ob.low, ob.high)
+            if (ob.touchedEpoch < mitigationStart ||
+                (proof == null && !inFormingH1(ob.touchedEpoch)) ||
+                (proof != null && !candleTouchesZone(proof, ob.low, ob.high))
             ) {
                 clearObMitigationEpisode(ob)
                 changed = true
@@ -4007,8 +4019,9 @@ if (currentPercent > position.trailingPeakPercent) {
         }
         if (ob.fvgMitigatedEpoch > 0L) {
             val proof = containingH1(ob.fvgMitigatedEpoch)
-            if (ob.fvgMitigatedEpoch < mitigationStart || proof == null ||
-                !candleBalancesFvg(ob, proof)
+            if (ob.fvgMitigatedEpoch < mitigationStart ||
+                (proof == null && !inFormingH1(ob.fvgMitigatedEpoch)) ||
+                (proof != null && !candleBalancesFvg(ob, proof))
             ) {
                 clearFvgBalanceEpisode(ob)
                 changed = true
