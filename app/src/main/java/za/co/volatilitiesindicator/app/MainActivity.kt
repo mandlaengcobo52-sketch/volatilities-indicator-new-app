@@ -2087,6 +2087,15 @@ render()
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
         }
+        private val fvgFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(65, 33, 150, 243)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val fvgStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = fvgBlue
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
         private val m15ObFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(90, 255, 64, 170)
             style = android.graphics.Paint.Style.FILL
@@ -2343,8 +2352,11 @@ render()
             // ONLY markings on the chart:
             // 1. 1H Bullish OB - Green box, when identified.
             // 2. 1H Bearish OB - Red box, when identified.
-            // 3. 15M Bullish OB - Pink box, when identified.
-            // 4. 15M Bearish OB - Pink box, when identified.
+            // 3. FVG - Blue box, when identified. Bullish and bearish
+            //    FVG are both blue, drawn like the OB box from the
+            //    FVG candle extending right. No words on the chart.
+            // 4. 15M Bullish OB - Pink box, when identified.
+            // 5. 15M Bearish OB - Pink box, when identified.
             activeObs.forEach { zone ->
                 epochStartX(zone.originEpoch)?.let { obStartX ->
                     val obTopY = priceToY(zone.high)
@@ -2353,6 +2365,16 @@ render()
                     val stroke = if (zone.direction == "RISE") bullObStrokePaint else bearObStrokePaint
                     canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, fill)
                     canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, stroke)
+                }
+            }
+            activeObs.forEach { zone ->
+                if (zone.fvgLow > 0.0 && zone.fvgHigh > zone.fvgLow) {
+                    epochStartX(zone.fvgEpoch)?.let { fvgStartX ->
+                        val fvgTopY = priceToY(zone.fvgHigh)
+                        val fvgBotY = priceToY(zone.fvgLow)
+                        canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgFillPaint)
+                        canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgStrokePaint)
+                    }
                 }
             }
             identifiedM15Obs.forEach { zone ->
