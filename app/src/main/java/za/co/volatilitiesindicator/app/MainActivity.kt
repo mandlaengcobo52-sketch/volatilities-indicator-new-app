@@ -1889,7 +1889,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: REVERSAL + CONTINUATION · NEAREST BUILDING · EXECUTION 1 TOUCH 3% · EXECUTION 2 TOUCH 3% + RISE/FALL 3%"
+            "MODE: REVERSAL + CONTINUATION · LATEST OB · FVG + DISPLACEMENT ONLY · EXECUTION 1 TOUCH 3% · EXECUTION 2 TOUCH 3% + RISE/FALL 3%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
