@@ -319,6 +319,8 @@ class DerivConnectionService : Service() {
         var basketNetPercent: Double = 0.0,
         var basketPeakPercent: Double = 0.0,
         var basketStopPercent: Double = 0.0,
+        var basketTrailingActivated: Boolean = false,
+        var basketFloorMissed: Boolean = false,
         var scale20Triggered: Boolean = false,
         var scale30Triggered: Boolean = false,
         var scale40Triggered: Boolean = false,
@@ -1038,6 +1040,8 @@ class DerivConnectionService : Service() {
                             .put("basket_net_percent", p.basketNetPercent)
                             .put("basket_peak_percent", p.basketPeakPercent)
                             .put("basket_stop_percent", p.basketStopPercent)
+                            .put("basket_trailing_activated", p.basketTrailingActivated)
+                            .put("basket_floor_missed", p.basketFloorMissed)
                             .put("trailing_close_attempts", p.trailingCloseAttempts)
                             .put("last_sell_error", p.lastSellError)
                             .put("audit_stage1", p.auditStage1Text)
@@ -1836,27 +1840,19 @@ class DerivConnectionService : Service() {
         private fun isEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
     
-    // Progressive profit-protection rule for ORIGINAL and every pyramid leg.
-    // Room is larger while profit is developing and smaller when substantial
-    // profit is already available and little upside remains:
-    //   execution peak +30% -> floor +15%
-    //   peak +37% -> floor +22%   peak +50% -> floor +35%
-    //   peak +60% -> floor +45%   peak +75% -> floor +65%
-    //   peak +85% -> floor +75%   peak +90% -> close
-    // Between those anchors the floor moves in 1-point steps: 15 points of
-    // room below +75% peak, then 10 points of room from +75% to +90%.
+    // Profit protection:
+    // ORIGINAL keeps its own rule: peak +30% -> floor +15%, peak +37% ->
+    // floor +22%, peak +50% -> floor +35%, peak +60% -> floor +45%,
+    // peak +75% -> floor +65%, peak +85% -> floor +75%, peak +90% -> close.
+    // Execution 2 leg 2 Touch + leg 3 Rise/Fall are ONE basket measured
+    // against ONE stake: basket +30% activates, floor starts +15%, and the
+    // floor grows 15 points below basket peak. Option B: do NOT close at
+    // basket +85%. Basket peak +100% makes floor +85%; both legs close
+    // together only when the basket reverses to that floor. Original +15%
+    // banked plus basket +85% banked equals +100% of one stake.
     // Pyramid entries are currently OFF: evaluateProfitPyramiding is not
-    // called. The pyramid code below is retained for legacy legs only.
-    // Once a pyramid leg is bought, basket-net protection also applies:
-    // combined original + pyramid profit is measured in percent of one
-    // execution stake, with a minimum +15% net floor and then a floor
-    // 15 points below the basket net peak. This stops an equal-size
-    // pyramid loss from wiping out the original's protected profit.
-    // When the ORIGINAL reaches its floor, the basket net floor or +90%,
-    // its pyramid legs close as one basket instead of being left exposed.
-    // A pyramid reaching its own floor or +90% closes that leg.
-    // Legacy Ends Outside positions keep their previous stepped protection;
-    // no new Ends Outside position is created by this rule.
+    // called. Legacy pyramid and Ends Outside code below is retained only
+    // for old positions; it does not change the Execution 2 basket rule.
     private fun isExecutionRole(role: String): Boolean =
         role == "ORIGINAL" || role.startsWith("RETEST")
 
@@ -2043,6 +2039,121 @@ class DerivConnectionService : Service() {
         return true
     }
 
+    // Execution 2 basket protection (option B): leg 2 Touch and leg 3
+    // Rise/Fall are one basket. Combined profit is measured against ONE
+    // stake. Basket activates at +30%, protects +15%, and the floor grows
+    // 15 points below basket peak. It does NOT close at basket +85%.
+    // Basket peak +100% makes floor +85%; both legs close together only
+    // when basket reverses to that floor. If basket gaps below the floor
+    // while still positive, both legs sell at market to bank the remaining
+    // profit. If basket has already fallen to breakeven or loss, do not
+    // force a loss close; wait for recovery to half the floor (minimum
+    // +15%) and bank that recovered profit.
+    private fun evaluateExecution2BasketProtection(position: Position) {
+        if (position.role != "RETEST_TOUCH" && position.role != "RETEST_RISEFALL") return
+        if (position.originalId.isBlank()) return
+
+        val legs = positions.values.filter { sibling ->
+            sibling.originalId == position.originalId &&
+                sibling.symbol == position.symbol &&
+                (sibling.role == "RETEST_TOUCH" || sibling.role == "RETEST_RISEFALL") &&
+                !sibling.status.startsWith("ERROR") &&
+                (sibling.contractId > 0L || sibling.status == "CLOSED")
+        }
+        if (legs.map { it.role }.distinct().size < 2) return
+
+        val original = positions.values.firstOrNull { candidate ->
+            candidate.role == "ORIGINAL" &&
+                candidate.originalId.ifBlank { candidate.localId } == position.originalId
+        }
+        val baseStake = original?.initialStake?.takeIf { it > 0.0 && it.isFinite() }
+            ?: original?.stake?.takeIf { it > 0.0 && it.isFinite() }
+            ?: legs.map { it.initialStake.takeIf { stake -> stake > 0.0 && stake.isFinite() } ?: it.stake }
+                .filter { it > 0.0 && it.isFinite() }
+                .maxOrNull()
+            ?: return
+
+        val basketPercent = (legs.sumOf { it.profit } / baseStake) * 100.0
+        if (!basketPercent.isFinite()) return
+
+        val oldPeakPercent = legs.maxOf { it.basketPeakPercent }
+        val oldStopPercent = legs.maxOf { it.basketStopPercent }
+        val wasActivated = legs.any { it.basketTrailingActivated }
+        val wasFloorMissed = legs.any { it.basketFloorMissed }
+        val exitAlreadyLatched = legs.any { it.basketClosePending && it.basketCloseAtMarket }
+        val peakPercent = maxOf(oldPeakPercent, basketPercent)
+        val activated = wasActivated || peakPercent >= 30.0
+        val stopPercent = if (activated) {
+            maxOf(oldStopPercent, 15.0, floor(peakPercent - 15.0))
+        } else {
+            0.0
+        }
+
+        var floorMissed = wasFloorMissed
+        if (activated && stopPercent > 0.0) {
+            val recoveryBankPercent = maxOf(15.0, stopPercent * 0.5)
+            if (!wasActivated && basketPercent <= 0.0 && basketPercent <= stopPercent) {
+                floorMissed = true
+            } else if (floorMissed && basketPercent >= recoveryBankPercent) {
+                floorMissed = false
+            }
+        }
+
+        val floorExit = activated &&
+            !floorMissed &&
+            stopPercent > 0.0 &&
+            basketPercent <= stopPercent &&
+            basketPercent < peakPercent
+
+        // If the basket exit was latched but price gapped through the floor
+        // to breakeven or loss before either sell filled, do not force a
+        // loss close. Mark the floor missed and wait for recovery.
+        if ((exitAlreadyLatched || floorExit) && basketPercent <= 0.0) {
+            legs.forEach { leg ->
+                leg.basketNetPercent = basketPercent
+                leg.basketPeakPercent = peakPercent
+                leg.basketStopPercent = stopPercent
+                leg.basketTrailingActivated = activated
+                leg.basketFloorMissed = true
+                leg.basketClosePending = false
+                leg.basketCloseAtMarket = false
+                leg.trailingCloseRejected = false
+                leg.trailingCloseAttempts = 0
+                leg.lastSellError = ""
+            }
+            savePositions()
+            return
+        }
+
+        legs.forEach { leg ->
+            leg.basketNetPercent = basketPercent
+            leg.basketPeakPercent = peakPercent
+            leg.basketStopPercent = stopPercent
+            leg.basketTrailingActivated = activated
+            leg.basketFloorMissed = floorMissed
+        }
+
+        if ((exitAlreadyLatched || floorExit) && basketPercent > 0.0) {
+            // Latch both legs and sell at market. A minimum-payout sell on
+            // one leg cannot protect the combined basket floor, and a
+            // rejected or not-valid-to-sell leg must keep retrying while
+            // the basket is still positive instead of cancelling the exit.
+            legs.filter { it.status != "CLOSED" }
+                .sortedBy { it.role }
+                .forEach { requestBasketLegClose(it) }
+            savePositions()
+            return
+        }
+
+        if (floor(peakPercent) != floor(oldPeakPercent) ||
+            stopPercent != oldStopPercent ||
+            activated != wasActivated ||
+            floorMissed != wasFloorMissed
+        ) {
+            savePositions()
+        }
+    }
+
     private fun evaluateProfitPyramiding(position: Position, currentPercent: Double, nowEpoch: Long) {
         if (position.role != "ORIGINAL" || position.status != "OPEN" || !autoTradingEnabled || !accountConnected) return
         if (!position.canSell && position.openedAtEpoch > 0L && nowEpoch - position.openedAtEpoch > 120L) return
@@ -2175,6 +2286,13 @@ if (currentPercent > position.trailingPeakPercent) {
 }
         val peakPercent = position.trailingPeakPercent
 
+        // Execution 2 legs do not trail separately. Their individual peak
+        // above is history only; profit protection is the combined basket.
+        if (position.role == "RETEST_TOUCH" || position.role == "RETEST_RISEFALL") {
+            evaluateExecution2BasketProtection(position)
+            return
+        }
+
         // Record peak and floor even when the contract is not sellable yet.
         // Otherwise a move to +30%/+60% and reversal before sell becomes
         // available would lose the protection that was already earned.
@@ -2198,25 +2316,23 @@ if (currentPercent > position.trailingPeakPercent) {
             // running trade. The stored peak is also preserved above, so a
             // trade that reached +37% or +56% before this update keeps the
             // corresponding +22% or +41% floor. But if the new rule is
-            // activated only after current profit is already at or below
-            // that floor, the floor was missed before protection became
-            // live. Do not retroactively force a market close at a loss.
-            // Protection becomes live again only after current profit
-            // recovers above the floor.
+            // activated only after current profit has already fallen to a
+            // loss, the floor was missed before protection became live.
+            // Do not retroactively force a market close at a loss. If the
+            // trade later recovers to at least half the floor (minimum
+            // +15%), clear the missed state so that recovered profit can
+            // be banked instead of waiting for the full floor and risking
+            // expiry. Recovery above the full floor also clears it and
+            // makes protection live again.
             position.trailingStopPercent = maxOf(oldStopPercent, calculatedStopPercent)
             if (position.trailingStopPercent > 0.0) {
-                if (!wasActivated && currentPercent <= position.trailingStopPercent) {
-                    position.trailingFloorMissed = true
-                } else if (!position.basketClosePending &&
-                    currentPercent < position.trailingStopPercent - 0.5 &&
-                    (peakPercent < hardTpTriggerPct || currentPercent < 50.0)
+                val recoveryBankPercent = maxOf(15.0, position.trailingStopPercent * 0.5)
+                if (!wasActivated && currentPercent <= 0.0 &&
+                    currentPercent <= position.trailingStopPercent
                 ) {
-                    // Price gapped below the sellable floor before the exit
-                    // could execute. Mark it missed instead of latching a
-                    // market close far below the protected profit.
                     position.trailingFloorMissed = true
                 } else if (position.trailingFloorMissed &&
-                    currentPercent > position.trailingStopPercent
+                    currentPercent >= recoveryBankPercent
                 ) {
                     position.trailingFloorMissed = false
                 }
@@ -2225,7 +2341,6 @@ if (currentPercent > position.trailingPeakPercent) {
 
         val hardExit = peakPercent >= hardTpTriggerPct &&
             !position.trailingFloorMissed &&
-            (isEndsOutside || currentPercent >= 50.0) &&
             (!isEndsOutside || position.profit > 0.0)
         if (hardExit) {
             position.trailingActivated = true
@@ -2238,7 +2353,6 @@ if (currentPercent > position.trailingPeakPercent) {
                 oldStopPercent > 0.0) &&
             position.trailingStopPercent > 0.0 &&
             currentPercent <= position.trailingStopPercent &&
-            currentPercent >= position.trailingStopPercent - 0.5 &&
             currentPercent < peakPercent
 
         // Basket-net protection is evaluated on both original and pyramid
@@ -2308,16 +2422,18 @@ if (currentPercent > position.trailingPeakPercent) {
             (position.trailingStopPercent - 0.5).coerceAtLeast(0.0)
         }
 
-        // Critical safety guard: if price has already gapped or reversed
-        // below the protected floor before a sell can execute, do not use
-        // the market fallback. That fallback previously turned a missed
-        // +22% floor into a forced market close at about -62%. Cancel the
-        // latched exit, mark the floor missed, and wait for recovery above
-        // the floor before protection can trigger again. The only exception
-        // is a hard +90% exit that is still at or above +50%, where banking
-        // the large remaining profit is still the intended exit.
+        // Critical safety guard: never force a market close at a loss just
+        // because a profit floor was missed. That fallback previously
+        // turned a missed +22% floor into a forced market close at about
+        // -62%. But if current profit is still positive below the floor,
+        // bank that profit at market instead of cancelling the exit and
+        // waiting for recovery above the floor. The previous guard was
+        // too rigid: a Rise leg with peak +82.6% and floor +72% fell
+        // below +71.5% before the sell filled, the exit was cancelled,
+        // recovery above +72% never came, and the contract expired at
+        // -100%.
         val floorAlreadyMissed = currentPercent < protectedFloorPercent &&
-            !(hardExit && currentPercent >= 50.0)
+            currentPercent <= 0.0
         if (floorAlreadyMissed) {
             position.trailingFloorMissed = true
             position.basketClosePending = false
@@ -2340,7 +2456,8 @@ if (currentPercent > position.trailingPeakPercent) {
 
         val useMarketFallback = position.trailingCloseRejected ||
             position.trailingCloseAttempts + 1 >= 3 ||
-            position.trailingStopPercent <= 0.0
+            position.trailingStopPercent <= 0.0 ||
+            currentPercent < protectedFloorPercent
         val minimumPayout = if (useMarketFallback) {
             0.0
         } else {
@@ -5413,6 +5530,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 .put("basketNetPercent", p.basketNetPercent)
                 .put("basketPeakPercent", p.basketPeakPercent)
                 .put("basketStopPercent", p.basketStopPercent)
+                .put("basketTrailingActivated", p.basketTrailingActivated)
+                .put("basketFloorMissed", p.basketFloorMissed)
                 .put("scale20Triggered", p.scale20Triggered)
                 .put("scale30Triggered", p.scale30Triggered)
                 .put("scale40Triggered", p.scale40Triggered)
@@ -5483,6 +5602,8 @@ basketCloseAtMarket = o.optBoolean("basketCloseAtMarket", false)
 basketNetPercent = o.optDouble("basketNetPercent", 0.0)
 basketPeakPercent = o.optDouble("basketPeakPercent", 0.0)
 basketStopPercent = o.optDouble("basketStopPercent", 0.0)
+basketTrailingActivated = o.optBoolean("basketTrailingActivated", false)
+basketFloorMissed = o.optBoolean("basketFloorMissed", false)
 scale20Triggered = o.optBoolean("scale20Triggered", false)
 scale30Triggered = o.optBoolean("scale30Triggered", false)
 scale40Triggered = o.optBoolean("scale40Triggered", false)
