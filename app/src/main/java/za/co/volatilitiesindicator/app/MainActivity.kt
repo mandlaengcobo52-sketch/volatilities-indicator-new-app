@@ -237,9 +237,18 @@ class MainActivity : Activity() {
         val lastCrash = getSharedPreferences("vi_crash", MODE_PRIVATE).getString("last_crash", "").orEmpty()
         if (lastCrash.isNotBlank()) {
             getSharedPreferences("vi_crash", MODE_PRIVATE).edit().remove("last_crash").apply()
+            // Raw stack trace is admin-only. Other roles see a plain
+            // message with no internal details.
+            val cachedRole = try {
+                JSONObject(platformPrefs.getString("cached_user", "") ?: "")
+                    .optString("role", "user").lowercase(Locale.US)
+            } catch (_: Exception) { "user" }
             AlertDialog.Builder(this)
-                .setTitle("Previous Crash Details")
-                .setMessage(lastCrash.take(1500))
+                .setTitle("Previous Crash")
+                .setMessage(
+                    if (cachedRole == "admin") lastCrash.take(1500)
+                    else "The app closed unexpectedly last time. Your trades and settings are saved."
+                )
                 .setPositiveButton("OK", null)
                 .show()
         }
@@ -3056,6 +3065,13 @@ body.addView(sCard)
     private fun openPaymentProofPicker(proofType: String, targetUserId: String = "") {
         pendingProofType = proofType
         pendingProofUserId = targetUserId
+        // Persist before the picker opens: if Android kills the app
+        // while choosing the file, the proof type and target user
+        // are restored instead of resetting to defaults.
+        settingsPrefs.edit()
+            .putString("pending_proof_type", pendingProofType)
+            .putString("pending_proof_user_id", pendingProofUserId)
+            .commit()
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/jpeg", "image/png"))
@@ -3067,9 +3083,18 @@ body.addView(sCard)
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 9102 && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            uploadPaymentProof(uri)
+        if (requestCode == 9102) {
+            pendingProofType = settingsPrefs.getString("pending_proof_type", pendingProofType)
+                ?.ifBlank { "subscription" } ?: "subscription"
+            pendingProofUserId = settingsPrefs.getString("pending_proof_user_id", pendingProofUserId).orEmpty()
+            settingsPrefs.edit()
+                .remove("pending_proof_type")
+                .remove("pending_proof_user_id")
+                .apply()
+            if (resultCode == RESULT_OK) {
+                val uri = data?.data ?: return
+                uploadPaymentProof(uri)
+            }
         }
     }
 
