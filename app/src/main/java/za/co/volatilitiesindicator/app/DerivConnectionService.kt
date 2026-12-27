@@ -31,10 +31,13 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
-        
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 
@@ -60,6 +63,58 @@ class DerivConnectionService : Service() {
         private val serviceHandler = Handler(Looper.getMainLooper())
     private var candleRefreshTickCount = 0
     @Volatile private var enginePublishInFlight = false
+    // Same fallback DNS as MainActivity: system DNS first, then
+    // DNS-over-HTTPS, so background publish/poll survives carrier
+    // DNS failures instead of silently dying.
+    private val fallbackDns = object : okhttp3.Dns {
+        private val dohClient = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            try {
+                val sys = okhttp3.Dns.SYSTEM.lookup(hostname)
+                if (sys.isNotEmpty()) return sys
+            } catch (_: Exception) { }
+
+            val endpoints = listOf(
+                "https://" + listOf("dns", "google").joinToString(".") + "/resolve",
+                "https://" + listOf("cloudflare-dns", "com").joinToString(".") + "/dns-query"
+            )
+
+            for (ep in endpoints) {
+                try {
+                    val queryUrl = "$ep?name=${URLEncoder.encode(hostname, "UTF-8")}&type=A"
+                    val req = Request.Builder()
+                        .url(queryUrl)
+                        .header("Accept", "application/dns-json")
+                        .build()
+                    val body = dohClient.newCall(req).execute().use { resp ->
+                        resp.body?.string().orEmpty()
+                    }
+                    val answers = JSONObject(body).optJSONArray("Answer") ?: continue
+                    val addrs = ArrayList<java.net.InetAddress>()
+                    for (i in 0 until answers.length()) {
+                        val ans = answers.optJSONObject(i) ?: continue
+                        if (ans.optInt("type") == 1) {
+                            val ip = ans.optString("data").trim()
+                            if (ip.isNotEmpty()) addrs.add(java.net.InetAddress.getByName(ip))
+                        }
+                    }
+                    if (addrs.isNotEmpty()) return addrs
+                } catch (_: Exception) { }
+            }
+            throw java.net.UnknownHostException("Unable to resolve host $hostname")
+        }
+    }
+    private val engineHttpClient = OkHttpClient.Builder()
+        .dns(fallbackDns)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
     @Volatile private var engineCommandInFlight = false
     private val candleRefreshTask = object : Runnable {
         override fun run() {
@@ -191,6 +246,7 @@ class DerivConnectionService : Service() {
     // 9) Execution 2: TOUCH + RISE/FALL, 3% each, remaining time of
     //    Execution 1, with the same profit protection as Execution 1.
     @Volatile private var lastPositionsSaveAt = 0L
+    private val positionsSaveLock = Any()
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
     val originalTriggered = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
 
@@ -1139,21 +1195,14 @@ class DerivConnectionService : Service() {
                     .put("published_at", System.currentTimeMillis() / 1000L)
                 val body = "action=publish&status_json=" +
                     URLEncoder.encode(status.toString(), "UTF-8")
-                val conn = URL("https://volatilitiesindicator.org.za/engine-api.php")
-                    .openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.connectTimeout = 15000
-                conn.readTimeout = 15000
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                conn.setRequestProperty("Authorization", "Bearer $token")
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val responseCode = conn.responseCode
-                val responseText = try {
-                    val stream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
-                    stream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
-                } catch (_: Throwable) { "" }
-                conn.disconnect()
+                val request = Request.Builder()
+                    .url("https://volatilitiesindicator.org.za/engine-api.php")
+                    .header("Authorization", "Bearer $token")
+                    .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                    .build()
+                val (responseCode, responseText) = engineHttpClient.newCall(request).execute().use { resp ->
+                    resp.code to resp.body?.string().orEmpty()
+                }
                 if (responseCode == 409 && responseText.contains("executor_conflict")) {
                     // Another executor owns the cutover lock. Stop phone execution
                     // immediately so Android and server can never trade together.
@@ -1185,24 +1234,13 @@ class DerivConnectionService : Service() {
                     .append("=").append(URLEncoder.encode(v, "UTF-8"))
             }
         }
-        val conn = URL("https://volatilitiesindicator.org.za/engine-api.php")
-            .openConnection() as HttpURLConnection
-        return try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 15000
-            conn.readTimeout = 15000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val text = try {
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                stream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
-            } catch (_: Throwable) { "" }
-            code to text
-        } finally {
-            conn.disconnect()
+        val request = Request.Builder()
+            .url("https://volatilitiesindicator.org.za/engine-api.php")
+            .header("Authorization", "Bearer $token")
+            .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .build()
+        return engineHttpClient.newCall(request).execute().use { resp ->
+            resp.code to resp.body?.string().orEmpty()
         }
     }
 
@@ -5745,9 +5783,14 @@ if (currentPercent > position.trailingPeakPercent) {
         savePositions()
     }
     fun savePositions() {
+        // Serialized snapshot: concurrent callers cannot interleave
+        // writes or overwrite a newer save with an older one.
+        synchronized(positionsSaveLock) {
         lastPositionsSaveAt = System.currentTimeMillis()
+        val snapshot = positions.values.toList()
+        val consumedSnapshot = consumedEngineSignals.toSet()
         val array = JSONArray()
-        positions.values.forEach { p ->
+        snapshot.forEach { p ->
             array.put(JSONObject()
                 .put("id", p.localId).put("symbol", p.symbol).put("direction", p.direction)
                 .put("role", p.role).put("stake", p.stake).put("original", p.originalId)
@@ -5798,14 +5841,18 @@ if (currentPercent > position.trailingPeakPercent) {
                 .put("auditStage4Text", p.auditStage4Text)
                 .put("auditStage5Text", p.auditStage5Text)
                 .put("auditStage6Text", p.auditStage6Text)
+                .put("auditStage7Text", p.auditStage7Text)
+                .put("auditStage8Text", p.auditStage8Text)
+                .put("auditStage9Text", p.auditStage9Text)
                 .put("setupKey", p.setupKey)
                 .put("contractType", p.contractType)
                 .put("durationSeconds", p.durationSeconds))
         }
         tradePrefs.edit()
             .putString("positions", array.toString())
-            .putStringSet("consumed_engine_signals", consumedEngineSignals.toSet())
+            .putStringSet("consumed_engine_signals", consumedSnapshot)
             .commit()
+        }
     }
 
     private fun loadPositions() {
@@ -5870,6 +5917,9 @@ auditStage3Text = o.optString("auditStage3Text", "")
 auditStage4Text = o.optString("auditStage4Text", "")
 auditStage5Text = o.optString("auditStage5Text", "")
 auditStage6Text = o.optString("auditStage6Text", "")
+auditStage7Text = o.optString("auditStage7Text", "")
+auditStage8Text = o.optString("auditStage8Text", "")
+auditStage9Text = o.optString("auditStage9Text", "")
 setupKey = o.optString("setupKey", "")
 contractType = o.optString("contractType", "")
 durationSeconds = o.optLong("durationSeconds", 0L)
