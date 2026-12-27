@@ -2601,6 +2601,13 @@ if (currentPercent > position.trailingPeakPercent) {
         return if (ob.direction == "RISE") quote <= ob.fvgLow else quote >= ob.fvgHigh
     }
 
+    // PROHIBITED MISTAKE CLASS: a proved step (OB mitigation, FVG
+    // full balance, H1 valid close, pink, CHoCH) must never be
+    // cleared because its candle is still forming or missing from
+    // a closed-candle list. Missing proof is not disproof. A proved
+    // step is cleared only when a closed candle proves it false,
+    // it predates the mitigation start, or the setup itself is
+    // invalidated / reset after a trade.
     private fun clearFvgBalanceEpisode(ob: OrderBlockState) {
         ob.fvgMitigatedEpoch = 0L
         ob.h1ValidCloseEpoch = 0L
@@ -4037,7 +4044,10 @@ if (currentPercent > position.trailingPeakPercent) {
                 } else {
                     proof.close < minOf(ob.low, ob.fvgLow)
                 }
-            if (!validClose) {
+            if (!validClose && (proof != null ||
+                    ob.h1ValidCloseEpoch < mitigationStart ||
+                    ob.h1ValidCloseEpoch > nowSec)
+            ) {
                 ob.h1ValidCloseEpoch = 0L
                 ob.h1ValidClosePrice = 0.0
                 clearExecution1Block(ob)
@@ -4256,15 +4266,20 @@ if (currentPercent > position.trailingPeakPercent) {
                         }
                 if (closedThroughAfterFormation) return null
                 if (existing != null && !existing.consumed && !existing.invalidated) {
-                    val fvgChanged = existing.fvgLow != fvg.first ||
-                        existing.fvgHigh != fvg.second ||
-                        existing.fvgEpoch != fvg.third
+                    val fvgHarderToBalance = if (direction == "RISE") {
+                        fvg.first < existing.fvgLow
+                    } else {
+                        fvg.second > existing.fvgHigh
+                    }
                     existing.h4Structure = h4Structure
                     existing.h1Structure = h1Structure
                     existing.fvgLow = fvg.first
                     existing.fvgHigh = fvg.second
                     existing.fvgEpoch = fvg.third
-                    if (fvgChanged && existing.firstExecutionEpoch <= 0L) {
+                    // Rebuild must not erase a proved balance when the
+                    // rebuilt FVG is the same or easier to balance.
+                    // refreshMitigationAndValidClose re-proves it.
+                    if (fvgHarderToBalance && existing.firstExecutionEpoch <= 0L) {
                         clearFvgBalanceEpisode(existing)
                     }
                     refreshMitigationAndValidClose(existing, closed, nowSec)
@@ -4506,15 +4521,17 @@ if (currentPercent > position.trailingPeakPercent) {
                         }
                     if (closedThroughAfterFormation) continue
                     val candidate = if (existing != null) {
-                        val fvgChanged = existing.fvgLow != fvgLow ||
-                            existing.fvgHigh != fvgHigh ||
-                            existing.fvgEpoch != mid.epoch
+                        val fvgHarderToBalance = if (direction == "RISE") {
+                            fvgLow < existing.fvgLow
+                        } else {
+                            fvgHigh > existing.fvgHigh
+                        }
                         existing.h4Structure = currentH4
                         existing.h1Structure = currentH1
                         existing.fvgLow = fvgLow
                         existing.fvgHigh = fvgHigh
                         existing.fvgEpoch = mid.epoch
-                        if (fvgChanged && existing.firstExecutionEpoch <= 0L) {
+                        if (fvgHarderToBalance && existing.firstExecutionEpoch <= 0L) {
                             clearFvgBalanceEpisode(existing)
                         }
                         existing
