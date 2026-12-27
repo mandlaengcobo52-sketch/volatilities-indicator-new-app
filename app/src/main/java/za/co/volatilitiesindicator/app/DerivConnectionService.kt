@@ -1837,7 +1837,8 @@ class DerivConnectionService : Service() {
     // Progressive profit-protection rule for ORIGINAL and every pyramid leg.
     // Room is larger while profit is developing and smaller when substantial
     // profit is already available and little upside remains:
-    //   execution peak +50% -> floor +35%
+    //   execution peak +30% -> floor +15%
+    //   peak +37% -> floor +22%   peak +50% -> floor +35%
     //   peak +60% -> floor +45%   peak +75% -> floor +65%
     //   peak +85% -> floor +75%   peak +90% -> close
     // Between those anchors the floor moves in 1-point steps: 15 points of
@@ -1904,8 +1905,7 @@ class DerivConnectionService : Service() {
         requestBasketLegClose(pairedLeg)
     }
 
-    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
-        if (isEndsOutside || !isExecutionRole(role)) 30.0 else 50.0
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = 30.0
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         if (isEndsOutside) {
@@ -1916,7 +1916,7 @@ class DerivConnectionService : Service() {
         return when {
             peakPercent >= 90.0 -> 90.0
             peakPercent >= 75.0 -> floor(peakPercent - 10.0)
-            isExecutionRole(role) && peakPercent >= 50.0 -> floor(peakPercent - 15.0)
+            isExecutionRole(role) && peakPercent >= 30.0 -> floor(peakPercent - 15.0)
             !isExecutionRole(role) && peakPercent >= 30.0 -> floor(peakPercent - 15.0)
             else -> 0.0
         }
@@ -2186,11 +2186,16 @@ if (currentPercent > position.trailingPeakPercent) {
             } else if (position.trailingPeakPercent < peakPercent) {
                 position.trailingPeakPercent = peakPercent
             }
-            position.trailingStopPercent = trailingProtectionPercent(
+            val calculatedStopPercent = trailingProtectionPercent(
                 position.trailingPeakPercent,
                 position.role,
                 isEndsOutside
             )
+            // A rule update must never loosen a floor already earned by a
+            // running trade. The stored peak is also preserved above, so a
+            // trade that reached +37% or +56% before this update keeps the
+            // corresponding +22% or +41% floor.
+            position.trailingStopPercent = maxOf(oldStopPercent, calculatedStopPercent)
         }
 
         val hardExit = peakPercent >= hardTpTriggerPct &&
@@ -2201,7 +2206,9 @@ if (currentPercent > position.trailingPeakPercent) {
             position.trailingStopPercent = hardTpFloorPct
         }
         val floorExit = position.trailingActivated &&
-            peakPercent >= trailingActivationPercent(position.role, isEndsOutside) &&
+            (peakPercent >= trailingActivationPercent(position.role, isEndsOutside) ||
+                oldStopPercent > 0.0) &&
+            position.trailingStopPercent > 0.0 &&
             currentPercent <= position.trailingStopPercent &&
             currentPercent < peakPercent
 
