@@ -2594,6 +2594,66 @@ if (currentPercent > position.trailingPeakPercent) {
         return diff <= 2L * 3600L
     }
 
+    // An OB qualifies only with a real FVG: width at least 10% of the
+    // OB height, overlapping the OB, formed beside the OB candle.
+    private fun hasQualifiedFvg(ob: OrderBlockState): Boolean {
+        val obHeight = ob.high - ob.low
+        val fvgHeight = ob.fvgHigh - ob.fvgLow
+        return obHeight > 0.0 && ob.fvgLow > 0.0 && fvgHeight > 0.0 &&
+            fvgHeight + 0.000000001 >= obHeight * 0.10 &&
+            ob.fvgLow <= ob.high && ob.fvgHigh >= ob.low &&
+            fvgMatchesObCandles(ob)
+    }
+
+    // Displacement proof from the H1 candles themselves, not from stored
+    // fields alone: the stored FVG must be the exact three-candle gap,
+    // its middle candle must close in the setup direction, and that
+    // displacement leg (middle, next, or the CHoCH/BOS candle) must
+    // close beyond the governing break level. No proof, no OB. A setup
+    // that already executed stays alive for Execution 2.
+    private fun hasFvgDisplacementProof(
+        ob: OrderBlockState,
+        closedCandles: List<DerivApiClient.Candle>
+    ): Boolean {
+        if (ob.firstExecutionEpoch > 0L) return true
+        if (!hasQualifiedFvg(ob)) return false
+        val byEpoch = closedCandles.associateBy { it.epoch }
+        val prev = byEpoch[ob.fvgEpoch - 3600L] ?: return false
+        val mid = byEpoch[ob.fvgEpoch] ?: return false
+        val next = byEpoch[ob.fvgEpoch + 3600L] ?: return false
+        fun closeEnough(a: Double, b: Double): Boolean =
+            (if (a >= b) a - b else b - a) <= 0.000000001
+        val fvgPattern = if (ob.direction == "RISE") {
+            next.low > prev.high &&
+                closeEnough(prev.high, ob.fvgLow) &&
+                closeEnough(next.low, ob.fvgHigh)
+        } else {
+            next.high < prev.low &&
+                closeEnough(next.high, ob.fvgLow) &&
+                closeEnough(prev.low, ob.fvgHigh)
+        }
+        if (!fvgPattern) return false
+        val directional = if (ob.direction == "RISE") {
+            mid.close > mid.open
+        } else {
+            mid.close < mid.open
+        }
+        if (!directional) return false
+        val breakLevel = if (ob.setupMode == "CONTINUATION") {
+            ob.h1BosPrice.takeIf { it > 0.0 } ?: ob.h1ChochPrice
+        } else {
+            ob.h1ChochPrice
+        }
+        if (breakLevel <= 0.0) return false
+        val breakClose = byEpoch[ob.h1ChochEpoch]?.close
+        val displacementCloses = listOfNotNull(mid.close, next.close, breakClose)
+        return if (ob.direction == "RISE") {
+            displacementCloses.any { it > breakLevel }
+        } else {
+            displacementCloses.any { it < breakLevel }
+        }
+    }
+
     // Balance/mitigation counting starts only after the 1H OB has been
     // identified by the H1 CHoCH candle completing. A retrace into the
     // FVG/OB before that identification is formation movement, not
@@ -2623,8 +2683,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     ob.marketStructure.contains("CONTINUATION"))) &&
             ob.h4Structure == expectedStructure &&
             ob.h1Structure == expectedStructure &&
-            ob.fvgLow > 0.0 && ob.fvgHigh > ob.fvgLow &&
-            (ob.firstExecutionEpoch > 0L || fvgMatchesObCandles(ob)) &&
+            (ob.firstExecutionEpoch > 0L || hasQualifiedFvg(ob)) &&
             ob.h1SweepEpoch > 0L && ob.h1ChochEpoch > ob.h1SweepEpoch &&
             ob.identifiedEpoch >= ob.h1ChochEpoch &&
             ((ob.firstExecutionEpoch > 0L && nowSec <= firstExpiryEpoch(ob)) ||
@@ -2994,77 +3053,27 @@ if (currentPercent > position.trailingPeakPercent) {
         direction: String?,
         nowSec: Long
     ): OrderBlockState? {
-        // Nearest same-direction building governs, with execution
-        // protection: a setup that already executed stays primary
-        // through Execution 2, and a building that already mitigated
-        // and balanced the FVG (with or without the H1 valid close)
-        // is not superseded by a nearer untouched building. Only
-        // untouched / mitigation-only buildings compete by distance
-        // to current price, so a far building cannot block the
-        // building price will reach first.
+        // Latest OB governs. An older OB does not keep priority because
+        // it is nearer price or further advanced. Only two protections
+        // remain: a setup that already executed stays primary through
+        // Execution 2, and a building that missed the 3H first-CHoCH
+        // window does not block a fresh building. OBs without proven
+        // FVG + displacement are eliminated here as well.
+        val closedH1 = candlesByIndex[symbol].orEmpty()
+            .filter { it.epoch + 3600L <= nowSec }
         val validAll = list.filter {
             isValidH1OrderBlock(it, nowSec) &&
-                (direction == null || it.direction == direction)
+                (direction == null || it.direction == direction) &&
+                hasFvgDisplacementProof(it, closedH1)
         }
-        // A building that missed the 3H first-CHoCH window must not block
-        // a nearer fresh building. It is shown only if no fresh building
-        // is available, so the audit still names the blocker.
         val freshValid = validAll.filter { !execution1BuildingStale(it, nowSec) }
         val valid = if (freshValid.isNotEmpty()) freshValid else validAll
+        val latestFirst = compareBy<OrderBlockState> { it.identifiedEpoch }
+            .thenBy { it.originEpoch }
+            .thenBy { it.h1ChochEpoch }
         valid.filter { it.firstExecutionEpoch > 0L }
-            .maxWithOrNull(
-                compareBy<OrderBlockState> { it.identifiedEpoch }
-                    .thenBy { it.originEpoch }
-            )?.let { return it }
-        valid.filter {
-            it.touched && it.fvgMitigatedEpoch > 0L && it.h1ValidCloseEpoch > 0L
-        }.maxWithOrNull(
-            compareBy<OrderBlockState> { it.h1ValidCloseEpoch }
-                .thenBy { it.identifiedEpoch }
-        )?.let { return it }
-        valid.filter { it.touched && it.fvgMitigatedEpoch > 0L }
-            .maxWithOrNull(
-                compareBy<OrderBlockState> { it.touchedEpoch }
-                    .thenBy { it.identifiedEpoch }
-            )?.let { return it }
-        val price = latestPrices[symbol]?.takeIf { it > 0.0 }
-            ?: candlesByIndex[symbol]?.maxByOrNull { it.epoch }?.close
-            ?: 0.0
-        if (price <= 0.0) {
-            return valid.maxWithOrNull(
-                compareBy<OrderBlockState> { it.identifiedEpoch }
-                    .thenBy { it.originEpoch }
-            )
-        }
-        val lastClosedClose = candlesByIndex[symbol].orEmpty()
-            .filter { it.epoch + 3600L <= nowSec }
-            .maxByOrNull { it.epoch }?.close ?: price
-        fun distanceToBuilding(ob: OrderBlockState): Double {
-            if (price in ob.low..ob.high) return 0.0
-            return if (ob.direction == "FALL") {
-                // Bearish building normally sits above price. If price
-                // has only wicked through it in the current H1 candle
-                // (no H1 close through yet) it is still in play and
-                // stays nearest; a closed-through building is stale
-                // and must not govern.
-                when {
-                    ob.low > price -> ob.low - price
-                    lastClosedClose <= ob.high -> price - ob.high
-                    else -> (price - ob.high) + 1_000_000_000.0
-                }
-            } else {
-                when {
-                    ob.high < price -> price - ob.high
-                    lastClosedClose >= ob.low -> ob.low - price
-                    else -> (ob.low - price) + 1_000_000_000.0
-                }
-            }
-        }
-        return valid.minWithOrNull(
-            compareBy<OrderBlockState> { distanceToBuilding(it) }
-                .thenByDescending { it.identifiedEpoch }
-                .thenByDescending { it.originEpoch }
-        )
+            .maxWithOrNull(latestFirst)?.let { return it }
+        return valid.maxWithOrNull(latestFirst)
     }
 
     private fun resetSetupAfterTrade(symbol: String, ob: OrderBlockState): Boolean {
@@ -3262,9 +3271,6 @@ if (currentPercent > position.trailingPeakPercent) {
             }
         }
 
-        // A weak-close / barrier block belongs to that pink. If pink has
-        // since moved, the new pink starts clean. A stale building stays
-        // blocked whichever pink is shown.
         if (blockedReason.isNotBlank() && !blockedReason.contains("FILTER 1") &&
             candidate != null && candidateIdentifiedEpoch != blockedPinkIdentifiedEpoch
         ) {
@@ -4333,9 +4339,9 @@ if (currentPercent > position.trailingPeakPercent) {
             // the same steps 2-9: FVG full balance, OB mitigation, H1
             // valid close, pink, first 15M CHoCH, Execution 1, retest,
             // second 15M CHoCH, Execution 2. Only the governing
-            // continuation candidate is added here: advanced first, then
-            // nearest to price. Other buildings stay in the list and take
-            // over by the same primary rule if this one invalidates.
+            // continuation candidate is added here: the latest OB.
+            // Other buildings are rebuilt from candles and take over by
+            // the same latest-OB rule if this one invalidates.
             val continuationDirection = when {
                 currentH4 == "BEARISH" && currentH1 == "BEARISH" -> "FALL"
                 currentH4 == "BULLISH" && currentH1 == "BULLISH" -> "RISE"
@@ -4343,8 +4349,6 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             if (continuationDirection != null) {
                 val direction = continuationDirection
-                val currentPrice = latestPrices[symbol]?.takeIf { it > 0.0 }
-                    ?: closed.last().close
                 val candidates = ArrayList<OrderBlockState>()
                 for (i in 1 until closed.lastIndex) {
                     val prev = closed[i - 1]
@@ -4465,38 +4469,17 @@ if (currentPercent > position.trailingPeakPercent) {
                         candidates.add(candidate)
                     }
                 }
-                val uniqueCandidates = candidates.distinctBy {
-                    "${it.direction}|${it.originEpoch}"
-                }
-                fun distanceToCandidate(ob: OrderBlockState): Double {
-                    // Closed-through candidates were already excluded, so
-                    // a wrong-side candidate is only wicked through in
-                    // the current H1 candle and is still in play.
-                    if (currentPrice in ob.low..ob.high) return 0.0
-                    return if (ob.direction == "FALL") {
-                        if (ob.low > currentPrice) ob.low - currentPrice
-                        else currentPrice - ob.high
-                    } else {
-                        if (ob.high < currentPrice) currentPrice - ob.high
-                        else ob.low - currentPrice
-                    }
-                }
-                val selectedContinuation = uniqueCandidates.filter {
-                    it.touched && it.fvgMitigatedEpoch > 0L &&
-                        it.h1ValidCloseEpoch > 0L
-                }.maxWithOrNull(
-                    compareBy<OrderBlockState> { it.h1ValidCloseEpoch }
-                        .thenBy { it.identifiedEpoch }
-                ) ?: uniqueCandidates.filter {
-                    it.touched && it.fvgMitigatedEpoch > 0L
-                }.maxWithOrNull(
-                    compareBy<OrderBlockState> { it.touchedEpoch }
-                        .thenBy { it.identifiedEpoch }
-                ) ?: uniqueCandidates.minWithOrNull(
-                    compareBy<OrderBlockState> { distanceToCandidate(it) }
-                        .thenByDescending { it.identifiedEpoch }
-                        .thenByDescending { it.originEpoch }
-                )
+                val uniqueCandidates = candidates
+                    .filter { hasFvgDisplacementProof(it, closed) }
+                    .distinctBy { "${it.direction}|${it.originEpoch}" }
+                val latestContinuationFirst =
+                    compareBy<OrderBlockState> { it.identifiedEpoch }
+                        .thenBy { it.originEpoch }
+                        .thenBy { it.h1ChochEpoch }
+                val selectedContinuation = uniqueCandidates
+                    .filter { it.firstExecutionEpoch > 0L }
+                    .maxWithOrNull(latestContinuationFirst)
+                    ?: uniqueCandidates.maxWithOrNull(latestContinuationFirst)
                 if (selectedContinuation != null &&
                     rebuiltObs.none {
                         it.direction == selectedContinuation.direction &&
@@ -4594,7 +4577,8 @@ if (currentPercent > position.trailingPeakPercent) {
             activeOrderBlocksByIndex[symbol] = rebuiltObs
                 .filter {
                     isValidH1OrderBlock(it, nowSec) &&
-                        setupMatchesCurrentStructure(symbol, it)
+                        setupMatchesCurrentStructure(symbol, it) &&
+                        hasFvgDisplacementProof(it, closed)
                 }
                 .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
                 .sortedBy { it.identifiedEpoch }
@@ -4820,9 +4804,6 @@ if (currentPercent > position.trailingPeakPercent) {
                 continue
             }
             if (!isRetest) {
-                // Re-check with the actual entry quote. Confirmation was
-                // checked at its close; price may have moved into the
-                // previous day level during the 15-minute grace.
                 val blockReason = execution1FilterBlockReason(
                     symbol, ob, ob.entryObLow, ob.entryObHigh,
                     ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, quote
