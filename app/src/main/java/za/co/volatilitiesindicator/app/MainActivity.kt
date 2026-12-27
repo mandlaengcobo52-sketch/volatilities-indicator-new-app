@@ -377,7 +377,7 @@ class MainActivity : Activity() {
     private fun runningTradeSignature(): String =
         positions.values.filter { isRunningTrade(it) }
             .sortedBy { it.localId }
-            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.trailingFloorMissed}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
+            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.basketTrailingActivated}:${it.basketFloorMissed}:${it.basketNetPercent.toInt()}:${it.basketPeakPercent.toInt()}:${it.basketStopPercent.toInt()}:${it.trailingFloorMissed}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
 
     private fun tradeListSignature(): String {
         val running = runningTradeSignature()
@@ -2480,7 +2480,13 @@ hc.addView(text(peakText, 12f, when {
             val triggerLabel = "+30.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
-                    text = if (!p.canSell) {
+                    text = if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
+                        if (!p.canSell) {
+                            "Leg 2+3 Basket Exit: BLOCKED · Deriv NOT VALID TO SELL · Basket net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
+                        } else {
+                            "Leg 2+3 Basket Exit: PENDING · Closing both legs · Basket net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                        }
+                    } else if (!p.canSell) {
                         "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
                     } else {
                         "Basket Exit: PENDING · Closing with original" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
@@ -2488,12 +2494,23 @@ hc.addView(text(peakText, 12f, when {
                 } else if (p.basketClosePending) {
                     setTextColor(red)
                     text = "Profit Protection: EXIT TRIGGERED" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                } else if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
+                    if (p.basketFloorMissed) {
+                        setTextColor(yellow)
+                        text = "Leg 2+3 Basket: FLOOR MISSED · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · Waiting recovery to ${String.format(Locale.US, "+%.1f%%", maxOf(15.0, p.basketStopPercent * 0.5))} to bank profit · No forced loss close"
+                    } else if (p.basketTrailingActivated) {
+                        setTextColor(green)
+                        text = "Leg 2+3 Basket Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · +100% peak protects +85%"
+                    } else {
+                        setTextColor(yellow)
+                        text = "Leg 2+3 Basket Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Waiting basket trigger at $triggerLabel of 1 stake"
+                    }
                 } else if (p.role == "ORIGINAL" && p.basketStopPercent > 0.0) {
                     setTextColor(green)
                     text = "Basket Net Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}"
                 } else if (p.trailingFloorMissed) {
                     setTextColor(yellow)
-                    text = "Profit Protection: FLOOR MISSED · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)} · Waiting recovery above floor · No forced market close"
+                    text = "Profit Protection: FLOOR MISSED · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)} · Waiting recovery to ${String.format(Locale.US, "+%.1f%%", maxOf(15.0, p.trailingStopPercent * 0.5))} to bank profit · No forced loss close"
                 } else if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
@@ -2536,7 +2553,7 @@ hc.addView(text(peakText, 12f, when {
             render()
         })
 sCard.addView(settingRow("Strategy Engine", "1 Market structure H4+H1 agree → 2 FVG identified/balanced → 3 1H OB identified → 4 1H OB mitigation → 5 H1 valid close + pink + first 15M CHoCH → 6 Execution 1 Touch 3% → 7 Retest to stop losses → 8 Second 15M CHoCH → 9 Execution 2 Touch 3% + Rise/Fall 3%") {})
-sCard.addView(settingRow("Profit Protection", "ON · +30%→+15% · +37%→+22% · +50%→+35% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramid entries OFF") {})
+sCard.addView(settingRow("Profit Protection", "ON · Original +30%→+15% · +75%→+65% · +90% close · Leg 2+3 basket vs 1 stake +30%→+15% · peak-15 · +100% peak→+85% floor · No close at +85% · Pyramid entries OFF") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
