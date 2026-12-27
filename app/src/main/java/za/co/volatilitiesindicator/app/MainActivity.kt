@@ -2475,14 +2475,9 @@ hc.addView(text(peakText, 12f, when {
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            // Execution legs activate profit protection at +50%, allowing
-            // room for the retest before protection can close the trade.
-            // Legacy pyramid legs, if any remain, activate at +30%.
-            val triggerLabel = if (p.role == "ORIGINAL" || p.role.startsWith("RETEST")) {
-                "+50.0%"
-            } else {
-                "+30.0%"
-            }
+            // Execution legs and any legacy pyramid legs activate profit
+            // protection at +30%, with 15 points of room below the peak.
+            val triggerLabel = "+30.0%"
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (!p.canSell) {
@@ -2538,7 +2533,7 @@ hc.addView(text(peakText, 12f, when {
             render()
         })
 sCard.addView(settingRow("Strategy Engine", "1 Market structure H4+H1 agree → 2 FVG identified/balanced → 3 1H OB identified → 4 1H OB mitigation → 5 H1 valid close + pink + first 15M CHoCH → 6 Execution 1 Touch 3% → 7 Retest to stop losses → 8 Second 15M CHoCH → 9 Execution 2 Touch 3% + Rise/Fall 3%") {})
-sCard.addView(settingRow("Profit Protection", "ON · +50%→+35% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramid entries OFF") {})
+sCard.addView(settingRow("Profit Protection", "ON · +30%→+15% · +37%→+22% · +50%→+35% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramid entries OFF") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
