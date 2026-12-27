@@ -1683,9 +1683,29 @@ render()
                         )
                     }
                 }
-                val levels = dailyLevels[symbol]
-                val entryPrice = price?.takeIf { it > 0.0 }
+                val entryPriceForChase = price?.takeIf { it > 0.0 }
                     ?: ob.m15ConfirmationClose
+                if (pinkHeight > 0.0 && entryPriceForChase > 0.0) {
+                    val touchOffset = (entryPriceForChase * touchOffsetPercent())
+                        .coerceAtLeast(0.0001)
+                    val chaseDistance = if (ob.direction == "RISE") {
+                        maxOf(ob.m15ConfirmationClose, entryPriceForChase) -
+                            ob.entryObHigh
+                    } else {
+                        ob.entryObLow -
+                            minOf(ob.m15ConfirmationClose, entryPriceForChase)
+                    }
+                    val maxChase = touchOffset * 0.50
+                    if (chaseDistance > maxChase + 0.000000001) {
+                        reasons.add(
+                            "FILTER 4 LATE ENTRANCE · CHASE " +
+                                "${fmt(chaseDistance)} > MAX ${fmt(maxChase)} " +
+                                "(50% TOUCH OFFSET)"
+                        )
+                    }
+                }
+                val levels = dailyLevels[symbol]
+                val entryPrice = entryPriceForChase
                 if (levels != null && entryPrice > 0.0) {
                     val offset = (entryPrice * touchOffsetPercent())
                         .coerceAtLeast(0.0001)
