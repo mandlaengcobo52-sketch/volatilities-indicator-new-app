@@ -233,6 +233,10 @@ class DerivConnectionService : Service() {
         var h1ObRearmRequired: Boolean = false,
         var m15ConfirmationEpoch: Long = 0L,
         var m15ConfirmationClose: Double = 0.0,
+        var execution1BlockReason: String = "",
+        var execution1BlockEpoch: Long = 0L,
+        var execution1BlockClose: Double = 0.0,
+        var execution1BlockPinkIdentifiedEpoch: Long = 0L,
         var m15ExpiredIdentifiedEpoch: Long = 0L,
         var chochEpoch: Long = 0L,
         var chochPrice: Double = 0.0,
@@ -764,7 +768,9 @@ class DerivConnectionService : Service() {
             ?: (if (direction == "RISE") bullishChochTime[symbol] else bearishChochTime[symbol])
             ?: 0L
         val nowSec = System.currentTimeMillis() / 1000L
-        val firstExecutionReady = ob != null && m15ExecutionReady(ob, nowSec)
+        val execution1BlockReason = ob?.let { execution1LiveBlockReason(symbol, it, nowSec) } ?: ""
+        val firstExecutionReady = ob != null && m15ExecutionReady(ob, nowSec) &&
+            execution1BlockReason.isBlank()
         val secondExecutionReady = ob != null && retestExecutionReady(ob, nowSec)
         val executionReady = firstExecutionReady || secondExecutionReady
         val executionWindowEndsEpoch = when {
@@ -830,6 +836,9 @@ class DerivConnectionService : Service() {
             .put("h1_ob_rearm_required", ob?.h1ObRearmRequired ?: false)
             .put("m15_confirmation_epoch", ob?.m15ConfirmationEpoch ?: 0L)
             .put("m15_confirmation_close", ob?.m15ConfirmationClose ?: 0.0)
+            .put("execution1_block_reason", execution1BlockReason)
+            .put("execution1_block_epoch", ob?.execution1BlockEpoch ?: 0L)
+            .put("execution1_block_close", ob?.execution1BlockClose ?: 0.0)
             .put("execution_ready", executionReady)
             .put("execution_window_ends_epoch", executionWindowEndsEpoch)
             .put(
@@ -848,6 +857,7 @@ class DerivConnectionService : Service() {
                     firstExecutionReady && !autoTradingEnabled -> "6. EXECUTION 1: WAITING · FIRST 15M CHoCH CONFIRMED · READY · AUTO OFF"
                     firstExecutionReady -> "6. EXECUTION 1: WAITING · FIRST 15M CHoCH CONFIRMED · READY"
                     ob != null && m15ExecutionMissed(ob, nowSec) -> "5. FIRST 15M CHoCH: CONFIRMED · EXECUTION 1 MISSED · RELEASED"
+                    ob != null && execution1BlockReason.isNotBlank() -> "6. EXECUTION 1: BLOCKED · $execution1BlockReason"
                     ob != null && hasValidM15OrderBlock(ob) -> "5. FIRST 15M CHoCH: NOT CONFIRMED"
                     ob != null && ob.touched && ob.fvgMitigatedEpoch > 0L &&
                         ob.h1ValidCloseEpoch > 0L -> "5. FIRST 15M CHoCH: WAITING PINK TO FORM"
@@ -895,6 +905,9 @@ class DerivConnectionService : Service() {
                         .put("h1_ob_rearm_required", ob.h1ObRearmRequired)
                         .put("m15_confirmation_epoch", ob.m15ConfirmationEpoch)
                         .put("m15_confirmation_close", ob.m15ConfirmationClose)
+                        .put("execution1_block_reason", execution1LiveBlockReason(symbol, ob, System.currentTimeMillis() / 1000L))
+                        .put("execution1_block_epoch", ob.execution1BlockEpoch)
+                        .put("execution1_block_close", ob.execution1BlockClose)
                         .put("h4_structure", currentStructurePair(symbol)?.first ?: ob.h4Structure)
                         .put("h1_structure", currentStructurePair(symbol)?.second ?: ob.h1Structure)
                         .put("fvg_low", ob.fvgLow)
@@ -919,7 +932,7 @@ class DerivConnectionService : Service() {
                         .put("second_rise_fall_stake", ob.secondRiseFallStake)
                         .put("second_duration_seconds", ob.secondDurationSeconds)
                         .put("second_expiry_epoch", ob.secondExpiryEpoch)
-                        .put("status", orderBlockStageText(ob, System.currentTimeMillis() / 1000L))
+                        .put("status", orderBlockStageText(symbol, ob, System.currentTimeMillis() / 1000L))
                 )
             }
         return out
@@ -2554,6 +2567,7 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.fvgMitigatedEpoch = 0L
         ob.h1ValidCloseEpoch = 0L
         ob.h1ValidClosePrice = 0.0
+        clearExecution1Block(ob)
         clearM15OrderBlock(ob)
     }
 
@@ -2647,6 +2661,127 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.entryObEpoch >= h1End &&
             ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
             ob.entryObIdentifiedEpoch >= h1End
+    }
+
+    private fun clearExecution1Block(ob: OrderBlockState) {
+        ob.execution1BlockReason = ""
+        ob.execution1BlockEpoch = 0L
+        ob.execution1BlockClose = 0.0
+        ob.execution1BlockPinkIdentifiedEpoch = 0L
+    }
+
+    private fun touchOffsetPercent(symbol: String, contractType: String = "ONETOUCH"): Double = when (symbol) {
+        "R_10", "1HZ10V" -> if (contractType == "EXPIRYMISS") 0.0010 else 0.0025
+        "1HZ15V" -> if (contractType == "EXPIRYMISS") 0.0014 else 0.0035
+        "R_25", "1HZ25V" -> if (contractType == "EXPIRYMISS") 0.0022 else 0.0055
+        "1HZ30V" -> if (contractType == "EXPIRYMISS") 0.0026 else 0.0066
+        "R_50", "1HZ50V" -> if (contractType == "EXPIRYMISS") 0.0044 else 0.0110
+        "R_75", "1HZ75V" -> if (contractType == "EXPIRYMISS") 0.0068 else 0.0170
+        "1HZ90V" -> if (contractType == "EXPIRYMISS") 0.0080 else 0.0200
+        else -> if (contractType == "EXPIRYMISS") 0.0090 else 0.0220
+    }
+
+    private fun execution1BuildingStartEpoch(ob: OrderBlockState): Long =
+        if (ob.touched && ob.fvgMitigatedEpoch > 0L) {
+            maxOf(ob.touchedEpoch, ob.fvgMitigatedEpoch)
+        } else 0L
+
+    private fun execution1BuildingStale(ob: OrderBlockState, nowSec: Long): Boolean {
+        if (ob.firstExecutionEpoch > 0L) return false
+        val startEpoch = execution1BuildingStartEpoch(ob)
+        if (startEpoch <= 0L) return false
+        val deadlineEpoch = startEpoch + 3L * 3600L
+        return if (ob.m15ConfirmationEpoch > 0L) {
+            ob.m15ConfirmationEpoch > deadlineEpoch
+        } else {
+            nowSec > deadlineEpoch
+        }
+    }
+
+    // Execution 1 filters only. Execution 2 is not checked here.
+    // 1) First 15M CHoCH within 3H after 1H OB mitigation / FVG balance.
+    // 2) CHoCH close at least 25% of pink height beyond pink.
+    // 3) Previous day high/low must not sit between entry and Touch barrier.
+    private fun execution1FilterBlockReason(
+        symbol: String,
+        ob: OrderBlockState,
+        pinkLow: Double,
+        pinkHigh: Double,
+        confirmationEpoch: Long,
+        confirmationClose: Double,
+        entryPrice: Double
+    ): String {
+        fun fmt(value: Double): String = String.format(Locale.US, "%.4f", value)
+        val reasons = mutableListOf<String>()
+        val startEpoch = execution1BuildingStartEpoch(ob)
+        if (startEpoch > 0L && confirmationEpoch > startEpoch + 3L * 3600L) {
+            val ageHours = (confirmationEpoch - startEpoch).toDouble() / 3600.0
+            reasons.add(
+                "FILTER 1 BUILDING STALE · CHoCH " +
+                    String.format(Locale.US, "%.1f", ageHours) +
+                    "H AFTER MITIGATION/BALANCE · LIMIT 3H"
+            )
+        }
+        val pinkHeight = pinkHigh - pinkLow
+        if (pinkHeight > 0.0 && confirmationClose > 0.0) {
+            val displacement = if (ob.direction == "RISE") {
+                confirmationClose - pinkHigh
+            } else {
+                pinkLow - confirmationClose
+            }
+            val required = pinkHeight * 0.25
+            if (displacement + 0.000000001 < required) {
+                reasons.add(
+                    "FILTER 2 WEAK PINK CLOSE · DISPLACEMENT ${fmt(displacement)} " +
+                        "< REQUIRED ${fmt(required)} (25% PINK HEIGHT)"
+                )
+            }
+        }
+        val levels = dailyLevels[symbol]
+        if (levels != null && entryPrice > 0.0) {
+            val offset = (entryPrice * touchOffsetPercent(symbol)).coerceAtLeast(0.0001)
+            if (ob.direction == "RISE") {
+                val barrier = entryPrice + offset
+                val prevHigh = levels.first
+                if (prevHigh > entryPrice && prevHigh < barrier) {
+                    reasons.add(
+                        "FILTER 3 NO BARRIER ROOM · PREVIOUS DAY HIGH ${fmt(prevHigh)} " +
+                            "BETWEEN ENTRY ${fmt(entryPrice)} AND TOUCH BARRIER ${fmt(barrier)}"
+                    )
+                }
+            } else {
+                val barrier = entryPrice - offset
+                val prevLow = levels.second
+                if (prevLow > 0.0 && prevLow < entryPrice && prevLow > barrier) {
+                    reasons.add(
+                        "FILTER 3 NO BARRIER ROOM · PREVIOUS DAY LOW ${fmt(prevLow)} " +
+                            "BETWEEN ENTRY ${fmt(entryPrice)} AND TOUCH BARRIER ${fmt(barrier)}"
+                    )
+                }
+            }
+        }
+        return reasons.joinToString(" · ")
+    }
+
+    private fun execution1LiveBlockReason(symbol: String, ob: OrderBlockState, nowSec: Long): String {
+        if (ob.firstExecutionEpoch > 0L) return ""
+        if (ob.m15ConfirmationEpoch > 0L) {
+            val entryPrice = latestPrices[symbol]?.takeIf { it > 0.0 }
+                ?: ob.m15ConfirmationClose
+            return execution1FilterBlockReason(
+                symbol, ob, ob.entryObLow, ob.entryObHigh,
+                ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, entryPrice
+            )
+        }
+        if (ob.execution1BlockReason.isNotBlank()) return ob.execution1BlockReason
+        val startEpoch = execution1BuildingStartEpoch(ob)
+        if (startEpoch > 0L && nowSec > startEpoch + 3L * 3600L) {
+            val ageHours = (nowSec - startEpoch).toDouble() / 3600.0
+            return "FILTER 1 BUILDING STALE · NO CHoCH WITHIN 3H AFTER " +
+                "MITIGATION/BALANCE · " +
+                String.format(Locale.US, "%.1f", ageHours) + "H PASSED"
+        }
+        return ""
     }
 
     private fun m15ExecutionDeadlineEpoch(ob: OrderBlockState): Long {
@@ -2785,10 +2920,21 @@ if (currentPercent > position.trailingPeakPercent) {
         } else {
             ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
         }
+        val buildingStartEpoch = execution1BuildingStartEpoch(ob)
+        val freshChoch = buildingStartEpoch > 0L &&
+            ob.m15ConfirmationEpoch <= buildingStartEpoch + 3L * 3600L
+        val pinkHeight = ob.entryObHigh - ob.entryObLow
+        val displacement = if (ob.direction == "RISE") {
+            ob.m15ConfirmationClose - ob.entryObHigh
+        } else {
+            ob.entryObLow - ob.m15ConfirmationClose
+        }
+        val displacementOk = pinkHeight > 0.0 &&
+            displacement + 0.000000001 >= pinkHeight * 0.25
         return ob.firstExecutionEpoch <= 0L &&
             isValidH1OrderBlock(ob, nowSec) && hasValidM15OrderBlock(ob) &&
             ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
-            closeBeyond &&
+            closeBeyond && freshChoch && displacementOk &&
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
             ob.m15ConfirmationEpoch <= windowEnd &&
@@ -2808,9 +2954,10 @@ if (currentPercent > position.trailingPeakPercent) {
         else -> 3
     }
 
-    private fun orderBlockStageText(ob: OrderBlockState, nowSec: Long): String {
+    private fun orderBlockStageText(symbol: String, ob: OrderBlockState, nowSec: Long): String {
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
         val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
+        val execution1BlockReason = execution1LiveBlockReason(symbol, ob, nowSec)
         return when {
             ob.secondExecutionEpoch > 0L ->
                 "9. EXECUTION 2: $dirWord EXECUTED · TOUCH + $riseFallWord"
@@ -2822,10 +2969,12 @@ if (currentPercent > position.trailingPeakPercent) {
                 "8. SECOND 15M CHoCH: NOT CONFIRMED"
             ob.firstExecutionEpoch > 0L ->
                 "7. RETEST TO STOP LOSSES: WAITING"
-            m15ExecutionReady(ob, nowSec) ->
+            m15ExecutionReady(ob, nowSec) && execution1BlockReason.isBlank() ->
                 "6. EXECUTION 1: WAITING · FIRST 15M CHoCH CONFIRMED · READY"
             m15ExecutionMissed(ob, nowSec) ->
                 "5. FIRST 15M CHoCH: CONFIRMED · EXECUTION 1 MISSED · RELEASED"
+            execution1BlockReason.isNotBlank() ->
+                "6. EXECUTION 1: BLOCKED · $execution1BlockReason"
             hasValidM15OrderBlock(ob) ->
                 "5. FIRST 15M CHoCH: NOT CONFIRMED"
             ob.touched && ob.fvgMitigatedEpoch > 0L && ob.h1ValidCloseEpoch > 0L ->
@@ -2853,10 +3002,15 @@ if (currentPercent > position.trailingPeakPercent) {
         // untouched / mitigation-only buildings compete by distance
         // to current price, so a far building cannot block the
         // building price will reach first.
-        val valid = list.filter {
+        val validAll = list.filter {
             isValidH1OrderBlock(it, nowSec) &&
                 (direction == null || it.direction == direction)
         }
+        // A building that missed the 3H first-CHoCH window must not block
+        // a nearer fresh building. It is shown only if no fresh building
+        // is available, so the audit still names the blocker.
+        val freshValid = validAll.filter { !execution1BuildingStale(it, nowSec) }
+        val valid = if (freshValid.isNotEmpty()) freshValid else validAll
         valid.filter { it.firstExecutionEpoch > 0L }
             .maxWithOrNull(
                 compareBy<OrderBlockState> { it.identifiedEpoch }
@@ -2933,6 +3087,7 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.h1ObRearmRequired = false
         ob.m15ConfirmationEpoch = 0L
         ob.m15ConfirmationClose = 0.0
+        clearExecution1Block(ob)
         ob.m15ExpiredIdentifiedEpoch = 0L
         ob.fvgMitigatedEpoch = 0L
         ob.h1ValidCloseEpoch = 0L
@@ -2942,6 +3097,7 @@ if (currentPercent > position.trailingPeakPercent) {
     }
 
     private fun identifyM15OrderBlock(
+        symbol: String,
         ob: OrderBlockState,
         candles: List<DerivApiClient.Candle>,
         nowSec: Long
@@ -2973,6 +3129,10 @@ if (currentPercent > position.trailingPeakPercent) {
         var candidateIdentifiedEpoch = 0L
         var structureExtreme = 0.0
         var confirmation: DerivApiClient.Candle? = null
+        var blockedReason = ""
+        var blockedEpoch = 0L
+        var blockedClose = 0.0
+        var blockedPinkIdentifiedEpoch = 0L
         var locallyExpiredIdentifiedEpoch = ob.m15ExpiredIdentifiedEpoch
 
         for (candle in closed) {
@@ -3049,19 +3209,38 @@ if (currentPercent > position.trailingPeakPercent) {
                         confirmationEpoch + m15ExecutionGraceSec
                     )
                     if (nowSec <= executionDeadline) {
-                        confirmation = candle
-                        break
+                        val blockReason = execution1FilterBlockReason(
+                            symbol, ob, activeCandidate.low, activeCandidate.high,
+                            confirmationEpoch, candle.close, candle.close
+                        )
+                        if (blockReason.isBlank()) {
+                            confirmation = candle
+                            blockedReason = ""
+                            blockedEpoch = 0L
+                            blockedClose = 0.0
+                            blockedPinkIdentifiedEpoch = 0L
+                            break
+                        }
+                        blockedReason = blockReason
+                        blockedEpoch = confirmationEpoch
+                        blockedClose = candle.close
+                        blockedPinkIdentifiedEpoch = candidateIdentifiedEpoch
+                        // Stale building cannot become fresh again. Weak
+                        // close / barrier room may still pass on a later
+                        // completed 15M close, so keep scanning for those.
+                        if (blockReason.contains("FILTER 1")) break
+                    } else {
+                        // Missed execution: expire this 15M OB and keep
+                        // scanning so a later 15M OB can replace it instead
+                        // of leaving a stale Stage 6 setup qualified.
+                        locallyExpiredIdentifiedEpoch = maxOf(
+                            locallyExpiredIdentifiedEpoch,
+                            candidateIdentifiedEpoch
+                        )
+                        candidate = null
+                        candidateIdentifiedEpoch = 0L
+                        structureExtreme = 0.0
                     }
-                    // Missed execution: expire this 15M OB and keep scanning
-                    // so a later 15M OB can replace it instead of leaving a
-                    // stale Stage 6 setup qualified.
-                    locallyExpiredIdentifiedEpoch = maxOf(
-                        locallyExpiredIdentifiedEpoch,
-                        candidateIdentifiedEpoch
-                    )
-                    candidate = null
-                    candidateIdentifiedEpoch = 0L
-                    structureExtreme = 0.0
                 }
             }
 
@@ -3083,6 +3262,18 @@ if (currentPercent > position.trailingPeakPercent) {
             }
         }
 
+        // A weak-close / barrier block belongs to that pink. If pink has
+        // since moved, the new pink starts clean. A stale building stays
+        // blocked whichever pink is shown.
+        if (blockedReason.isNotBlank() && !blockedReason.contains("FILTER 1") &&
+            candidate != null && candidateIdentifiedEpoch != blockedPinkIdentifiedEpoch
+        ) {
+            blockedReason = ""
+            blockedEpoch = 0L
+            blockedClose = 0.0
+            blockedPinkIdentifiedEpoch = 0L
+        }
+
         val chosen = candidate
         if (chosen == null || confirmation == null &&
             nowSec > candidateIdentifiedEpoch + m15ObWindowSec
@@ -3090,10 +3281,18 @@ if (currentPercent > position.trailingPeakPercent) {
             val hadM15State = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
                 ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
                 ob.m15ConfirmationEpoch > 0L
-            if (!hadM15State &&
+            val blockChanged = ob.execution1BlockReason != blockedReason ||
+                ob.execution1BlockEpoch != blockedEpoch ||
+                ob.execution1BlockClose != blockedClose ||
+                ob.execution1BlockPinkIdentifiedEpoch != blockedPinkIdentifiedEpoch
+            if (!hadM15State && !blockChanged &&
                 ob.m15ExpiredIdentifiedEpoch == locallyExpiredIdentifiedEpoch
             ) return false
             clearM15OrderBlock(ob)
+            ob.execution1BlockReason = blockedReason
+            ob.execution1BlockEpoch = blockedEpoch
+            ob.execution1BlockClose = blockedClose
+            ob.execution1BlockPinkIdentifiedEpoch = blockedPinkIdentifiedEpoch
             ob.m15ExpiredIdentifiedEpoch = maxOf(
                 ob.m15ExpiredIdentifiedEpoch,
                 locallyExpiredIdentifiedEpoch
@@ -3110,7 +3309,11 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ObTouchEpoch != (confirmation?.epoch ?: 0L) ||
             ob.m15ObTouchPrice != (confirmation?.close ?: 0.0) ||
             ob.m15ConfirmationEpoch != confirmationEpoch ||
-            ob.m15ConfirmationClose != (confirmation?.close ?: 0.0)
+            ob.m15ConfirmationClose != (confirmation?.close ?: 0.0) ||
+            ob.execution1BlockReason != blockedReason ||
+            ob.execution1BlockEpoch != blockedEpoch ||
+            ob.execution1BlockClose != blockedClose ||
+            ob.execution1BlockPinkIdentifiedEpoch != blockedPinkIdentifiedEpoch
         if (!changed) return false
 
         ob.entryObLow = chosen.low
@@ -3125,6 +3328,10 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.m15ObRearmRequired = false
         ob.m15ConfirmationEpoch = confirmationEpoch
         ob.m15ConfirmationClose = confirmation?.close ?: 0.0
+        ob.execution1BlockReason = blockedReason
+        ob.execution1BlockEpoch = blockedEpoch
+        ob.execution1BlockClose = blockedClose
+        ob.execution1BlockPinkIdentifiedEpoch = blockedPinkIdentifiedEpoch
         return true
     }
 
@@ -3199,7 +3406,7 @@ if (currentPercent > position.trailingPeakPercent) {
         val currentH4 = currentPair?.first ?: ""
         val currentH1 = currentPair?.second ?: ""
         obStatus[symbol] = when {
-            primary != null -> orderBlockStageText(primary, nowSec)
+            primary != null -> orderBlockStageText(symbol, primary, nowSec)
             (currentH4 == "BULLISH" || currentH4 == "BEARISH") && currentH4 == currentH1 ->
                 "1. MARKET STRUCTURE: AGREE $currentH4 · WAITING FVG"
             currentPair != null ->
@@ -3253,7 +3460,7 @@ if (currentPercent > position.trailingPeakPercent) {
             if (ob.touched && ob.fvgMitigatedEpoch > 0L) {
                 val m15 = m15CandlesByIndex[symbol].orEmpty()
                 if (refreshOrderBlockWindows(symbol, ob, m15, quote, nowSec)) stateChanged = true
-                if (m15.isNotEmpty() && identifyM15OrderBlock(ob, m15, nowSec)) {
+                if (m15.isNotEmpty() && identifyM15OrderBlock(symbol, ob, m15, nowSec)) {
                     stateChanged = true
                 }
                 if (refreshOrderBlockWindows(symbol, ob, m15, quote, nowSec)) stateChanged = true
@@ -3291,14 +3498,14 @@ if (currentPercent > position.trailingPeakPercent) {
                         sweepEpoch = ob.h1SweepEpoch,
                         chochPrice = ob.h1ChochPrice,
                         chochEpoch = ob.h1ChochEpoch,
-                        status = orderBlockStageText(ob, nowSec),
+                        status = orderBlockStageText(symbol, ob, nowSec),
                         mode = ob.setupMode
                     )
                 )
             } else {
                 existing.chochPrice = ob.h1ChochPrice
                 existing.chochEpoch = ob.h1ChochEpoch
-                existing.status = orderBlockStageText(ob, nowSec)
+                existing.status = orderBlockStageText(symbol, ob, nowSec)
                 existing.mode = ob.setupMode
             }
         }
@@ -3744,6 +3951,7 @@ if (currentPercent > position.trailingPeakPercent) {
             if (!validClose) {
                 ob.h1ValidCloseEpoch = 0L
                 ob.h1ValidClosePrice = 0.0
+                clearExecution1Block(ob)
                 clearM15OrderBlock(ob)
                 changed = true
             }
@@ -4111,7 +4319,7 @@ if (currentPercent > position.trailingPeakPercent) {
                             extremePrice = extremePrice,
                             chochPrice = breakLevel,
                             chochEpoch = breakEpoch,
-                            status = orderBlockStageText(ob, nowSec)
+                            status = orderBlockStageText(symbol, ob, nowSec)
                         )
                     )
                 }
@@ -4308,7 +4516,7 @@ if (currentPercent > position.trailingPeakPercent) {
                             },
                             chochPrice = selectedContinuation.h1ChochPrice,
                             chochEpoch = selectedContinuation.h1ChochEpoch,
-                            status = orderBlockStageText(selectedContinuation, nowSec),
+                            status = orderBlockStageText(symbol, selectedContinuation, nowSec),
                             mode = "CONTINUATION"
                         )
                     )
@@ -4342,7 +4550,7 @@ if (currentPercent > position.trailingPeakPercent) {
                             sweepEpoch = existing.h1SweepEpoch,
                             chochPrice = existing.h1ChochPrice,
                             chochEpoch = existing.h1ChochEpoch,
-                            status = orderBlockStageText(existing, nowSec),
+                            status = orderBlockStageText(symbol, existing, nowSec),
                             mode = existing.setupMode
                         )
                     )
@@ -4469,6 +4677,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.h1ObRearmRequired = false
                 ob.m15ConfirmationEpoch = 0L
                 ob.m15ConfirmationClose = 0.0
+                clearExecution1Block(ob)
                 ob.m15ExpiredIdentifiedEpoch = 0L
                 ob.fvgMitigatedEpoch = 0L
                 ob.h1ValidCloseEpoch = 0L
@@ -4555,7 +4764,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 if (refreshOrderBlockWindows(symbol, ob, candles, quote, nowSec)) {
                     anyStateChanged = true
                 }
-                if (identifyM15OrderBlock(ob, candles, nowSec)) anyStateChanged = true
+                if (identifyM15OrderBlock(symbol, ob, candles, nowSec)) anyStateChanged = true
                 if (refreshOrderBlockWindows(symbol, ob, candles, quote, nowSec)) {
                     anyStateChanged = true
                 }
@@ -4609,6 +4818,37 @@ if (currentPercent > position.trailingPeakPercent) {
                 syncPrimaryOrderBlock(symbol)
                 saveOrderBlockState(symbol)
                 continue
+            }
+            if (!isRetest) {
+                // Re-check with the actual entry quote. Confirmation was
+                // checked at its close; price may have moved into the
+                // previous day level during the 15-minute grace.
+                val blockReason = execution1FilterBlockReason(
+                    symbol, ob, ob.entryObLow, ob.entryObHigh,
+                    ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, quote
+                )
+                if (blockReason.isNotBlank()) {
+                    if (ob.execution1BlockReason != blockReason ||
+                        ob.execution1BlockEpoch != ob.m15ConfirmationEpoch ||
+                        ob.execution1BlockClose != ob.m15ConfirmationClose ||
+                        ob.execution1BlockPinkIdentifiedEpoch != ob.entryObIdentifiedEpoch
+                    ) {
+                        ob.execution1BlockReason = blockReason
+                        ob.execution1BlockEpoch = ob.m15ConfirmationEpoch
+                        ob.execution1BlockClose = ob.m15ConfirmationClose
+                        ob.execution1BlockPinkIdentifiedEpoch = ob.entryObIdentifiedEpoch
+                        syncPrimaryOrderBlock(symbol)
+                        updateObStatus(symbol)
+                        saveOrderBlockState(symbol)
+                    }
+                    continue
+                }
+                if (ob.execution1BlockReason.isNotBlank()) {
+                    clearExecution1Block(ob)
+                    syncPrimaryOrderBlock(symbol)
+                    updateObStatus(symbol)
+                    saveOrderBlockState(symbol)
+                }
             }
             val baseSetupKey = "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|" +
                 "${ob.touchedEpoch}|${ob.entryObIdentifiedEpoch}|${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
@@ -5137,16 +5377,7 @@ if (currentPercent > position.trailingPeakPercent) {
             positions[localId] = p
         }
         val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
-        val defaultPct = when (symbol) {
-            "R_10", "1HZ10V" -> if (contractType == "EXPIRYMISS") 0.0010 else 0.0025
-            "1HZ15V" -> if (contractType == "EXPIRYMISS") 0.0014 else 0.0035
-            "R_25", "1HZ25V" -> if (contractType == "EXPIRYMISS") 0.0022 else 0.0055
-            "1HZ30V" -> if (contractType == "EXPIRYMISS") 0.0026 else 0.0066
-            "R_50", "1HZ50V" -> if (contractType == "EXPIRYMISS") 0.0044 else 0.0110
-            "R_75", "1HZ75V" -> if (contractType == "EXPIRYMISS") 0.0068 else 0.0170
-            "1HZ90V" -> if (contractType == "EXPIRYMISS") 0.0080 else 0.0200
-            else -> if (contractType == "EXPIRYMISS") 0.0090 else 0.0220
-        }
+        val defaultPct = touchOffsetPercent(symbol, contractType)
         val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
         p.trailingCloseFloorPrice = initialOffset
         p.trailingCloseAttempts = 1
@@ -5243,6 +5474,10 @@ if (currentPercent > position.trailingPeakPercent) {
         .put("h1ObRearmRequired", ob.h1ObRearmRequired)
         .put("m15ConfirmationEpoch", ob.m15ConfirmationEpoch)
         .put("m15ConfirmationClose", ob.m15ConfirmationClose)
+        .put("execution1BlockReason", ob.execution1BlockReason)
+        .put("execution1BlockEpoch", ob.execution1BlockEpoch)
+        .put("execution1BlockClose", ob.execution1BlockClose)
+        .put("execution1BlockPinkIdentifiedEpoch", ob.execution1BlockPinkIdentifiedEpoch)
         .put("m15ExpiredIdentifiedEpoch", ob.m15ExpiredIdentifiedEpoch)
         .put("chochEpoch", ob.chochEpoch)
         .put("chochPrice", ob.chochPrice)
@@ -5314,6 +5549,10 @@ if (currentPercent > position.trailingPeakPercent) {
             h1ObRearmRequired = j.optBoolean("h1ObRearmRequired", false),
             m15ConfirmationEpoch = j.optLong("m15ConfirmationEpoch", 0L),
             m15ConfirmationClose = j.optDouble("m15ConfirmationClose", 0.0),
+            execution1BlockReason = j.optString("execution1BlockReason", ""),
+            execution1BlockEpoch = j.optLong("execution1BlockEpoch", 0L),
+            execution1BlockClose = j.optDouble("execution1BlockClose", 0.0),
+            execution1BlockPinkIdentifiedEpoch = j.optLong("execution1BlockPinkIdentifiedEpoch", 0L),
             m15ExpiredIdentifiedEpoch = j.optLong("m15ExpiredIdentifiedEpoch", 0L),
             chochEpoch = j.optLong("chochEpoch", 0L),
             chochPrice = j.optDouble("chochPrice", 0.0),
