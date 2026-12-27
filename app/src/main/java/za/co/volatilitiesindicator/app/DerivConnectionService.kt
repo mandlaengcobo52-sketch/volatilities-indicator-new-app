@@ -1844,8 +1844,7 @@ class DerivConnectionService : Service() {
     // Progressive profit-protection rule for ORIGINAL and every pyramid leg.
     // Room is larger while profit is developing and smaller when substantial
     // profit is already available and little upside remains:
-    //   execution peak +20% -> floor +5%
-    //   peak +30% -> floor +15%   peak +45% -> floor +30%
+    //   execution peak +50% -> floor +35%
     //   peak +60% -> floor +45%   peak +75% -> floor +65%
     //   peak +85% -> floor +75%   peak +90% -> close
     // Between those anchors the floor moves in 1-point steps: 15 points of
@@ -1913,7 +1912,7 @@ class DerivConnectionService : Service() {
     }
 
     private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double =
-        if (isEndsOutside || !isExecutionRole(role)) 30.0 else 20.0
+        if (isEndsOutside || !isExecutionRole(role)) 30.0 else 50.0
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         if (isEndsOutside) {
@@ -1924,7 +1923,8 @@ class DerivConnectionService : Service() {
         return when {
             peakPercent >= 90.0 -> 90.0
             peakPercent >= 75.0 -> floor(peakPercent - 10.0)
-            peakPercent >= 30.0 || (isExecutionRole(role) && peakPercent >= 20.0) -> floor(peakPercent - 15.0)
+            isExecutionRole(role) && peakPercent >= 50.0 -> floor(peakPercent - 15.0)
+            !isExecutionRole(role) && peakPercent >= 30.0 -> floor(peakPercent - 15.0)
             else -> 0.0
         }
     }
@@ -5615,9 +5615,17 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {}
     }
 
+    private fun positionTradeLabel(position: Position): String = when {
+        position.contractType == "CALL" -> "BULLISH RISE"
+        position.contractType == "PUT" -> "BEARISH FALL"
+        position.direction == "RISE" -> "BULLISH TOUCH"
+        position.direction == "FALL" -> "BEARISH TOUCH"
+        else -> position.direction
+    }
+
     private fun notifyTradeExecuted(position: Position) {
         val label = indexLabel(position.symbol)
-        val title = "$label · ${position.direction} EXECUTED"
+        val title = "$label · ${positionTradeLabel(position)} EXECUTED"
         val body = "Stake: ${String.format(Locale.US, "%.${moneyScale()}f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "5-STAGE H1 OB CLOSE" }}"
         postSystemNotification(
             page = "Trade",
@@ -5631,7 +5639,7 @@ client.getAccountType()?.equals(executionMode, true) == true
     private fun notifyTradeClosed(position: Position) {
         val label = indexLabel(position.symbol)
         val sign = if (position.profit > 0.0) "+" else ""
-        val title = "$label · ${position.direction} CLOSED"
+        val title = "$label · ${positionTradeLabel(position)} CLOSED"
         val body = "Final P/L: $sign${String.format(Locale.US, "%.${moneyScale()}f", position.profit)} $accountCurrency ($executionMode)"
         postSystemNotification(
             page = "Trade",
