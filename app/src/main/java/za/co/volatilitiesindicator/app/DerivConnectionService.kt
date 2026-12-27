@@ -622,19 +622,12 @@ class DerivConnectionService : Service() {
             }
 
             override fun onDisconnected() {
-                val wasConnected = accountConnected
                 accountConnected = false
                 subscribedContracts.clear()
+                // Suppressed: no pop-up message when the app cannot
+                // connect, for example when there is no data or network.
+                // Auto-reconnect continues silently.
                 updateNotificationText("Disconnected · Auto-reconnect active")
-                if (wasConnected) {
-                    postSystemNotification(
-                        page = "Accounts",
-                        title = "Deriv account disconnected",
-                        body = "Connection lost ($executionMode). Auto-reconnect active.",
-                        notifId = (System.currentTimeMillis() % 90000L).toInt() + 7600,
-                        vibrate = false
-                    )
-                }
                 activityCallback?.onDisconnected()
             }
         })
@@ -5651,6 +5644,9 @@ client.getAccountType()?.equals(executionMode, true) == true
     }
 
     private fun postSystemNotification(page: String, title: String, body: String, notifId: Int, vibrate: Boolean) {
+        // Notifications ON/OFF button in Settings. When OFF, no alert
+        // pop-up, no vibration and no unread notification item.
+        if (!settingsPrefs.getBoolean("notifications_enabled", true)) return
         if (vibrate) vibrateTwiceLong()
         var unreadCount = 1
         try {
