@@ -1853,6 +1853,7 @@ render()
         val decView = decisionViews[symbol]
         decView?.text = masterDecision
         decView?.setTextColor(when {
+            masterDecision.contains("PINK") -> pink
             runningPos != null -> blue
             bearS2 && !bullS2 -> red
             else -> green
@@ -1939,8 +1940,16 @@ render()
                 box.addView(TextView(this).apply {
                     text = txt
                     textSize = 10.5f
-                    typeface = if (done) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(if (done) (if (isRunningSide) blue else accentColor) else cyan)
+                    typeface = if (done || txt.contains("PINK")) {
+                        Typeface.DEFAULT_BOLD
+                    } else {
+                        Typeface.DEFAULT
+                    }
+                    setTextColor(
+                        if (txt.contains("PINK")) pink
+                        else if (done) (if (isRunningSide) blue else accentColor)
+                        else cyan
+                    )
                     setPadding(dp(6), dp(1), 0, dp(1))
                 })
             }
@@ -2811,10 +2820,11 @@ hc.addView(text(peakText, 12f, when {
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            // Execution legs activate profit protection at +20%.
+            // Execution legs activate profit protection at +50%, allowing
+            // room for the retest before protection can close the trade.
             // Legacy pyramid legs, if any remain, activate at +30%.
             val triggerLabel = if (p.role == "ORIGINAL" || p.role.startsWith("RETEST")) {
-                "+20.0%"
+                "+50.0%"
             } else {
                 "+30.0%"
             }
@@ -2859,7 +2869,7 @@ hc.addView(text(peakText, 12f, when {
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "1 Market structure H4+H1 agree → 2 FVG identified/balanced → 3 1H OB identified → 4 1H OB mitigation → 5 H1 valid close + pink + first 15M CHoCH → 6 Execution 1 Touch 3% → 7 Retest to stop losses → 8 Second 15M CHoCH → 9 Execution 2 Touch 3% + Rise/Fall 3%") {})
-sCard.addView(settingRow("Profit Protection", "ON · +20%→+5% · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramid entries OFF") {})
+sCard.addView(settingRow("Profit Protection", "ON · +50%→+35% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramid entries OFF") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
