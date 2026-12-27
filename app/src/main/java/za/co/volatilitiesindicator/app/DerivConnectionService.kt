@@ -307,6 +307,7 @@ class DerivConnectionService : Service() {
         var trailingPeakPercent: Double = 0.0,
         var peakProfitRecorded: Boolean = false,
         var trailingStopPercent: Double = 0.0,
+        var trailingFloorMissed: Boolean = false,
         var trailingClosePending: Boolean = false,
         var trailingCloseRejected: Boolean = false,
         var trailingCloseFloorPrice: Double = 0.0,
@@ -1031,6 +1032,7 @@ class DerivConnectionService : Service() {
                             .put("trailing_activated", p.trailingActivated)
                             .put("trailing_peak_percent", p.trailingPeakPercent)
                             .put("trailing_stop_percent", p.trailingStopPercent)
+                            .put("trailing_floor_missed", p.trailingFloorMissed)
                             .put("basket_close_pending", p.basketClosePending)
                             .put("basket_close_at_market", p.basketCloseAtMarket)
                             .put("basket_net_percent", p.basketNetPercent)
@@ -2164,6 +2166,7 @@ class DerivConnectionService : Service() {
         val hardTpTriggerPct = if (isEndsOutside) 57.0 else 90.0
         val hardTpFloorPct = if (isEndsOutside) 54.0 else 90.0
         val wasActivated = position.trailingActivated
+        val wasFloorMissed = position.trailingFloorMissed
         val oldPeakPercent = position.trailingPeakPercent
         val oldStopPercent = position.trailingStopPercent
 position.peakProfitRecorded = true
@@ -2194,11 +2197,35 @@ if (currentPercent > position.trailingPeakPercent) {
             // A rule update must never loosen a floor already earned by a
             // running trade. The stored peak is also preserved above, so a
             // trade that reached +37% or +56% before this update keeps the
-            // corresponding +22% or +41% floor.
+            // corresponding +22% or +41% floor. But if the new rule is
+            // activated only after current profit is already at or below
+            // that floor, the floor was missed before protection became
+            // live. Do not retroactively force a market close at a loss.
+            // Protection becomes live again only after current profit
+            // recovers above the floor.
             position.trailingStopPercent = maxOf(oldStopPercent, calculatedStopPercent)
+            if (position.trailingStopPercent > 0.0) {
+                if (!wasActivated && currentPercent <= position.trailingStopPercent) {
+                    position.trailingFloorMissed = true
+                } else if (!position.basketClosePending &&
+                    currentPercent < position.trailingStopPercent - 0.5 &&
+                    (peakPercent < hardTpTriggerPct || currentPercent < 50.0)
+                ) {
+                    // Price gapped below the sellable floor before the exit
+                    // could execute. Mark it missed instead of latching a
+                    // market close far below the protected profit.
+                    position.trailingFloorMissed = true
+                } else if (position.trailingFloorMissed &&
+                    currentPercent > position.trailingStopPercent
+                ) {
+                    position.trailingFloorMissed = false
+                }
+            }
         }
 
         val hardExit = peakPercent >= hardTpTriggerPct &&
+            !position.trailingFloorMissed &&
+            (isEndsOutside || currentPercent >= 50.0) &&
             (!isEndsOutside || position.profit > 0.0)
         if (hardExit) {
             position.trailingActivated = true
@@ -2206,10 +2233,12 @@ if (currentPercent > position.trailingPeakPercent) {
             position.trailingStopPercent = hardTpFloorPct
         }
         val floorExit = position.trailingActivated &&
+            !position.trailingFloorMissed &&
             (peakPercent >= trailingActivationPercent(position.role, isEndsOutside) ||
                 oldStopPercent > 0.0) &&
             position.trailingStopPercent > 0.0 &&
             currentPercent <= position.trailingStopPercent &&
+            currentPercent >= position.trailingStopPercent - 0.5 &&
             currentPercent < peakPercent
 
         // Basket-net protection is evaluated on both original and pyramid
@@ -2250,6 +2279,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
         if (!position.basketClosePending) {
             if (position.trailingActivated != wasActivated ||
+                position.trailingFloorMissed != wasFloorMissed ||
                 floor(position.trailingPeakPercent) != floor(oldPeakPercent) ||
                 position.trailingStopPercent != oldStopPercent
             ) {
@@ -2269,6 +2299,36 @@ if (currentPercent > position.trailingPeakPercent) {
             return
         }
 
+        // The close triggers at the protected floor. Allow only 0.5 point of
+        // sell-price tolerance for movement while the request is in flight;
+        // the old 2-point tolerance surrendered too much of the floor.
+        val protectedFloorPercent = if (hardExit && !isEndsOutside) {
+            hardTpFloorPct
+        } else {
+            (position.trailingStopPercent - 0.5).coerceAtLeast(0.0)
+        }
+
+        // Critical safety guard: if price has already gapped or reversed
+        // below the protected floor before a sell can execute, do not use
+        // the market fallback. That fallback previously turned a missed
+        // +22% floor into a forced market close at about -62%. Cancel the
+        // latched exit, mark the floor missed, and wait for recovery above
+        // the floor before protection can trigger again. The only exception
+        // is a hard +90% exit that is still at or above +50%, where banking
+        // the large remaining profit is still the intended exit.
+        val floorAlreadyMissed = currentPercent < protectedFloorPercent &&
+            !(hardExit && currentPercent >= 50.0)
+        if (floorAlreadyMissed) {
+            position.trailingFloorMissed = true
+            position.basketClosePending = false
+            position.basketCloseAtMarket = false
+            position.trailingCloseRejected = false
+            position.trailingCloseAttempts = 0
+            position.lastSellError = ""
+            savePositions()
+            return
+        }
+
         if (!position.canSell) {
             savePositions()
             return
@@ -2281,14 +2341,6 @@ if (currentPercent > position.trailingPeakPercent) {
         val useMarketFallback = position.trailingCloseRejected ||
             position.trailingCloseAttempts + 1 >= 3 ||
             position.trailingStopPercent <= 0.0
-        // The close triggers at the protected floor. Allow only 0.5 point of
-        // sell-price tolerance for movement while the request is in flight;
-        // the old 2-point tolerance surrendered too much of the floor.
-        val protectedFloorPercent = if (hardExit && !isEndsOutside) {
-            hardTpFloorPct
-        } else {
-            (position.trailingStopPercent - 0.5).coerceAtLeast(0.0)
-        }
         val minimumPayout = if (useMarketFallback) {
             0.0
         } else {
@@ -5349,6 +5401,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 .put("trailingPeakPercent", p.trailingPeakPercent)
                 .put("peakProfitRecorded", p.peakProfitRecorded)
                 .put("trailingStopPercent", p.trailingStopPercent)
+                .put("trailingFloorMissed", p.trailingFloorMissed)
                 .put("trailingClosePending", p.trailingClosePending)
                 .put("trailingCloseRejected", p.trailingCloseRejected)
                 .put("trailingCloseFloorPrice", p.trailingCloseFloorPrice)
@@ -5418,6 +5471,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     trailingPeakPercent = o.optDouble("trailingPeakPercent", 0.0)
                     peakProfitRecorded = o.optBoolean("peakProfitRecorded", false)
                     trailingStopPercent = o.optDouble("trailingStopPercent", 0.0)
+                    trailingFloorMissed = o.optBoolean("trailingFloorMissed", false)
                     trailingClosePending = o.optBoolean("trailingClosePending", false)
 trailingCloseRejected = o.optBoolean("trailingCloseRejected", false)
 trailingCloseFloorPrice = o.optDouble("trailingCloseFloorPrice", 0.0)
