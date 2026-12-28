@@ -206,12 +206,16 @@ class DerivConnectionService : Service() {
     val bullishChochTime = ConcurrentHashMap<String, Long>()
     val bullishStructure = ConcurrentHashMap<String, String>()
     val bullishOrderBlocks = ConcurrentHashMap<String, OrderBlockState>()
+    val bullishExtremeOrderBlocks = ConcurrentHashMap<String, OrderBlockState>()
+    val bullishRegularOrderBlocks = ConcurrentHashMap<String, OrderBlockState>()
     val bearishSweepLevel = ConcurrentHashMap<String, Double>()
     val bearishSweepTime = ConcurrentHashMap<String, Long>()
     val bearishChochLevel = ConcurrentHashMap<String, Double>()
     val bearishChochTime = ConcurrentHashMap<String, Long>()
     val bearishStructure = ConcurrentHashMap<String, String>()
     val bearishOrderBlocks = ConcurrentHashMap<String, OrderBlockState>()
+    val bearishExtremeOrderBlocks = ConcurrentHashMap<String, OrderBlockState>()
+    val bearishRegularOrderBlocks = ConcurrentHashMap<String, OrderBlockState>()
     // Step 1 is CURRENT structure, from the latest closed H1 candles.
     // A setup identified when structure agreed in the past must not stay
     // alive after H4/H1 stop agreeing with its direction.
@@ -273,6 +277,7 @@ class DerivConnectionService : Service() {
         var originEpoch: Long = identifiedEpoch,
         var setupMode: String = "REVERSAL",
         var marketStructure: String = "",
+        var obType: String = "EXTREME",
         var h1SweepPrice: Double = 0.0,
         var h1SweepEpoch: Long = 0L,
         var h1ChochPrice: Double = 0.0,
@@ -343,7 +348,8 @@ class DerivConnectionService : Service() {
         var chochPrice: Double = 0.0,
         var chochEpoch: Long = 0L,
         var status: String = "WAITING 4H CHoCH",
-        var mode: String = "REVERSAL"
+        var mode: String = "REVERSAL",
+        var obType: String = "EXTREME"
     )
 
     data class Position(
@@ -804,14 +810,24 @@ class DerivConnectionService : Service() {
         } catch (_: Throwable) { }
     }
 
-    private fun pipelineSideJson(symbol: String, direction: String): JSONObject {
+    private fun pipelineSideJson(
+        symbol: String,
+        direction: String,
+        obType: String? = null
+    ): JSONObject {
         val currentPair = currentStructurePair(symbol)
         val currentH4 = currentPair?.first ?: ""
         val currentH1 = currentPair?.second ?: ""
         val dirWord = if (direction == "RISE") "BULLISH" else "BEARISH"
         val structureAgrees = currentH4 == dirWord
-        val ob = (if (direction == "RISE") bullishOrderBlocks[symbol] else bearishOrderBlocks[symbol])
-            ?.takeIf { !it.invalidated && !it.consumed }
+        val ob = when {
+            direction == "RISE" && obType == "EXTREME" -> bullishExtremeOrderBlocks[symbol]
+            direction == "RISE" && obType == "REGULAR" -> bullishRegularOrderBlocks[symbol]
+            direction == "FALL" && obType == "EXTREME" -> bearishExtremeOrderBlocks[symbol]
+            direction == "FALL" && obType == "REGULAR" -> bearishRegularOrderBlocks[symbol]
+            direction == "RISE" -> bullishOrderBlocks[symbol]
+            else -> bearishOrderBlocks[symbol]
+        }?.takeIf { !it.invalidated && !it.consumed }
         val runningPos = positions.values.firstOrNull {
             it.symbol == symbol && it.direction == direction &&
                 it.status != "CLOSED" && !it.status.startsWith("ERROR")
@@ -846,6 +862,7 @@ class DerivConnectionService : Service() {
         return JSONObject()
             .put("direction", direction)
             .put("setup_mode", ob?.setupMode ?: "")
+            .put("ob_type", ob?.obType ?: obType ?: "")
             .put("running", running)
             .put("stage1", structureAgrees)
             .put("stage2", ob != null)
@@ -911,20 +928,20 @@ class DerivConnectionService : Service() {
                 "execution_text",
                 when {
                     ob != null && ob.firstExecutionEpoch > 0L ->
-                        "6. EXECUTION: $dirWord EXECUTED · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")} · 12H"
+                        "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")} · 12H"
                     firstExecutionReady && !autoTradingEnabled ->
-                        "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · AUTO OFF"
+                        "6. EXECUTION: WAITING · ${ob?.obType ?: ""} 1H CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
-                        "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")}"
+                        "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")}"
                     ob != null && hasValidM15OrderBlock(ob) ->
-                        "5. 1H CHoCH: NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
+                        "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
                     ob != null && ob.touched && nowSec >= h1TouchCandleEndEpoch(ob) ->
-                        "4. 1H OB (PINK): WAITING IDENTIFICATION"
+                        "4. 1H OB (PINK): ${ob.obType} WAITING IDENTIFICATION"
                     ob != null && ob.touched ->
-                        "3. 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
-                    ob != null -> "3. 4H OB MITIGATION: WAITING"
+                        "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
+                    ob != null -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
-                    structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · WAITING EXTREME 4H OB"
+                    structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · WAITING ${obType ?: "EXTREME / REGULAR"} 4H OB"
                     else -> "1. MARKET STRUCTURE: WAITING · 4H ${currentH4.ifBlank { "--" }} · NO $dirWord DIRECTION"
                 }
             )
@@ -942,6 +959,7 @@ class DerivConnectionService : Service() {
                     JSONObject()
                         .put("direction", ob.direction)
                         .put("setup_mode", ob.setupMode)
+                        .put("ob_type", ob.obType)
                         .put("low", ob.low)
                         .put("high", ob.high)
                         .put("origin_epoch", ob.originEpoch)
@@ -1004,6 +1022,7 @@ class DerivConnectionService : Service() {
                     JSONObject()
                         .put("direction", sweep.direction)
                         .put("mode", sweep.mode)
+                        .put("ob_type", sweep.obType)
                         .put("level", sweep.level)
                         .put("sweep_epoch", sweep.sweepEpoch)
                         .put("extreme_price", sweep.extremePrice)
@@ -1030,6 +1049,10 @@ class DerivConnectionService : Service() {
                         .put("status", obStatus[symbol] ?: "")
                         .put("bullish", pipelineSideJson(symbol, "RISE"))
                         .put("bearish", pipelineSideJson(symbol, "FALL"))
+                        .put("bullish_extreme", pipelineSideJson(symbol, "RISE", "EXTREME"))
+                        .put("bullish_regular", pipelineSideJson(symbol, "RISE", "REGULAR"))
+                        .put("bearish_extreme", pipelineSideJson(symbol, "FALL", "EXTREME"))
+                        .put("bearish_regular", pipelineSideJson(symbol, "FALL", "REGULAR"))
                         .put("active_order_blocks", activeOrderBlocksJson(symbol))
                         .put("active_liquidity_sweeps", activeLiquiditySweepsJson(symbol))
                 )
@@ -2852,7 +2875,10 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.low > 0.0 && ob.high > ob.low &&
             (ob.firstExecutionEpoch > 0L ||
                 (ob.setupMode == "REVERSAL" &&
-                    ob.marketStructure.contains("EXTREME 4H"))) &&
+                    ((ob.obType == "EXTREME" &&
+                        ob.marketStructure.contains("EXTREME 4H")) ||
+                        (ob.obType == "REGULAR" &&
+                            ob.marketStructure.contains("REGULAR 4H"))))) &&
             ob.h4Structure == expectedStructure &&
             (ob.firstExecutionEpoch > 0L || hasQualifiedFvg(ob)) &&
             ob.h1SweepEpoch > 0L && ob.h1ChochEpoch > ob.h1SweepEpoch &&
@@ -3072,16 +3098,16 @@ if (currentPercent > position.trailingPeakPercent) {
         val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
         return when {
             ob.firstExecutionEpoch > 0L ->
-                "6. EXECUTION: $dirWord EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · 12H"
+                "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · 12H"
             m15ExecutionReady(ob, nowSec) ->
-                "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord)}"
+                "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord)}"
             hasValidM15OrderBlock(ob) ->
-                "5. 1H CHoCH: NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
+                "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
             ob.touched && System.currentTimeMillis() / 1000L >= h1TouchCandleEndEpoch(ob) ->
-                "4. 1H OB (PINK): WAITING IDENTIFICATION"
+                "4. 1H OB (PINK): ${ob.obType} WAITING IDENTIFICATION"
             ob.touched ->
-                "3. 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
-            else -> "3. 4H OB MITIGATION: WAITING"
+                "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
+            else -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
         }
     }
 
@@ -3089,7 +3115,8 @@ if (currentPercent > position.trailingPeakPercent) {
         symbol: String,
         list: List<OrderBlockState>,
         direction: String?,
-        nowSec: Long
+        nowSec: Long,
+        obType: String? = null
     ): OrderBlockState? {
         // Latest OB governs. An older OB does not keep priority because
         // it is nearer price or further advanced. Only two protections
@@ -3104,6 +3131,7 @@ if (currentPercent > position.trailingPeakPercent) {
         val validAll = list.filter {
             isValidH1OrderBlock(it, nowSec) &&
                 (direction == null || it.direction == direction) &&
+                (obType == null || it.obType == obType) &&
                 hasFvgDisplacementProof(it, closedH4)
         }
         val valid = validAll
@@ -3250,7 +3278,7 @@ if (currentPercent > position.trailingPeakPercent) {
         obStatus[symbol] = when {
             primary != null -> orderBlockStageText(symbol, primary, nowSec)
             currentH4 == "BULLISH" || currentH4 == "BEARISH" ->
-                "1. MARKET STRUCTURE: 4H $currentH4 · WAITING EXTREME 4H OB + DISPLACEMENT FVG"
+                "1. MARKET STRUCTURE: 4H $currentH4 · WAITING EXTREME / REGULAR 4H OB + DISPLACEMENT FVG"
             currentPair != null ->
                 "1. MARKET STRUCTURE: WAITING · 4H ${currentH4.ifBlank { "--" }}"
             activeLiquiditySweepsByIndex[symbol].orEmpty().isNotEmpty() ->
@@ -3284,14 +3312,20 @@ if (currentPercent > position.trailingPeakPercent) {
         if (toClose.isEmpty()) return
         toClose.forEach { requestBasketLegClose(it) }
         obStatus[symbol] =
-            "OTHER SIDE OB MITIGATED · ALL OPEN TRADES CLOSING ON $symbol"
+            "OTHER SIDE ${ob.obType} OB MITIGATED · ALL OPEN TRADES CLOSING ON $symbol"
         savePositions()
     }
 
-    private fun riseFallBaseSetupKey(symbol: String, ob: OrderBlockState): String =
-        "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|" +
+    private fun riseFallBaseSetupKey(symbol: String, ob: OrderBlockState): String {
+        val typePart = if (ob.obType == "REGULAR") {
+            "|REGULAR|${ob.originEpoch}"
+        } else {
+            ""
+        }
+        return "$symbol|${ob.direction}$typePart|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|" +
             "${ob.touchedEpoch}|${ob.entryObIdentifiedEpoch}|" +
             "${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
+    }
 
     // An execution already opened as 3 x 3% stays 3 x 3%. The
     // 4 x 2.5% change applies to new executions only, so stake 4 is
@@ -3326,6 +3360,9 @@ if (currentPercent > position.trailingPeakPercent) {
         }
     }
 
+    private fun touchedObKey(symbol: String, ob: OrderBlockState): String =
+        "$symbol|${ob.direction}|${ob.obType}|${ob.originEpoch}|${ob.identifiedEpoch}"
+
     private fun checkIntraHourOrderBlockTouch(symbol: String, quote: Double, epoch: Long) {
         synchronized(engineLock) { checkIntraHourOrderBlockTouchLocked(symbol, quote, epoch) }
     }
@@ -3343,7 +3380,8 @@ if (currentPercent > position.trailingPeakPercent) {
             if (!isValidH1OrderBlock(ob, nowSec)) {
                 iterator.remove()
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
-                    it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
+                    it.direction == ob.direction && it.obType == ob.obType &&
+                        it.sweepEpoch == ob.h1SweepEpoch
                 }
                 stateChanged = true
                 continue
@@ -3357,7 +3395,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.touchedEpoch = (nowSec / 14400L) * 14400L
                 ob.touchedCandleHigh = quote
                 ob.touchedCandleLow = quote
-                touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = ob.touchedEpoch
+                touchedOrderBlockEpochs[touchedObKey(symbol, ob)] = ob.touchedEpoch
                 stateChanged = true
             }
             closeAllTradesOnOtherSideMitigation(
@@ -3399,7 +3437,8 @@ if (currentPercent > position.trailingPeakPercent) {
         val sweeps = activeLiquiditySweepsByIndex[symbol].orEmpty().toMutableList()
         active.forEach { ob ->
             val existing = sweeps.firstOrNull {
-                it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
+                it.direction == ob.direction && it.obType == ob.obType &&
+                    it.sweepEpoch == ob.h1SweepEpoch
             }
             if (existing == null) {
                 sweeps.add(
@@ -3410,7 +3449,8 @@ if (currentPercent > position.trailingPeakPercent) {
                         chochPrice = ob.h1ChochPrice,
                         chochEpoch = ob.h1ChochEpoch,
                         status = orderBlockStageText(symbol, ob, nowSec),
-                        mode = ob.setupMode
+                        mode = ob.setupMode,
+                        obType = ob.obType
                     )
                 )
             } else {
@@ -3418,15 +3458,18 @@ if (currentPercent > position.trailingPeakPercent) {
                 existing.chochEpoch = ob.h1ChochEpoch
                 existing.status = orderBlockStageText(symbol, ob, nowSec)
                 existing.mode = ob.setupMode
+                existing.obType = ob.obType
             }
         }
-        val linkedSweepKeys = active.map { "${it.direction}|${it.h1SweepEpoch}" }.toSet()
+        val linkedSweepKeys = active.map {
+            "${it.direction}|${it.obType}|${it.h1SweepEpoch}"
+        }.toSet()
         val retainedSweeps = sweeps
             .filter { sweep ->
-                "${sweep.direction}|${sweep.sweepEpoch}" in linkedSweepKeys ||
+                "${sweep.direction}|${sweep.obType}|${sweep.sweepEpoch}" in linkedSweepKeys ||
                     (nowSec - sweep.sweepEpoch in 0L..activeSetupWindowSec)
             }
-            .distinctBy { "${it.direction}|${it.sweepEpoch}" }
+            .distinctBy { "${it.direction}|${it.obType}|${it.sweepEpoch}" }
             .sortedByDescending { it.sweepEpoch }
             .toMutableList()
         activeLiquiditySweepsByIndex[symbol] = retainedSweeps
@@ -3436,8 +3479,37 @@ if (currentPercent > position.trailingPeakPercent) {
         if (bullOb != null) bullishOrderBlocks[symbol] = bullOb else bullishOrderBlocks.remove(symbol)
         if (bearOb != null) bearishOrderBlocks[symbol] = bearOb else bearishOrderBlocks.remove(symbol)
 
-        val bullSweep = retainedSweeps.firstOrNull { it.direction == "RISE" }
-        val bearSweep = retainedSweeps.firstOrNull { it.direction == "FALL" }
+        val bullExtremeOb = primaryOrderBlock(symbol, active, "RISE", nowSec, "EXTREME")
+        val bullRegularOb = primaryOrderBlock(symbol, active, "RISE", nowSec, "REGULAR")
+        val bearExtremeOb = primaryOrderBlock(symbol, active, "FALL", nowSec, "EXTREME")
+        val bearRegularOb = primaryOrderBlock(symbol, active, "FALL", nowSec, "REGULAR")
+        if (bullExtremeOb != null) {
+            bullishExtremeOrderBlocks[symbol] = bullExtremeOb
+        } else {
+            bullishExtremeOrderBlocks.remove(symbol)
+        }
+        if (bullRegularOb != null) {
+            bullishRegularOrderBlocks[symbol] = bullRegularOb
+        } else {
+            bullishRegularOrderBlocks.remove(symbol)
+        }
+        if (bearExtremeOb != null) {
+            bearishExtremeOrderBlocks[symbol] = bearExtremeOb
+        } else {
+            bearishExtremeOrderBlocks.remove(symbol)
+        }
+        if (bearRegularOb != null) {
+            bearishRegularOrderBlocks[symbol] = bearRegularOb
+        } else {
+            bearishRegularOrderBlocks.remove(symbol)
+        }
+
+        val bullSweep = retainedSweeps.firstOrNull {
+            it.direction == "RISE" && it.obType == "EXTREME"
+        }
+        val bearSweep = retainedSweeps.firstOrNull {
+            it.direction == "FALL" && it.obType == "EXTREME"
+        }
         if (bullSweep != null) {
             bullishSweepLevel[symbol] = bullSweep.level
             bullishSweepTime[symbol] = bullSweep.sweepEpoch
@@ -4023,7 +4095,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 }
             }
             val existingByKey = activeOrderBlocksByIndex[symbol].orEmpty()
-                .associateBy { "${it.direction}|${it.h1SweepEpoch}" }
+                .associateBy { "${it.direction}|${it.obType}|${it.h1SweepEpoch}" }
             val rebuiltObs = ArrayList<OrderBlockState>()
             val rebuiltSweeps = ArrayList<LiquiditySweepState>()
             val processedSweepKeys = HashSet<String>()
@@ -4043,9 +4115,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 val searchEnd = (sweepIndex + 2).coerceAtMost((breakIndex - 1).coerceAtLeast(sweepIndex))
                 var found: DerivApiClient.Candle? = null
 
-                // Extreme OB only: opposing 4H candle nearest the swing
-                // extreme around the sweep. No decisional / mid-range
-                // fallback candle.
+                // Extreme route: opposing 4H candle nearest the swing
+                // extreme around the sweep. Regular decisional OB is
+                // built separately below; neither replaces the other.
                 val extremeCandidates = (searchStart..searchEnd).sortedBy { idx ->
                     if (direction == "FALL") -closed[idx].high else closed[idx].low
                 }
@@ -4078,7 +4150,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     direction, closed, sweepIndex, breakIndex,
                     obCandle.low, obCandle.high, obCandle.epoch
                 ) ?: return null
-                val existing = existingByKey["$direction|$sweepEpoch"]
+                val existing = existingByKey["$direction|EXTREME|$sweepEpoch"]
                 // If price already closed through this OB after its FVG
                 // formed, the setup is finished. A later CHoCH cannot
                 // bring it back as mitigation waiting.
@@ -4110,6 +4182,7 @@ if (currentPercent > position.trailingPeakPercent) {
                         existing.originEpoch = obCandle.epoch
                         existing.identifiedEpoch = breakEpoch
                         existing.setupMode = "REVERSAL"
+                        existing.obType = "EXTREME"
                         existing.marketStructure = structureLabel
                         existing.h1SweepPrice = sweepLevel
                         existing.h1SweepEpoch = sweepEpoch
@@ -4140,6 +4213,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     originEpoch = obCandle.epoch,
                     setupMode = "REVERSAL",
                     marketStructure = structureLabel,
+                    obType = "EXTREME",
                     h1SweepPrice = sweepLevel,
                     h1SweepEpoch = sweepEpoch,
                     h1ChochPrice = breakLevel,
@@ -4154,7 +4228,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 created.fvgEpoch = fvg.third
                 refreshMitigationAndValidClose(created, closed, nowSec)
                 if (created.touched) {
-                    touchedOrderBlockEpochs["$symbol|${created.identifiedEpoch}"] =
+                    touchedOrderBlockEpochs[touchedObKey(symbol, created)] =
                         created.touchedEpoch
                 }
                 return created
@@ -4174,9 +4248,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 for (direction in directions) {
                     val sweepLevel = if (direction == "FALL") priorHigh else priorLow
                     val sweepEpoch = sweepCandle.epoch
-                    val sweepKey = "$direction|$sweepEpoch"
+                    val sweepKey = "$direction|EXTREME|$sweepEpoch"
                     if (!processedSweepKeys.add(sweepKey)) continue
-                    if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == sweepEpoch) continue
+                    if ((invalidatedSweepEpochs["$symbol|$direction|EXTREME"] ?: 0L) == sweepEpoch) continue
                     val existingForSweep = existingByKey[sweepKey]
                     val executedSetup = existingForSweep != null &&
                         existingForSweep.firstExecutionEpoch > 0L
@@ -4224,7 +4298,8 @@ if (currentPercent > position.trailingPeakPercent) {
                                     level = sweepLevel,
                                     sweepEpoch = sweepEpoch,
                                     extremePrice = extremePrice,
-                                    status = "WAITING 4H CHoCH"
+                                    status = "WAITING 4H CHoCH",
+                                    obType = "EXTREME"
                                 )
                             )
                         }
@@ -4255,7 +4330,10 @@ if (currentPercent > position.trailingPeakPercent) {
                         continue
                     }
                     if (isValidH1OrderBlock(ob, nowSec) &&
-                        rebuiltObs.none { it.direction == ob.direction && it.h1SweepEpoch == ob.h1SweepEpoch }
+                        rebuiltObs.none {
+                            it.direction == ob.direction && it.obType == ob.obType &&
+                                it.h1SweepEpoch == ob.h1SweepEpoch
+                        }
                     ) {
                         rebuiltObs.add(ob)
                     }
@@ -4267,7 +4345,8 @@ if (currentPercent > position.trailingPeakPercent) {
                             extremePrice = extremePrice,
                             chochPrice = breakLevel,
                             chochEpoch = breakEpoch,
-                            status = orderBlockStageText(symbol, ob, nowSec)
+                            status = orderBlockStageText(symbol, ob, nowSec),
+                            obType = "EXTREME"
                         )
                     )
                 }
@@ -4280,7 +4359,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 if (!isValidH1OrderBlock(existing, nowSec)) return@forEach
                 val executedSetup = existing.firstExecutionEpoch > 0L
                 if (rebuiltObs.any {
-                        it.direction == existing.direction && it.h1SweepEpoch == existing.h1SweepEpoch
+                        it.direction == existing.direction &&
+                            it.obType == existing.obType &&
+                            it.h1SweepEpoch == existing.h1SweepEpoch
                     }
                 ) return@forEach
                 val closedThrough = !executedSetup && closed.any { candle ->
@@ -4298,21 +4379,22 @@ if (currentPercent > position.trailingPeakPercent) {
                             chochPrice = existing.h1ChochPrice,
                             chochEpoch = existing.h1ChochEpoch,
                             status = orderBlockStageText(symbol, existing, nowSec),
-                            mode = existing.setupMode
+                            mode = existing.setupMode,
+                            obType = existing.obType
                         )
                     )
                 }
             }
 
 
-            // Important thing is to get an OB on both sides. If the
+            // Important thing is to get an EXTREME OB on both sides. If the
             // 96H sweep + CHoCH route produced nothing for a direction,
             // take the range-extreme opposing 4H candle for that side:
             // local swing extreme + displacement FVG beside it, and not
             // closed through after formation. No sweep/CHoCH gate here;
             // mitigation, pink and 1H CHoCH still gate execution.
             for (direction in listOf("RISE", "FALL")) {
-                if (rebuiltObs.any { it.direction == direction }) continue
+                if (rebuiltObs.any { it.direction == direction && it.obType == "EXTREME" }) continue
                 val currentClose = closed.last().close
                 var best: OrderBlockState? = null
                 var bestExtreme = if (direction == "RISE") Double.MAX_VALUE else -Double.MAX_VALUE
@@ -4339,8 +4421,8 @@ if (currentPercent > position.trailingPeakPercent) {
                     if (!localExtreme) continue
                     if (direction == "RISE" && candidate.low >= currentClose) continue
                     if (direction == "FALL" && candidate.high <= currentClose) continue
-                    if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == candidate.epoch) continue
-                    val existingCandidate = existingByKey["$direction|${candidate.epoch}"]
+                    if ((invalidatedSweepEpochs["$symbol|$direction|EXTREME"] ?: 0L) == candidate.epoch) continue
+                    val existingCandidate = existingByKey["$direction|EXTREME|${candidate.epoch}"]
                     if (existingCandidate != null &&
                         (existingCandidate.consumed || existingCandidate.invalidated)
                     ) continue
@@ -4383,6 +4465,7 @@ if (currentPercent > position.trailingPeakPercent) {
                         } else {
                             "BULLISH EXTREME 4H OB (RANGE EXTREME + DISPLACEMENT FVG)"
                         },
+                        obType = "EXTREME",
                         h1SweepPrice = extreme,
                         h1SweepEpoch = candidate.epoch,
                         h1ChochPrice = if (direction == "RISE") candidate.high else candidate.low,
@@ -4412,15 +4495,223 @@ if (currentPercent > position.trailingPeakPercent) {
                             chochPrice = best.h1ChochPrice,
                             chochEpoch = best.h1ChochEpoch,
                             status = orderBlockStageText(symbol, best, nowSec),
-                            mode = best.setupMode
+                            mode = best.setupMode,
+                            obType = best.obType
                         )
                     )
                 }
             }
 
-            val rebuiltKeys = rebuiltObs.map { "${it.direction}|${it.h1SweepEpoch}" }.toSet()
+
+            // REGULAR 4H OB, independent from EXTREME on the same side:
+            // latest decisional opposing 4H candle before displacement.
+            // Displacement must start on the next 4H candle, leave a
+            // qualified FVG beside the OB, and close beyond the governing
+            // swing within six 4H candles. It must not close through the
+            // OB after formation. Mitigation, pink and completed 1H
+            // CHoCH then gate execution exactly as for EXTREME. Either
+            // type may execute first; execution of one does not block
+            // the other, including in the same direction.
+            for (direction in listOf("RISE", "FALL")) {
+                val existingRegular = rebuiltObs.firstOrNull {
+                    it.direction == direction && it.obType == "REGULAR"
+                }
+                if (existingRegular != null &&
+                    (existingRegular.touched || existingRegular.entryObLow > 0.0 ||
+                        existingRegular.firstExecutionEpoch > 0L)
+                ) continue
+
+                var regularBest: OrderBlockState? = null
+                for (j in closed.lastIndex - 2 downTo 2) {
+                    val candidate = closed[j]
+                    val opposing = if (direction == "FALL") {
+                        candidate.close > candidate.open
+                    } else {
+                        candidate.close < candidate.open
+                    }
+                    if (!opposing) continue
+                    val next = closed[j + 1]
+                    val displacementStarts = if (direction == "RISE") {
+                        next.close > next.open
+                    } else {
+                        next.close < next.open
+                    }
+                    if (!displacementStarts) continue
+                    if ((invalidatedSweepEpochs["$symbol|$direction|REGULAR"] ?: 0L) ==
+                        candidate.epoch
+                    ) continue
+                    val existingCandidate =
+                        existingByKey["$direction|REGULAR|${candidate.epoch}"]
+                    if (existingCandidate != null &&
+                        (existingCandidate.consumed || existingCandidate.invalidated)
+                    ) continue
+                    if (rebuiltObs.any {
+                            it.direction == direction && it.obType == "EXTREME" &&
+                                it.originEpoch == candidate.epoch &&
+                                it.low == candidate.low && it.high == candidate.high
+                        }
+                    ) continue
+                    val targetSwing = if (direction == "RISE") {
+                        swingHighs.lastOrNull { it.first in maxOf(1, j - 30) until j }
+                    } else {
+                        swingLows.lastOrNull { it.first in maxOf(1, j - 30) until j }
+                    } ?: continue
+                    val breakLimit = minOf(j + 6, closed.lastIndex)
+                    val breakIndex = (j + 1..breakLimit).firstOrNull { idx ->
+                        if (direction == "RISE") {
+                            closed[idx].close > targetSwing.second
+                        } else {
+                            closed[idx].close < targetSwing.second
+                        }
+                    } ?: continue
+                    val failedBeforeBreak = (j + 1..breakIndex).any { idx ->
+                        if (direction == "RISE") {
+                            closed[idx].close < candidate.low
+                        } else {
+                            closed[idx].close > candidate.high
+                        }
+                    }
+                    if (failedBeforeBreak) continue
+                    val fvg = findDisplacementFvg(
+                        direction, closed, j, minOf(breakIndex, j + 2),
+                        candidate.low, candidate.high, candidate.epoch
+                    ) ?: continue
+                    val breakEpoch = closed[breakIndex].epoch
+                    val identifiedEpoch = maxOf(breakEpoch, fvg.third + 14400L)
+                    if (nowSec - identifiedEpoch !in 0L..activeSetupWindowSec) continue
+                    val mitigationStart = maxOf(
+                        candidate.epoch + 14400L,
+                        fvg.third + 2L * 14400L,
+                        identifiedEpoch + 14400L
+                    )
+                    val closedThrough = closed.any { candle ->
+                        candle.epoch >= mitigationStart &&
+                            if (direction == "RISE") {
+                                candle.close < candidate.low
+                            } else {
+                                candle.close > candidate.high
+                            }
+                    }
+                    if (closedThrough &&
+                        (existingCandidate?.firstExecutionEpoch ?: 0L) <= 0L
+                    ) continue
+
+                    val expectedStructure =
+                        if (direction == "RISE") "BULLISH" else "BEARISH"
+                    val created = if (existingCandidate != null &&
+                        !existingCandidate.consumed &&
+                        !existingCandidate.invalidated
+                    ) {
+                        existingCandidate
+                    } else {
+                        OrderBlockState(
+                            direction = direction,
+                            low = candidate.low,
+                            high = candidate.high,
+                            identifiedEpoch = identifiedEpoch,
+                            originEpoch = candidate.epoch,
+                            setupMode = "REVERSAL",
+                            marketStructure = if (direction == "FALL") {
+                                "BEARISH REGULAR 4H OB (DECISIONAL + DISPLACEMENT FVG)"
+                            } else {
+                                "BULLISH REGULAR 4H OB (DECISIONAL + DISPLACEMENT FVG)"
+                            },
+                            obType = "REGULAR",
+                            h1SweepPrice = if (direction == "RISE") {
+                                candidate.low
+                            } else {
+                                candidate.high
+                            },
+                            h1SweepEpoch = candidate.epoch,
+                            h1ChochPrice = targetSwing.second,
+                            h1ChochEpoch = breakEpoch,
+                            h1BosPrice = targetSwing.second,
+                            h1BosEpoch = breakEpoch
+                        )
+                    }
+                    if (created.originEpoch != candidate.epoch ||
+                        created.low != candidate.low ||
+                        created.high != candidate.high
+                    ) {
+                        if (created.firstExecutionEpoch <= 0L) {
+                            clearObMitigationEpisode(created)
+                        }
+                    }
+                    created.low = candidate.low
+                    created.high = candidate.high
+                    created.identifiedEpoch = identifiedEpoch
+                    created.originEpoch = candidate.epoch
+                    created.setupMode = "REVERSAL"
+                    created.obType = "REGULAR"
+                    created.marketStructure = if (direction == "FALL") {
+                        "BEARISH REGULAR 4H OB (DECISIONAL + DISPLACEMENT FVG)"
+                    } else {
+                        "BULLISH REGULAR 4H OB (DECISIONAL + DISPLACEMENT FVG)"
+                    }
+                    created.h1SweepPrice = if (direction == "RISE") {
+                        candidate.low
+                    } else {
+                        candidate.high
+                    }
+                    created.h1SweepEpoch = candidate.epoch
+                    created.h1ChochPrice = targetSwing.second
+                    created.h1ChochEpoch = breakEpoch
+                    created.h1BosPrice = targetSwing.second
+                    created.h1BosEpoch = breakEpoch
+                    created.h4Structure = expectedStructure
+                    created.h1Structure = expectedStructure
+                    created.fvgLow = fvg.first
+                    created.fvgHigh = fvg.second
+                    created.fvgEpoch = fvg.third
+                    refreshMitigationAndValidClose(created, closed, nowSec)
+                    if (!isValidH1OrderBlock(created, nowSec)) continue
+                    if (!hasFvgDisplacementProof(created, closed)) continue
+                    regularBest = created
+                    break
+                }
+
+                val bestRegular = regularBest ?: continue
+                if (existingRegular != null && existingRegular !== bestRegular) {
+                    if (bestRegular.identifiedEpoch <=
+                        existingRegular.identifiedEpoch
+                    ) continue
+                    rebuiltObs.remove(existingRegular)
+                    rebuiltSweeps.removeAll {
+                        it.direction == direction && it.obType == "REGULAR" &&
+                            it.sweepEpoch == existingRegular.h1SweepEpoch
+                    }
+                }
+                if (rebuiltObs.none {
+                        it.direction == direction && it.obType == "REGULAR" &&
+                            it.h1SweepEpoch == bestRegular.h1SweepEpoch
+                    }
+                ) {
+                    rebuiltObs.add(bestRegular)
+                }
+                rebuiltSweeps.removeAll {
+                    it.direction == direction && it.obType == "REGULAR" &&
+                        it.sweepEpoch == bestRegular.h1SweepEpoch
+                }
+                rebuiltSweeps.add(
+                    LiquiditySweepState(
+                        direction = direction,
+                        level = bestRegular.h1SweepPrice,
+                        sweepEpoch = bestRegular.h1SweepEpoch,
+                        extremePrice = bestRegular.h1SweepPrice,
+                        chochPrice = bestRegular.h1ChochPrice,
+                        chochEpoch = bestRegular.h1ChochEpoch,
+                        status = orderBlockStageText(symbol, bestRegular, nowSec),
+                        mode = bestRegular.setupMode,
+                        obType = "REGULAR"
+                    )
+                )
+            }
+
+            val rebuiltKeys = rebuiltObs.map {
+                "${it.direction}|${it.obType}|${it.h1SweepEpoch}"
+            }.toSet()
             existingByKey.values.forEach { existing ->
-                val key = "${existing.direction}|${existing.h1SweepEpoch}"
+                val key = "${existing.direction}|${existing.obType}|${existing.h1SweepEpoch}"
                 if (key in rebuiltKeys || existing.consumed) return@forEach
                 // Retest sweep may close through the OB; do not invalidate
                 // an executed setup before Execution 1 expiry.
@@ -4433,10 +4724,11 @@ if (currentPercent > position.trailingPeakPercent) {
                 }
                 if (closedThrough) {
                     existing.invalidated = true
-                    invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
+                    invalidatedSweepEpochs["$symbol|${existing.direction}|${existing.obType}"] =
+                        existing.h1SweepEpoch
                     reportInvalidation(
                         symbol,
-                        "$dirWord 4H OB ${existing.low}-${existing.high}",
+                        "$dirWord ${existing.obType} 4H OB ${existing.low}-${existing.high}",
                         "4H candle closed through the order block"
                     )
                 }
@@ -4447,7 +4739,9 @@ if (currentPercent > position.trailingPeakPercent) {
                     isValidH1OrderBlock(it, nowSec) &&
                         hasFvgDisplacementProof(it, closed)
                 }
-                .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
+                .distinctBy {
+                    "${it.direction}|${it.obType}|${it.h1SweepEpoch}|${it.identifiedEpoch}"
+                }
                 .sortedBy { it.identifiedEpoch }
                 .toMutableList()
             activeLiquiditySweepsByIndex[symbol] = rebuiltSweeps
@@ -4455,10 +4749,11 @@ if (currentPercent > position.trailingPeakPercent) {
                     (nowSec - sweep.sweepEpoch in 0L..activeSetupWindowSec) ||
                         rebuiltObs.any {
                             it.direction == sweep.direction &&
+                                it.obType == sweep.obType &&
                                 it.h1SweepEpoch == sweep.sweepEpoch
                         }
                 }
-                .distinctBy { "${it.direction}|${it.sweepEpoch}" }
+                .distinctBy { "${it.direction}|${it.obType}|${it.sweepEpoch}" }
                 .sortedByDescending { it.sweepEpoch }
                 .toMutableList()
             syncPrimaryOrderBlock(symbol)
@@ -4495,7 +4790,8 @@ if (currentPercent > position.trailingPeakPercent) {
             if (!isValidH1OrderBlock(ob, nowSec)) {
                 iterator.remove()
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
-                    it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
+                    it.direction == ob.direction && it.obType == ob.obType &&
+                        it.sweepEpoch == ob.h1SweepEpoch
                 }
                 anyStateChanged = true
                 continue
@@ -4535,12 +4831,12 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.fvgMitigatedEpoch = 0L
                 ob.h1ValidCloseEpoch = 0L
                 ob.h1ValidClosePrice = 0.0
-                touchedOrderBlockEpochs.remove("$symbol|${ob.identifiedEpoch}")
+                touchedOrderBlockEpochs.remove(touchedObKey(symbol, ob))
                 anyStateChanged = true
             }
 
             if (!ob.touched) {
-                val lockedTouchEpoch = touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] ?: 0L
+                val lockedTouchEpoch = touchedOrderBlockEpochs[touchedObKey(symbol, ob)] ?: 0L
                 if (lockedTouchEpoch >= obMitigationStartEpoch(ob)) {
                     ob.touched = true
                     ob.touchedEpoch = (lockedTouchEpoch / 14400L) * 14400L
@@ -4557,7 +4853,7 @@ if (currentPercent > position.trailingPeakPercent) {
                         ob.touchedEpoch = (firstTouch.epoch / 14400L) * 14400L
                         ob.touchedCandleHigh = firstTouch.high
                         ob.touchedCandleLow = firstTouch.low
-                        touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = ob.touchedEpoch
+                        touchedOrderBlockEpochs[touchedObKey(symbol, ob)] = ob.touchedEpoch
                         anyStateChanged = true
                     }
                 }
@@ -4578,7 +4874,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 refreshMitigationAndValidClose(ob, aggregateH4(h1Candles), nowSec)
             ) {
                 if (ob.touched) {
-                    touchedOrderBlockEpochs["$symbol|${ob.identifiedEpoch}"] = ob.touchedEpoch
+                    touchedOrderBlockEpochs[touchedObKey(symbol, ob)] = ob.touchedEpoch
                 }
                 anyStateChanged = true
             }
@@ -4593,7 +4889,8 @@ if (currentPercent > position.trailingPeakPercent) {
                     ob.consumed = true
                     iterator.remove()
                     activeLiquiditySweepsByIndex[symbol]?.removeAll {
-                        it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
+                        it.direction == ob.direction && it.obType == ob.obType &&
+                        it.sweepEpoch == ob.h1SweepEpoch
                     }
                     anyStateChanged = true
                     continue
@@ -4651,6 +4948,14 @@ if (currentPercent > position.trailingPeakPercent) {
         if (readyCandidates.isEmpty()) return
 
         for (ob in readyCandidates) {
+            val sameCandleAlreadyExecuted = activeList.any { other ->
+                other !== ob && other.direction == ob.direction &&
+                    other.obType != ob.obType &&
+                    other.originEpoch == ob.originEpoch &&
+                    other.low == ob.low && other.high == ob.high &&
+                    other.firstExecutionEpoch > 0L
+            }
+            if (sameCandleAlreadyExecuted) continue
             val baseSetupKey = riseFallBaseSetupKey(symbol, ob)
             val roles = riseFallRolesFor(ob)
             val neededRoles = roles.filter { role ->
@@ -4711,17 +5016,17 @@ if (currentPercent > position.trailingPeakPercent) {
             val auditStage1 =
                 "1. MARKET STRUCTURE: 4H $dirWord · H4 ${ob.h4Structure}"
             val auditStage2 =
-                "2. EXTREME 4H ORDER BLOCK: $dirWord OB ${ob.low}-${ob.high} " +
+                "2. ${ob.obType} 4H ORDER BLOCK: $dirWord ${ob.obType} OB ${ob.low}-${ob.high} " +
                     "(${ts(ob.originEpoch)}) · IDENTIFIED (${ts(ob.identifiedEpoch)}) · " +
                     "FVG ${ob.fvgLow}-${ob.fvgHigh}"
             val auditStage3 =
-                "3. 4H OB MITIGATION: MITIGATED (${ts(ob.touchedEpoch)}) · " +
+                "3. ${ob.obType} 4H OB MITIGATION: MITIGATED (${ts(ob.touchedEpoch)}) · " +
                     "MITIGATED 4H EXPIRY ${ts(h1TouchCandleEndEpoch(ob))}"
             val auditStage4 =
-                "4. 1H OB (PINK): ${ob.entryObLow}-${ob.entryObHigh} " +
+                "4. 1H OB (PINK): $dirWord ${ob.obType} ${ob.entryObLow}-${ob.entryObHigh} " +
                     "IDENTIFIED (${ts(ob.entryObIdentifiedEpoch)})"
             val auditStage5 =
-                "5. 1H CHoCH: COMPLETED · CLOSE BEYOND PINK " +
+                "5. 1H CHoCH: $dirWord ${ob.obType} COMPLETED · CLOSE BEYOND PINK " +
                     "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)})"
 
             val stakePercentText =
@@ -4765,7 +5070,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     auditStage4Text = auditStage4
                     auditStage5Text = auditStage5
                     auditStage6Text =
-                        "6. EXECUTION: $dirWord $riseFallWord STAKE $stakeNo " +
+                        "6. EXECUTION: $dirWord ${ob.obType} $riseFallWord STAKE $stakeNo " +
                             "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake ($stakePercentText) · " +
                             "DURATION ${durationText(remainingDuration)} · " +
                             "EXPIRY ${ts(nowSec + remainingDuration)}"
@@ -4795,7 +5100,7 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             syncExecutionState(ob)
             obStatus[symbol] =
-                "6. EXECUTION: $dirWord EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · 12H"
+                "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · 12H"
             freshChochDirection.remove(symbol)
             freshChochEpoch.remove(symbol)
             freshChochPrice.remove(symbol)
@@ -5134,6 +5439,7 @@ if (currentPercent > position.trailingPeakPercent) {
         .put("originEpoch", ob.originEpoch)
         .put("setupMode", ob.setupMode)
         .put("marketStructure", ob.marketStructure)
+        .put("obType", ob.obType)
         .put("h1SweepPrice", ob.h1SweepPrice)
         .put("h1SweepEpoch", ob.h1SweepEpoch)
         .put("h1ChochPrice", ob.h1ChochPrice)
@@ -5197,14 +5503,20 @@ if (currentPercent > position.trailingPeakPercent) {
             private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
         val savedStructure = j.optString("marketStructure")
         val savedMode = j.optString("setupMode", "REVERSAL")
+        val savedType = j.optString("obType").ifBlank {
+            if (savedStructure.contains("REGULAR 4H")) "REGULAR" else "EXTREME"
+        }
         val savedFirstExecution = j.optLong("firstExecutionEpoch", 0L)
         // Old 1H OB / continuation buildings do not carry into the
-        // extreme 4H OB sequence. Already-executed setups stay until
-        // expiry for blue / profit protection.
+        // extreme / regular 4H OB sequence. Already-executed setups
+        // stay until expiry for blue / profit protection.
         if (savedStructure.isBlank() ||
             (savedFirstExecution <= 0L &&
                 (savedMode != "REVERSAL" ||
-                    !savedStructure.contains("EXTREME 4H")))
+                    !((savedType == "EXTREME" &&
+                        savedStructure.contains("EXTREME 4H")) ||
+                        (savedType == "REGULAR" &&
+                            savedStructure.contains("REGULAR 4H")))))
         ) return null
         return OrderBlockState(
             direction = j.getString("direction"),
@@ -5214,6 +5526,7 @@ if (currentPercent > position.trailingPeakPercent) {
             originEpoch = j.optLong("originEpoch", j.optLong("identifiedEpoch")),
             setupMode = savedMode,
             marketStructure = savedStructure,
+            obType = savedType,
             h1SweepPrice = j.optDouble("h1SweepPrice", 0.0),
             h1SweepEpoch = j.optLong("h1SweepEpoch", 0L),
             h1ChochPrice = j.optDouble("h1ChochPrice", 0.0),
@@ -5286,6 +5599,7 @@ if (currentPercent > position.trailingPeakPercent) {
         .put("chochEpoch", sweep.chochEpoch)
         .put("status", sweep.status)
         .put("mode", sweep.mode)
+        .put("obType", sweep.obType)
 
     private fun deserializeLiquiditySweep(j: JSONObject): LiquiditySweepState? {
         val direction = j.optString("direction")
@@ -5300,7 +5614,8 @@ if (currentPercent > position.trailingPeakPercent) {
             chochPrice = j.optDouble("chochPrice", 0.0),
             chochEpoch = j.optLong("chochEpoch", 0L),
             status = j.optString("status", "WAITING 4H CHoCH"),
-            mode = j.optString("mode", "REVERSAL")
+            mode = j.optString("mode", "REVERSAL"),
+            obType = j.optString("obType", "EXTREME")
         )
     }
 
@@ -5336,11 +5651,19 @@ if (currentPercent > position.trailingPeakPercent) {
             .putString("choch_price_$symbol", freshChochPrice[symbol]?.toString() ?: "")
             .putLong(
                 "invalidated_sweep_rise_$symbol",
-                invalidatedSweepEpochs["$symbol|RISE"] ?: 0L
+                invalidatedSweepEpochs["$symbol|RISE|EXTREME"] ?: 0L
             )
             .putLong(
                 "invalidated_sweep_fall_$symbol",
-                invalidatedSweepEpochs["$symbol|FALL"] ?: 0L
+                invalidatedSweepEpochs["$symbol|FALL|EXTREME"] ?: 0L
+            )
+            .putLong(
+                "invalidated_regular_rise_$symbol",
+                invalidatedSweepEpochs["$symbol|RISE|REGULAR"] ?: 0L
+            )
+            .putLong(
+                "invalidated_regular_fall_$symbol",
+                invalidatedSweepEpochs["$symbol|FALL|REGULAR"] ?: 0L
             )
             .commit()
     }
@@ -5350,7 +5673,11 @@ if (currentPercent > position.trailingPeakPercent) {
         activeOrderBlocksByIndex.clear()
         activeLiquiditySweepsByIndex.clear()
         bullishOrderBlocks.clear()
+        bullishExtremeOrderBlocks.clear()
+        bullishRegularOrderBlocks.clear()
         bearishOrderBlocks.clear()
+        bearishExtremeOrderBlocks.clear()
+        bearishRegularOrderBlocks.clear()
         invalidatedSweepEpochs.clear()
         indexes.forEach { symbol ->
             val restoredList = mutableListOf<OrderBlockState>()
@@ -5381,7 +5708,9 @@ if (currentPercent > position.trailingPeakPercent) {
             val nowSec = System.currentTimeMillis() / 1000L
             activeOrderBlocksByIndex[symbol] = restoredList
                 .filter { isValidH1OrderBlock(it, nowSec) }
-                .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
+                .distinctBy {
+                    "${it.direction}|${it.obType}|${it.h1SweepEpoch}|${it.identifiedEpoch}"
+                }
                 .sortedBy { it.identifiedEpoch }
                 .toMutableList()
             val restoredSweeps = mutableListOf<LiquiditySweepState>()
@@ -5397,7 +5726,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 }
             }
             activeLiquiditySweepsByIndex[symbol] = restoredSweeps
-                .distinctBy { "${it.direction}|${it.sweepEpoch}" }
+                .distinctBy { "${it.direction}|${it.obType}|${it.sweepEpoch}" }
                 .sortedByDescending { it.sweepEpoch }
                 .toMutableList()
             syncPrimaryOrderBlock(symbol)
@@ -5408,10 +5737,16 @@ if (currentPercent > position.trailingPeakPercent) {
             obPrefs.getString("choch_price_$symbol", null)?.toDoubleOrNull()?.let { freshChochPrice[symbol] = it }
             obPrefs.getLong("invalidated_sweep_rise_$symbol", 0L)
                 .takeIf { it > 0L }
-                ?.let { invalidatedSweepEpochs["$symbol|RISE"] = it }
+                ?.let { invalidatedSweepEpochs["$symbol|RISE|EXTREME"] = it }
             obPrefs.getLong("invalidated_sweep_fall_$symbol", 0L)
                 .takeIf { it > 0L }
-                ?.let { invalidatedSweepEpochs["$symbol|FALL"] = it }
+                ?.let { invalidatedSweepEpochs["$symbol|FALL|EXTREME"] = it }
+            obPrefs.getLong("invalidated_regular_rise_$symbol", 0L)
+                .takeIf { it > 0L }
+                ?.let { invalidatedSweepEpochs["$symbol|RISE|REGULAR"] = it }
+            obPrefs.getLong("invalidated_regular_fall_$symbol", 0L)
+                .takeIf { it > 0L }
+                ?.let { invalidatedSweepEpochs["$symbol|FALL|REGULAR"] = it }
         }
     }
 
