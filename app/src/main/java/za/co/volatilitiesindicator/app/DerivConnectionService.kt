@@ -2920,6 +2920,10 @@ if (currentPercent > position.trailingPeakPercent) {
             )
         }
         if (ob.execution1BlockReason.isNotBlank()) return ob.execution1BlockReason
+        // Once pink has formed, do not pre-block it for old building age.
+        // Revisit is counted from pink identification: deep entry into
+        // pink followed by a close beyond pink is the execution trigger.
+        if (ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow) return ""
         val startEpoch = execution1BuildingStartEpoch(ob)
         if (startEpoch > 0L && nowSec > startEpoch + 3L * 3600L) {
             val ageHours = (nowSec - startEpoch).toDouble() / 3600.0
@@ -3218,11 +3222,14 @@ if (currentPercent > position.trailingPeakPercent) {
         //    the bearish 15M OB, and beyond the intervening structure.
         //    Execution must then occur within the 15-minute grace period;
         //    an older confirmation is missed and released.
-        // 2b) Pink revisit: if that CHoCH is blocked only as stale while
-        //    price is still around the pink zone, price revisiting pink
-        //    and a completed 15M candle closing beyond pink again is a
-        //    fresh Execution 1 trigger. It must not travel empty handed
-        //    to the far opposite OB. Filters 2, 3 and 4 still apply.
+        // 2b) Pink revisit is counted from pink identification. If price
+        //    goes deep inside pink after identification and then a
+        //    completed 15M candle closes beyond pink, that is already
+        //    the revisit + CHoCH execution trigger. Do not demand a
+        //    second revisit because the old building is stale. Only a
+        //    CHoCH close beyond pink without that deep entry can be
+        //    stale-blocked and then wait for a later pink revisit.
+        //    Filters 2, 3 and 4 still apply.
         // 3) Pink realignment: if a completed 15M candle closes more than
         //    one pink width away from pink before confirmation, that far
         //    pink must not confirm. Pink moves closer to price, to the
@@ -3240,6 +3247,7 @@ if (currentPercent > position.trailingPeakPercent) {
         var revisitCandidate: DerivApiClient.Candle? = null
         var revisitAfterEpoch = 0L
         var pinkRevisited = false
+        var pinkEnteredDeepAfterIdentification = false
         var locallyExpiredIdentifiedEpoch = ob.m15ExpiredIdentifiedEpoch
 
         for (candle in closed) {
@@ -3260,6 +3268,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 revisitCandidate = null
                 revisitAfterEpoch = 0L
                 pinkRevisited = false
+                pinkEnteredDeepAfterIdentification = false
             }
 
             val opposing = if (ob.direction == "RISE") {
@@ -3281,6 +3290,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 }
 
             if (priceMovedAwayFromPink && activeCandidate != null) {
+                pinkEnteredDeepAfterIdentification = false
                 if (revisitCandidate === activeCandidate) {
                     revisitCandidate = null
                     revisitAfterEpoch = 0L
@@ -3312,6 +3322,15 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             if (activeCandidate != null && candle.epoch > activeCandidate.epoch) {
+                val pinkMidpoint = (activeCandidate.low + activeCandidate.high) / 2.0
+                if (if (ob.direction == "RISE") {
+                        candle.low <= pinkMidpoint
+                    } else {
+                        candle.high >= pinkMidpoint
+                    }
+                ) {
+                    pinkEnteredDeepAfterIdentification = true
+                }
                 if (revisitCandidate === activeCandidate &&
                     candleEnd > revisitAfterEpoch &&
                     candleTouchesZone(candle, activeCandidate.low, activeCandidate.high)
@@ -3323,8 +3342,10 @@ if (currentPercent > position.trailingPeakPercent) {
                 } else {
                     candle.close < activeCandidate.low
                 }
-                val pinkRevisitConfirmed = revisitCandidate === activeCandidate &&
-                    candleEnd > revisitAfterEpoch && pinkRevisited && closeBeyondPink
+                val pinkRevisitConfirmed = closeBeyondPink &&
+                    (pinkEnteredDeepAfterIdentification ||
+                        (revisitCandidate === activeCandidate &&
+                            candleEnd > revisitAfterEpoch && pinkRevisited))
                 val chochConfirmed = closeBeyondPink && if (ob.direction == "RISE") {
                     candle.close > structureExtreme
                 } else {
@@ -3356,10 +3377,12 @@ if (currentPercent > position.trailingPeakPercent) {
                         blockedEpoch = confirmationEpoch
                         blockedClose = candle.close
                         blockedPinkIdentifiedEpoch = candidateIdentifiedEpoch
-                        // Stale first CHoCH while price is still around
-                        // pink: do not finish the building. Keep this
-                        // pink and wait for price to revisit pink and
-                        // close beyond it again. Weak close / barrier
+                        // Stale CHoCH without deep entry into pink after
+                        // identification: keep this pink and wait for a
+                        // later revisit and close beyond it. If deep
+                        // entry already happened, stale is ignored above
+                        // and this branch is not reached for Filter 1.
+                        // Weak close / barrier
                         // room may still pass on a later completed 15M
                         // close, so keep scanning for those. Late
                         // entrance releases that pink: do not chase it,
@@ -3381,6 +3404,7 @@ if (currentPercent > position.trailingPeakPercent) {
                             revisitCandidate = null
                             revisitAfterEpoch = 0L
                             pinkRevisited = false
+                            pinkEnteredDeepAfterIdentification = false
                         }
                     } else {
                         // Missed execution: expire this 15M OB and keep
@@ -3396,6 +3420,7 @@ if (currentPercent > position.trailingPeakPercent) {
                         revisitCandidate = null
                         revisitAfterEpoch = 0L
                         pinkRevisited = false
+                        pinkEnteredDeepAfterIdentification = false
                     }
                 }
             }
@@ -3409,6 +3434,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 candidate = candle
                 candidateIdentifiedEpoch = candleEnd
                 structureExtreme = if (ob.direction == "RISE") candle.high else candle.low
+                pinkEnteredDeepAfterIdentification = false
             } else if (candidate != null) {
                 structureExtreme = if (ob.direction == "RISE") {
                     maxOf(structureExtreme, candle.high)
