@@ -1813,20 +1813,19 @@ render()
                 setPadding(0, dp(6), 0, dp(2))
             })
 
+            // Stage 6 is execution only. Pink instruction belongs at
+            // stage 4, waiting close beyond pink belongs at stage 5.
             val executionText = when {
                 ob != null && ob.firstExecutionEpoch > 0L ->
                     "EXECUTED · 3 x ${if (directionWord == "BULLISH") "RISE" else "FALL"} 1% · 3H"
                 executionReady(ob) && !autoTradingEnabled ->
-                    "15M CLOSED BEYOND PINK · EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
+                    "EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) ->
-                    "15M CLOSED BEYOND PINK · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
-                executionMissed(ob) -> "15M CLOSED BEYOND PINK · EXECUTION MISSED · RELEASED"
-                hasM15Ob(ob) -> "PINK IDENTIFIED · WAITING 15M CLOSE BEYOND PINK"
-                pinkExpired(ob) -> "PINK EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED"
-                ob != null && obMitigated(ob) && nowSec >= h1TouchEnd(ob) ->
-                    "1H OB MITIGATED · WAITING PINK IDENTIFICATION"
-                ob != null && obMitigated(ob) ->
-                    "1H OB MITIGATED · WAITING MITIGATED H1 EXPIRY FOR PINK"
+                    "EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
+                executionMissed(ob) -> "EXECUTION MISSED · RELEASED"
+                hasM15Ob(ob) -> "WAITING 15M CHoCH"
+                pinkExpired(ob) -> "BUILDING RELEASED"
+                ob != null && obMitigated(ob) -> "WAITING PREVIOUS STAGES"
                 else -> "WAITING"
             }
             val dirWord = directionWord
