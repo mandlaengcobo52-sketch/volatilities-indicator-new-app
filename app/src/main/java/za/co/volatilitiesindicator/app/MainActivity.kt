@@ -79,6 +79,7 @@ class MainActivity : Activity() {
     private val h1BosLevel = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
     private val h1BosTime = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val livePriceViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
+    private val indexTitleViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val auditViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val decisionViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val qualificationViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
@@ -1373,6 +1374,7 @@ render()
         body.addView(space(8))
 
         livePriceViews.clear()
+        indexTitleViews.clear()
         auditViews.clear()
         decisionViews.clear()
         qualificationViews.clear()
@@ -1385,7 +1387,9 @@ render()
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            topRow.addView(text(displayIndexName(symbol), 15f, indexColor(symbol), true), LinearLayout.LayoutParams(0, -2, 1f))
+            val titleView = text(displayIndexName(symbol), 15f, indexColor(symbol), true)
+            indexTitleViews[symbol] = titleView
+            topRow.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
             val priceView = text("--", 20f, blue, true)
             livePriceViews[symbol] = priceView
             topRow.addView(priceView)
@@ -1557,9 +1561,11 @@ render()
             ?.takeIf { !it.invalidated && !it.consumed }
         val bearOb = svc?.bearishOrderBlocks?.get(symbol)
             ?.takeIf { !it.invalidated && !it.consumed }
-        val runningPos = positions.values.firstOrNull {
+        val livePositions = svc?.positions?.values ?: positions.values
+        val runningPositions = livePositions.filter {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
+        val runningPos = runningPositions.firstOrNull()
 
         // Keep each pipeline internally consistent: when a primary OB exists,
         // show that OB's own sweep and CHoCH. Do not mix in a newer waiting
@@ -1582,8 +1588,13 @@ render()
         val bearChochEp = bearOb?.h1ChochEpoch?.takeIf { it > 0L }
             ?: (svc?.bearishChochTime?.get(symbol) ?: 0L)
 
-        val bullRunning = runningPos?.direction == "RISE"
-        val bearRunning = runningPos?.direction == "FALL"
+        // Executed and still running = blue. Closed = original colour.
+        // Both sides checked separately, not only first running trade.
+        val bullRunning = runningPositions.any { it.direction == "RISE" }
+        val bearRunning = runningPositions.any { it.direction == "FALL" }
+        indexTitleViews[symbol]?.setTextColor(
+            if (bullRunning || bearRunning) blue else indexColor(symbol)
+        )
 
         val nowSec = nowMs / 1000L
         fun h1TouchEnd(ob: OrderBlockState?): Long {
@@ -1710,8 +1721,9 @@ render()
         val bearBlocked = execution1BlockText(bearOb).isNotBlank()
         val signature = buildString {
             append(autoTradingEnabled).append('|')
-            append(runningPos?.localId).append('|').append(runningPos?.status).append('|')
-            append(runningPos?.direction).append('|').append(runningPos?.stake).append('|')
+            append(runningPositions.sortedBy { it.localId }
+                .joinToString(",") { "${it.localId}:${it.status}:${it.direction}" })
+                .append('|')
             append(obSignature(bullOb)).append('|').append(obSignature(bearOb)).append('|')
             append(bullSweepLvl).append(',').append(bullSweepEp).append(',')
             append(bullChochLvl).append(',').append(bullChochEp).append('|')
@@ -1785,9 +1797,12 @@ render()
 
         val decView = decisionViews[symbol]
         decView?.text = masterDecision
-        decView?.setTextColor(
-            if (atStage5(bullOb) || atStage5(bearOb)) pink else green
-        )
+        decView?.setTextColor(when {
+            (bullRunning || bearRunning) &&
+                masterDecision.contains("EXECUTED") -> blue
+            atStage5(bullOb) || atStage5(bearOb) -> pink
+            else -> green
+        })
 
         qualificationViews[symbol]?.text =
             "MODE: REVERSAL + CONTINUATION · LATEST OB · RISE/FALL ONLY · 3 x 3% · 12H · NO TRADE/BUILDING LIMIT"
@@ -1840,7 +1855,7 @@ render()
                 "4. 15M OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (s3) "WAITING MITIGATED H1 EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
                 "5. 15M CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK" else "WAITING PINK"}" to s5,
                 "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · 3 x $riseFallWord 3% · 12H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
-                "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "STAKE 1 +30%→+20% · STAKE 2 +40%→+30% · STAKE 3 +50%→+40% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
+                "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "COMBINED 3 STAKES TO 100% OF 1 STAKE · PEAK +100% PROTECTS +90% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
             )
 
             stageLines.forEach { (txt, done) ->
@@ -2321,8 +2336,10 @@ render()
                     // duration, so old 1% 3H trades are not relabelled
                     // as new 3% 12H trades.
                     val stakePct = if (dailyCapital > 0.0) {
-                        ((p.initialStake.takeIf { it > 0.0 } ?: p.stake) /
-                            dailyCapital * 100.0).toInt()
+                        kotlin.math.round(
+                            (p.initialStake.takeIf { it > 0.0 } ?: p.stake) /
+                                dailyCapital * 100.0
+                        ).toInt().coerceAtLeast(1)
                     } else 3
                     val durHours = ((p.durationSeconds.takeIf { it > 0L }
                         ?: (p.expiryEpoch - p.executionEpoch).takeIf { it > 0L }
@@ -2517,7 +2534,11 @@ render()
                 "Syncing..."
             }
             tradeTimeViews[p.localId]?.text = buildString {
-                appendLine("Contract Type: ${p.contractType.ifBlank { if (p.direction == "RISE") "CALL" else if (p.direction == "FALL") "PUT" else p.direction }}")
+                appendLine("Contract Type: ${when {
+                            p.direction == "RISE" || p.contractType == "CALL" -> "RISE"
+                            p.direction == "FALL" || p.contractType == "PUT" -> "FALL"
+                            else -> p.contractType.ifBlank { p.direction }
+                        }}")
                 appendLine("Duration: $durationStr")
                 appendLine("Execution Time: ${if (execEp > 0L) formatDateTime(execEp) else "Syncing..."}")
                 appendLine("Expiry Time: ${if (expEp > 0L) formatDateTime(expEp) else "Syncing..."}")
