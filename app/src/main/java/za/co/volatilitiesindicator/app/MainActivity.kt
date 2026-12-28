@@ -2015,14 +2015,13 @@ render()
                 box.addView(TextView(this).apply {
                     text = txt
                     textSize = 10.5f
-                    typeface = if (done || txt.contains("PINK")) {
+                    typeface = if (done) {
                         Typeface.DEFAULT_BOLD
                     } else {
                         Typeface.DEFAULT
                     }
                     setTextColor(
-                        if (txt.contains("PINK")) pink
-                        else if (done) (if (isRunningSide) blue else accentColor)
+                        if (done) (if (isRunningSide) blue else accentColor)
                         else cyan
                     )
                     setPadding(dp(6), dp(1), 0, dp(1))
