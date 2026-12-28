@@ -2778,6 +2778,8 @@ if (currentPercent > position.trailingPeakPercent) {
     ): Boolean {
         if (ob.firstExecutionEpoch > 0L) return true
         if (!hasQualifiedFvg(ob)) return false
+        val earliestClosedEpoch = closedCandles.minOfOrNull { it.epoch } ?: return false
+        if (ob.fvgEpoch < earliestClosedEpoch) return true
         val byEpoch = closedCandles.associateBy { it.epoch }
         val prev = byEpoch[ob.fvgEpoch - 14400L] ?: return false
         val mid = byEpoch[ob.fvgEpoch] ?: return false
@@ -2847,7 +2849,7 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.h1SweepEpoch > 0L && ob.h1ChochEpoch > ob.h1SweepEpoch &&
             ob.identifiedEpoch >= ob.h1ChochEpoch &&
             ((ob.firstExecutionEpoch > 0L && nowSec <= firstExpiryEpoch(ob)) ||
-                nowSec - ob.identifiedEpoch in 0L..activeSetupWindowSec)
+                ob.identifiedEpoch <= nowSec)
     }
 
     // Pink is identified on expiry of the mitigated H1 candle.
@@ -3136,8 +3138,15 @@ if (currentPercent > position.trailingPeakPercent) {
         val inMitigatedH4 = closed.filter {
             it.epoch >= h1End - 14400L && it.epoch < h1End
         }
-        val chosen = inMitigatedH4.lastOrNull { opposing(it) } ?: return false
-        val candidateIdentifiedEpoch = h1End
+        val chosenCandle = inMitigatedH4.lastOrNull { opposing(it) }
+        val chosenLow = chosenCandle?.low ?: ob.entryObLow.takeIf { it > 0.0 } ?: return false
+        val chosenHigh = chosenCandle?.high ?: ob.entryObHigh.takeIf { it > chosenLow } ?: return false
+        val chosenEpoch = chosenCandle?.epoch ?: ob.entryObEpoch.takeIf { it > 0L } ?: return false
+        val candidateIdentifiedEpoch = if (chosenCandle != null) {
+            h1End
+        } else {
+            ob.entryObIdentifiedEpoch.takeIf { it > 0L } ?: h1End
+        }
 
         // Step 5: the SAME completed 1H candle must tap pink and
         // close beyond pink, with directional body at least 50% of
@@ -3145,11 +3154,11 @@ if (currentPercent > position.trailingPeakPercent) {
         var confirmation: DerivApiClient.Candle? = null
         for (candle in closed) {
             if (candle.epoch < h1End) continue
-            if (!candleTouchesZone(candle, chosen.low, chosen.high)) continue
+            if (!candleTouchesZone(candle, chosenLow, chosenHigh)) continue
             val closeBeyond = if (ob.direction == "RISE") {
-                candle.close > chosen.high
+                candle.close > chosenHigh
             } else {
-                candle.close < chosen.low
+                candle.close < chosenLow
             }
             val range = candle.high - candle.low
             val body = kotlin.math.abs(candle.close - candle.open)
@@ -3173,9 +3182,9 @@ if (currentPercent > position.trailingPeakPercent) {
         }
         val confirmationEpoch = confirmation?.let { it.epoch + 3600L } ?: 0L
 
-        val changed = ob.entryObLow != chosen.low ||
-            ob.entryObHigh != chosen.high ||
-            ob.entryObEpoch != chosen.epoch ||
+        val changed = ob.entryObLow != chosenLow ||
+            ob.entryObHigh != chosenHigh ||
+            ob.entryObEpoch != chosenEpoch ||
             ob.entryObIdentifiedEpoch != candidateIdentifiedEpoch ||
             ob.m15ObTouched != (confirmation != null) ||
             ob.m15ObTouchEpoch != (confirmation?.epoch ?: 0L) ||
@@ -3187,9 +3196,9 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.execution1BlockReason.isNotBlank()
         if (!changed) return false
 
-        ob.entryObLow = chosen.low
-        ob.entryObHigh = chosen.high
-        ob.entryObEpoch = chosen.epoch
+        ob.entryObLow = chosenLow
+        ob.entryObHigh = chosenHigh
+        ob.entryObEpoch = chosenEpoch
         ob.entryObIdentifiedEpoch = candidateIdentifiedEpoch
         ob.m15ObTouched = confirmation != null
         ob.m15ObTouchEpoch = confirmation?.epoch ?: 0L
@@ -3800,6 +3809,7 @@ if (currentPercent > position.trailingPeakPercent) {
         // that 4H closed, while price continued without pink. Only
         // clear when a closed 4H proves it false, or it is too old
         // to still be inside the forming 4H.
+        val earliestClosedH4Epoch = allClosed.firstOrNull()?.epoch ?: Long.MAX_VALUE
         val lastClosedH4End = allClosed.lastOrNull()?.let { it.epoch + 14400L } ?: 0L
         fun inFormingH4(epoch: Long): Boolean =
             epoch >= lastClosedH4End && epoch <= nowSec && nowSec - epoch < 14400L
@@ -3810,7 +3820,8 @@ if (currentPercent > position.trailingPeakPercent) {
         if (ob.touched) {
             val proof = containingH4(ob.touchedEpoch)
             if (ob.touchedEpoch < mitigationStart ||
-                (proof == null && !inFormingH4(ob.touchedEpoch)) ||
+                (proof == null && !inFormingH4(ob.touchedEpoch) &&
+                    ob.touchedEpoch >= earliestClosedH4Epoch) ||
                 (proof != null && !candleTouchesZone(proof, ob.low, ob.high))
             ) {
                 clearObMitigationEpisode(ob)
@@ -3820,7 +3831,8 @@ if (currentPercent > position.trailingPeakPercent) {
         if (ob.fvgMitigatedEpoch > 0L) {
             val proof = containingH4(ob.fvgMitigatedEpoch)
             if (ob.fvgMitigatedEpoch < mitigationStart ||
-                (proof == null && !inFormingH4(ob.fvgMitigatedEpoch)) ||
+                (proof == null && !inFormingH4(ob.fvgMitigatedEpoch) &&
+                    ob.fvgMitigatedEpoch >= earliestClosedH4Epoch) ||
                 (proof != null && !candleBalancesFvg(ob, proof))
             ) {
                 clearFvgBalanceEpisode(ob)
@@ -4270,7 +4282,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 val currentClose = closed.last().close
                 var best: OrderBlockState? = null
                 var bestExtreme = if (direction == "RISE") Double.MAX_VALUE else -Double.MAX_VALUE
-                val firstIndex = maxOf(2, closed.size - 180)
+                val firstIndex = 2
                 for (j in firstIndex until closed.size - 2) {
                     val candidate = closed[j]
                     val opposing = if (direction == "FALL") {
@@ -4303,7 +4315,7 @@ if (currentPercent > position.trailingPeakPercent) {
                         candidate.low, candidate.high, candidate.epoch
                     ) ?: continue
                     val identifiedEpoch = fvg.third + 14400L
-                    if (nowSec - identifiedEpoch !in 0L..activeSetupWindowSec) continue
+                    if (identifiedEpoch > nowSec) continue
                     val formationEnd = maxOf(
                         candidate.epoch + 14400L,
                         fvg.third + 2L * 14400L
@@ -4317,12 +4329,6 @@ if (currentPercent > position.trailingPeakPercent) {
                             }
                     }
                     if (closedThrough) continue
-                    val oldTouch = closed.any { candle ->
-                        candle.epoch >= formationEnd &&
-                            candle.epoch < closed.last().epoch &&
-                            candleTouchesZone(candle, candidate.low, candidate.high)
-                    }
-                    if (oldTouch) continue
                     val extreme = if (direction == "RISE") candidate.low else candidate.high
                     val better = if (direction == "RISE") {
                         extreme < bestExtreme
@@ -4391,24 +4397,14 @@ if (currentPercent > position.trailingPeakPercent) {
                         if (existing.direction == "RISE") candle.close < existing.low
                         else candle.close > existing.high
                 }
-                when {
-                    closedThrough -> {
-                        existing.invalidated = true
-                        invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
-                        reportInvalidation(
-                            symbol,
-                            "$dirWord 4H OB ${existing.low}-${existing.high}",
-                            "4H candle closed through the order block"
-                        )
-                    }
-                    nowSec - existing.identifiedEpoch > activeSetupWindowSec -> {
-                        existing.invalidated = true
-                        reportInvalidation(
-                            symbol,
-                            "$dirWord 4H OB ${existing.low}-${existing.high}",
-                            "Order Block expired after 30 days without execution"
-                        )
-                    }
+                if (closedThrough) {
+                    existing.invalidated = true
+                    invalidatedSweepEpochs["$symbol|${existing.direction}"] = existing.h1SweepEpoch
+                    reportInvalidation(
+                        symbol,
+                        "$dirWord 4H OB ${existing.low}-${existing.high}",
+                        "4H candle closed through the order block"
+                    )
                 }
             }
 
@@ -4425,8 +4421,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     (nowSec - sweep.sweepEpoch in 0L..activeSetupWindowSec) ||
                         rebuiltObs.any {
                             it.direction == sweep.direction &&
-                                it.h1SweepEpoch == sweep.sweepEpoch &&
-                                it.firstExecutionEpoch > 0L
+                                it.h1SweepEpoch == sweep.sweepEpoch
                         }
                 }
                 .distinctBy { "${it.direction}|${it.sweepEpoch}" }
