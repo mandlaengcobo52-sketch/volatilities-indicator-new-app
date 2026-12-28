@@ -2478,6 +2478,16 @@ if (currentPercent > position.trailingPeakPercent) {
             return
         }
 
+        // Floor already missed and now at a loss: do not force a loss
+        // close. If profit returns above zero below the floor, floorExit
+        // fires again and banks that profit at market.
+        if (currentPercent <= 0.0) {
+            position.basketClosePending = false
+            position.basketCloseAtMarket = false
+            savePositions()
+            return
+        }
+
         // Floor triggered: close at market immediately. No minimum
         // payout that Deriv can reject while price falls through floor.
         requestPositionClose(position, 0.0)
