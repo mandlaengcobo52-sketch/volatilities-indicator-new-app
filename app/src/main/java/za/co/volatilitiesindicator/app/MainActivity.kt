@@ -1652,8 +1652,14 @@ render()
         }
         // Mirror of the service Execution 1 filters, for audit display.
         // Execution 2 is not checked here.
+        fun waitingPinkRevisit(ob: OrderBlockState?): Boolean =
+            ob != null && ob.firstExecutionEpoch <= 0L &&
+                ob.m15ConfirmationEpoch <= 0L &&
+                ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
+                ob.execution1BlockReason.contains("FILTER 1")
         fun execution1BlockText(ob: OrderBlockState?): String {
             if (ob == null || ob.firstExecutionEpoch > 0L) return ""
+            if (waitingPinkRevisit(ob)) return ""
             fun fmt(value: Double): String = String.format(Locale.US, "%.4f", value)
             val startEpoch = if (ob.touched && ob.fvgMitigatedEpoch > 0L) {
                 maxOf(ob.touchedEpoch, ob.fvgMitigatedEpoch)
@@ -1661,6 +1667,7 @@ render()
             if (ob.m15ConfirmationEpoch > 0L) {
                 val reasons = mutableListOf<String>()
                 if (startEpoch > 0L &&
+                    ob.pinkRevisitConfirmationEpoch != ob.m15ConfirmationEpoch &&
                     ob.m15ConfirmationEpoch > startEpoch + 3L * 3600L
                 ) {
                     val ageHours =
@@ -1784,6 +1791,8 @@ render()
                     "7. $dirWord RETEST TO STOP LOSSES WAITING"
                 executionReady(ob) ->
                     "6. $dirWord EXECUTION 1 READY · TOUCH 3% · UNTIL ${formatDateTime(executionDeadline(ob))}"
+                waitingPinkRevisit(ob) ->
+                    "6. $dirWord EXECUTION 1 WAITING PINK REVISIT · CLOSE BEYOND PINK"
                 executionMissed(ob) ->
                     "5. $dirWord FIRST 15M CHoCH CONFIRMED · EXECUTION 1 MISSED · RELEASED"
                 blockText.isNotBlank() ->
@@ -1810,6 +1819,7 @@ render()
             ob.entryObEpoch, ob.entryObIdentifiedEpoch, ob.m15ObTouched,
             ob.m15ObTouchEpoch, ob.m15ObRearmRequired, ob.h1ObRearmRequired,
             ob.m15ConfirmationEpoch, ob.m15ConfirmationClose,
+            ob.pinkRevisitConfirmationEpoch,
             ob.execution1BlockReason, ob.execution1BlockEpoch,
             ob.execution1BlockClose, ob.execution1BlockPinkIdentifiedEpoch,
             ob.m15ExpiredIdentifiedEpoch,
@@ -1955,6 +1965,8 @@ render()
                 executionReady(ob) ->
                     "15M CLOSED BEYOND PINK · EXECUTION 1 READY UNTIL ${formatDateTime(executionDeadline(ob))}"
                 executionMissed(ob) -> "15M CLOSED BEYOND PINK · EXECUTION 1 MISSED · RELEASED"
+                waitingPinkRevisit(ob) ->
+                    "WAITING PINK REVISIT · CLOSE BEYOND PINK ${formatPrice(symbol, ob!!.entryObLow)}-${formatPrice(symbol, ob!!.entryObHigh)}"
                 ob != null && execution1BlockText(ob).isNotBlank() ->
                     "BLOCKED · ${execution1BlockText(ob)}"
                 hasM15Ob(ob) -> "PINK FORMED · WAITING 15M CLOSE BEYOND PINK"
@@ -1974,6 +1986,7 @@ render()
                 "5. FIRST 15M CHoCH [${if (s5) "✓" else " "}] ${when {
                     ob == null -> "WAITING"
                     ob.m15ConfirmationEpoch > 0L -> "CONFIRMED · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} · CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}"
+                    waitingPinkRevisit(ob) -> "CHoCH CLOSE ${formatPrice(symbol, ob.execution1BlockClose)} @ ${formatDateTime(ob.execution1BlockEpoch)} · WAITING PINK REVISIT · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)}"
                     ob.execution1BlockEpoch > 0L -> "CHoCH CLOSE ${formatPrice(symbol, ob.execution1BlockClose)} @ ${formatDateTime(ob.execution1BlockEpoch)} · FILTER BLOCKED${if (ob.entryObLow > 0.0) " · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)}" else ""}"
                     hasM15Ob(ob) -> "NOT CONFIRMED · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} FORMED"
                     obMitigated(ob) && fvgBalanced(ob) && ob.h1ValidCloseEpoch > 0L -> "WAITING PINK TO FORM"
