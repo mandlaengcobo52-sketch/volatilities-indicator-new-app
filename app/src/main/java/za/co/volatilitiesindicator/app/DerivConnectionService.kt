@@ -2375,22 +2375,10 @@ if (currentPercent > position.trailingPeakPercent) {
             // expiry. Recovery above the full floor also clears it and
             // makes protection live again.
             position.trailingStopPercent = maxOf(oldStopPercent, calculatedStopPercent)
-            if (position.trailingStopPercent > 0.0) {
-                val recoveryBankPercent = maxOf(15.0, position.trailingStopPercent * 0.5)
-                if (!wasActivated && currentPercent <= 0.0 &&
-                    currentPercent <= position.trailingStopPercent
-                ) {
-                    position.trailingFloorMissed = true
-                } else if (position.trailingFloorMissed &&
-                    currentPercent >= recoveryBankPercent
-                ) {
-                    position.trailingFloorMissed = false
-                }
-            }
+            position.trailingFloorMissed = false
         }
 
         val hardExit = !position.role.startsWith("RISE_FALL_") && peakPercent >= hardTpTriggerPct &&
-            !position.trailingFloorMissed &&
             (!isEndsOutside || position.profit > 0.0)
         if (hardExit) {
             position.trailingActivated = true
@@ -2398,7 +2386,6 @@ if (currentPercent > position.trailingPeakPercent) {
             position.trailingStopPercent = hardTpFloorPct
         }
         val floorExit = position.trailingActivated &&
-            !position.trailingFloorMissed &&
             (peakPercent >= trailingActivationPercent(position.role, isEndsOutside) ||
                 oldStopPercent > 0.0) &&
             position.trailingStopPercent > 0.0 &&
@@ -2482,19 +2469,6 @@ if (currentPercent > position.trailingPeakPercent) {
         // below +71.5% before the sell filled, the exit was cancelled,
         // recovery above +72% never came, and the contract expired at
         // -100%.
-        val floorAlreadyMissed = currentPercent < protectedFloorPercent &&
-            currentPercent <= 0.0
-        if (floorAlreadyMissed) {
-            position.trailingFloorMissed = true
-            position.basketClosePending = false
-            position.basketCloseAtMarket = false
-            position.trailingCloseRejected = false
-            position.trailingCloseAttempts = 0
-            position.lastSellError = ""
-            savePositions()
-            return
-        }
-
         if (!position.canSell) {
             savePositions()
             return
@@ -2504,16 +2478,9 @@ if (currentPercent > position.trailingPeakPercent) {
             return
         }
 
-        val useMarketFallback = position.trailingCloseRejected ||
-            position.trailingCloseAttempts + 1 >= 3 ||
-            position.trailingStopPercent <= 0.0 ||
-            currentPercent < protectedFloorPercent
-        val minimumPayout = if (useMarketFallback) {
-            0.0
-        } else {
-            roundStake(position.stake * (1.0 + (protectedFloorPercent / 100.0)))
-        }
-        requestPositionClose(position, minimumPayout)
+        // Floor triggered: close at market immediately. No minimum
+        // payout that Deriv can reject while price falls through floor.
+        requestPositionClose(position, 0.0)
     }
 
     fun closeRunningPosition(localId: String): Boolean {
