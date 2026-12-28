@@ -2513,6 +2513,8 @@ render()
                         } else {
                             "Leg 2+3 Basket Exit: PENDING · Closing both legs · Basket net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                         }
+                    } else if (p.role.startsWith("RISE_FALL_")) {
+                        "Combined Basket Exit: PENDING · Closing all 3 stakes · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
                     } else if (!p.canSell) {
                         "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
                     } else {
@@ -2521,6 +2523,14 @@ render()
                 } else if (p.basketClosePending) {
                     setTextColor(red)
                     text = "Profit Protection: EXIT TRIGGERED" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                } else if (p.role.startsWith("RISE_FALL_")) {
+                    if (p.basketTrailingActivated) {
+                        setTextColor(green)
+                        text = "Combined Basket Protection: ON · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}"
+                    } else {
+                        setTextColor(yellow)
+                        text = "Combined Basket Protection: ON · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Waiting combined peak +100% protects +90%"
+                    }
                 } else if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
                     if (p.basketTrailingActivated) {
                         setTextColor(green)
@@ -2574,7 +2584,7 @@ render()
             render()
         })
 sCard.addView(settingRow("Strategy Engine", "1 H4+H1 agree → 2 Latest 1H OB → 3 OB mitigation (other-side mitigation closes ALL open trades on index) → 4 Pink on mitigated H1 expiry → 5 Completed 15M CHoCH close beyond pink → 6 Execution 3 x Rise/Fall 1% · 3H · No trade/building limit") {})
-sCard.addView(settingRow("Profit Protection", "Separate per stake · Stake 1 peak +30% protects +20% · Stake 2 +40%→+30% · Stake 3 +50%→+40% · Then +10% steps") {})
+sCard.addView(settingRow("Profit Protection", "Combined 3 stakes towards 100% of 1 stake · Peak +100% protects +90% · +110% protects +100% · Then +10% steps") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
