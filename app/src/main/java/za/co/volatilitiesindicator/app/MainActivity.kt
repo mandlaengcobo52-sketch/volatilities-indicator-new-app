@@ -1556,7 +1556,7 @@ render()
         val currentH1 = svc?.currentH1Structure?.get(symbol) ?: ""
         // Both sides may appear and build up. An unmitigated OB on
         // one side must not hide or prohibit the other-side building.
-        // Step 1 still shows current H4 + H1 agreement separately.
+        // Step 1 is 4H structure direction only. H1 is entry timeframe.
         val bullOb = svc?.bullishOrderBlocks?.get(symbol)
             ?.takeIf { !it.invalidated && !it.consumed }
         val bearOb = svc?.bearishOrderBlocks?.get(symbol)
@@ -1620,9 +1620,9 @@ render()
 
         val nowSec = nowMs / 1000L
         fun h1TouchEnd(ob: OrderBlockState?): Long {
-            // Expiry of mitigated H1 candle.
+            // Expiry of mitigated 4H candle.
             return if (ob != null && ob.touched && ob.touchedEpoch > 0L) {
-                (ob.touchedEpoch / 3600L) * 3600L + 3600L
+                (ob.touchedEpoch / 14400L) * 14400L + 14400L
             } else 0L
         }
         fun containingH1(epoch: Long): DerivApiClient.Candle? {
@@ -1632,11 +1632,11 @@ render()
         }
         fun obMitigated(ob: OrderBlockState?): Boolean {
             return ob != null && ob.touched &&
-                ob.touchedEpoch >= ob.identifiedEpoch + 3600L
+                ob.touchedEpoch >= ob.identifiedEpoch + 14400L
         }
         fun fvgBalanced(ob: OrderBlockState?): Boolean {
             if (ob == null ||
-                ob.fvgMitigatedEpoch < ob.identifiedEpoch + 3600L
+                ob.fvgMitigatedEpoch < ob.identifiedEpoch + 14400L
             ) return false
             val proof = containingH1(ob.fvgMitigatedEpoch) ?: return false
             return if (ob.direction == "RISE") {
@@ -1650,7 +1650,7 @@ render()
             return ob != null && obMitigated(ob) &&
                 h1End > 0L && !ob.h1ObRearmRequired &&
                 ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                ob.entryObEpoch > 0L && ob.entryObEpoch < h1End &&
+                ob.entryObEpoch >= h1End - 14400L && ob.entryObEpoch < h1End &&
                 ob.entryObIdentifiedEpoch == h1End
         }
         fun executionDeadline(ob: OrderBlockState?): Long {
@@ -1688,14 +1688,14 @@ render()
             val closeBeyond = if (ob.direction == "RISE") {
                 ob.m15ConfirmationClose > ob.entryObHigh
             } else {
-                ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
+                ob.m15ConfirmationClose < ob.entryObLow
             }
             return ob.firstExecutionEpoch <= 0L && ob.m15ObTouched &&
                 execution1BlockText(ob).isBlank() &&
                 ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
                 closeBeyond &&
-                ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
-                ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
+                ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
+                ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
                 nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
         }
         fun atStage5(ob: OrderBlockState?): Boolean =
@@ -1710,12 +1710,12 @@ render()
                 executionReady(ob) ->
                     "6. $dirWord EXECUTION READY · 3 x $riseFallWord 3% · UNTIL ${formatDateTime(executionDeadline(ob))}"
                 hasM15Ob(ob) ->
-                    "5. $dirWord 15M CHoCH NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK"
+                    "5. $dirWord 1H CHoCH NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
                 obMitigated(ob) && nowSec >= h1TouchEnd(ob) ->
-                    "4. $dirWord 15M OB (PINK) WAITING IDENTIFICATION"
+                    "4. $dirWord 1H OB (PINK) WAITING IDENTIFICATION"
                 obMitigated(ob) ->
-                    "3. $dirWord 1H OB MITIGATED · WAITING MITIGATED H1 EXPIRY FOR PINK"
-                else -> "3. $dirWord 1H OB MITIGATION WAITING"
+                    "3. $dirWord 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
+                else -> "3. $dirWord 4H OB MITIGATION WAITING"
             }
         }
 
@@ -1783,7 +1783,7 @@ render()
         }
         lastIndexCardSignature[symbol] = signature
 
-        val bullS1 = currentH4 == "BULLISH" && currentH1 == "BULLISH"
+        val bullS1 = currentH4 == "BULLISH"
         val bullS2 = bullOb != null
         val bullS3 = obMitigated(bullOb)
         val bullS4 = hasM15Ob(bullOb)
@@ -1793,7 +1793,7 @@ render()
         val bullS8 = false
         val bullS9 = false
 
-        val bearS1 = currentH4 == "BEARISH" && currentH1 == "BEARISH"
+        val bearS1 = currentH4 == "BEARISH"
         val bearS2 = bearOb != null
         val bearS3 = obMitigated(bearOb)
         val bearS4 = hasM15Ob(bearOb)
@@ -1813,9 +1813,9 @@ render()
             bullOb != null -> stageText(bullOb)
             bearOb != null -> stageText(bearOb)
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
-            bullS1 -> "1. H4 $currentH4 + H1 $currentH1 AGREE BULLISH · WAITING 1H OB"
-            bearS1 -> "1. H4 $currentH4 + H1 $currentH1 AGREE BEARISH · WAITING 1H OB"
-            else -> "1. H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO AGREEMENT"
+            bullS1 -> "1. 4H BULLISH · WAITING EXTREME 4H OB + DISPLACEMENT FVG"
+            bearS1 -> "1. 4H BEARISH · WAITING EXTREME 4H OB + DISPLACEMENT FVG"
+            else -> "1. 4H ${currentH4.ifBlank { "--" }} · WAITING 4H DIRECTION"
         }
 
         val decView = decisionViews[symbol]
@@ -1828,7 +1828,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: REVERSAL + CONTINUATION · LATEST OB · RISE/FALL ONLY · 3 x 3% · 12H · NO TRADE/BUILDING LIMIT"
+            "MODE: EXTREME 4H OB + DISPLACEMENT FVG ONLY · 1H PINK ENTRY · RISE/FALL ONLY · 3 x 3% · 12H · NO TRADE/BUILDING LIMIT"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1865,18 +1865,18 @@ render()
                     "EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) ->
                     "EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
-                hasM15Ob(ob) -> "WAITING 15M CHoCH"
+                hasM15Ob(ob) -> "WAITING 1H CHoCH"
                 ob != null && obMitigated(ob) -> "WAITING PREVIOUS STAGES"
                 else -> "WAITING"
             }
             val dirWord = directionWord
             val riseFallWord = if (dirWord == "BULLISH") "RISE" else "FALL"
             val stageLines = listOf(
-                "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "H4 $currentH4 + H1 $currentH1 AGREE $dirWord" else "H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO $dirWord AGREEMENT"}" to s1,
-                "2. 1H ORDER BLOCK [${if (s2) "✓" else " "}] ${if (ob != null) "LATEST OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING 1H OB IDENTIFICATION" else "WAITING"}" to s2,
-                "3. 1H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED H1 EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND 1H OB" else "WAITING"}" to s3,
-                "4. 15M OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (s3) "WAITING MITIGATED H1 EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
-                "5. 15M CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK" else "WAITING PINK"}" to s5,
+                "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "4H $dirWord" else "4H ${currentH4.ifBlank { "--" }} · NO $dirWord DIRECTION"}" to s1,
+                "2. EXTREME 4H ORDER BLOCK [${if (s2) "✓" else " "}] ${if (ob != null) "EXTREME OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · DISPLACEMENT FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING EXTREME 4H OB + DISPLACEMENT FVG" else "WAITING"}" to s2,
+                "3. 4H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED 4H EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND 4H OB" else "WAITING"}" to s3,
+                "4. 1H OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (s3) "WAITING MITIGATED 4H EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
+                "5. 1H CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK" else "WAITING PINK"}" to s5,
                 "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · 3 x $riseFallWord 3% · 12H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
                 "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "COMBINED 3 STAKES TO 100% OF 1 STAKE · PEAK +100% PROTECTS +90% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
             )
@@ -2135,12 +2135,12 @@ render()
             fun chartContainingH1(epoch: Long): DerivApiClient.Candle? =
                 h1List?.firstOrNull { epoch in it.epoch until it.epoch + 3600L }
             fun chartObMitigated(ob: OrderBlockState): Boolean {
-                if (!ob.touched || ob.touchedEpoch < ob.identifiedEpoch + 3600L) return false
+                if (!ob.touched || ob.touchedEpoch < ob.identifiedEpoch + 14400L) return false
                 val proof = chartContainingH1(ob.touchedEpoch) ?: return false
                 return proof.high >= ob.low && proof.low <= ob.high
             }
             fun chartFvgBalanced(ob: OrderBlockState): Boolean {
-                if (ob.fvgMitigatedEpoch < ob.identifiedEpoch + 3600L) return false
+                if (ob.fvgMitigatedEpoch < ob.identifiedEpoch + 14400L) return false
                 val proof = chartContainingH1(ob.fvgMitigatedEpoch) ?: return false
                 return if (ob.direction == "RISE") {
                     proof.low <= ob.fvgLow
@@ -2150,11 +2150,11 @@ render()
             }
             val identifiedM15Obs = activeObs.filter { ob ->
                 val h1End = if (ob.touched && ob.touchedEpoch > 0L) {
-                    (ob.touchedEpoch / 3600L) * 3600L + 3600L
+                    (ob.touchedEpoch / 14400L) * 14400L + 14400L
                 } else 0L
                 ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
                     ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                    ob.entryObEpoch > 0L && ob.entryObEpoch < h1End &&
+                    ob.entryObEpoch >= h1End - 14400L && ob.entryObEpoch < h1End &&
                     ob.entryObIdentifiedEpoch == h1End
             }
 
@@ -2221,13 +2221,13 @@ render()
             }
 
             // ONLY markings on the chart:
-            // 1. 1H Bullish OB - Green box, when identified.
-            // 2. 1H Bearish OB - Red box, when identified.
+            // 1. 4H Bullish OB - Green box, when identified.
+            // 2. 4H Bearish OB - Red box, when identified.
             // 3. FVG - Blue box, when identified. Bullish and bearish
             //    FVG are both blue, drawn like the OB box from the
             //    FVG candle extending right. No words on the chart.
-            // 4. 15M Bullish OB - Pink box, when identified.
-            // 5. 15M Bearish OB - Pink box, when identified.
+            // 4. 1H Bullish OB - Pink box, when identified.
+            // 5. 1H Bearish OB - Pink box, when identified.
             activeObs.forEach { zone ->
                 epochStartX(zone.originEpoch)?.let { obStartX ->
                     val obTopY = priceToY(zone.high)
@@ -2664,7 +2664,7 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 H4+H1 agree → 2 Latest 1H OB → 3 OB mitigation (other-side mitigation closes ALL open trades on index) → 4 Pink on mitigated H1 expiry → 5 Completed 15M CHoCH close beyond pink → 6 Execution 3 x Rise/Fall 3% · 12H · No trade/building limit") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction → 2 Extreme 4H OB + displacement FVG only → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 3 x Rise/Fall 3% · 12H · No trade/building limit") {})
 sCard.addView(settingRow("Profit Protection", "Combined 3 stakes towards 100% of 1 stake · Peak +100% protects +90% · +110% protects +100% · Then +10% steps") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
