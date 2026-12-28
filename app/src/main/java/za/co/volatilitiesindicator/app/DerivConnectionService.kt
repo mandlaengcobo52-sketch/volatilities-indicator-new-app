@@ -169,7 +169,6 @@ class DerivConnectionService : Service() {
     val orderBlockPool get() = activeOrderBlocksByIndex
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val h1ObWindowSec = 8L * 3600L
-    private val m15ObWindowSec = 6L * 3600L
     private val executionDurationSec = 3L * 3600L
     // The 6H window is for the 15M CHoCH to confirm after the 15M OB is
     // identified. Execution then has only a 15-minute recovery grace,
@@ -909,14 +908,8 @@ class DerivConnectionService : Service() {
                         "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
                         "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 1%"
-                    ob != null && m15ExecutionMissed(ob, nowSec) ->
-                        "5. 15M CHoCH: COMPLETED · EXECUTION MISSED · RELEASED"
                     ob != null && hasValidM15OrderBlock(ob) ->
-                        "5. 15M CHoCH: NOT COMPLETED · PINK IDENTIFIED"
-                    ob != null && ob.touched &&
-                        ob.m15ExpiredIdentifiedEpoch >= h1TouchCandleEndEpoch(ob) &&
-                        h1TouchCandleEndEpoch(ob) > 0L ->
-                        "4. 15M OB (PINK): EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED"
+                        "5. 15M CHoCH: NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK"
                     ob != null && ob.touched && nowSec >= h1TouchCandleEndEpoch(ob) ->
                         "4. 15M OB (PINK): WAITING IDENTIFICATION"
                     ob != null && ob.touched ->
@@ -2829,19 +2822,12 @@ if (currentPercent > position.trailingPeakPercent) {
 
     private fun execution1LiveBlockReason(symbol: String, ob: OrderBlockState, nowSec: Long): String = ""
 
-    private fun m15ExecutionDeadlineEpoch(ob: OrderBlockState): Long {
-        val chochDeadline = ob.entryObIdentifiedEpoch + m15ObWindowSec
-        return if (ob.m15ConfirmationEpoch > 0L) {
-            minOf(chochDeadline, ob.m15ConfirmationEpoch + m15ExecutionGraceSec)
-        } else {
-            chochDeadline
-        }
-    }
+    private fun m15ExecutionDeadlineEpoch(ob: OrderBlockState): Long =
+        if (ob.m15ConfirmationEpoch > 0L) {
+            ob.m15ConfirmationEpoch + m15ExecutionGraceSec
+        } else 0L
 
-    private fun m15ExecutionMissed(ob: OrderBlockState, nowSec: Long): Boolean =
-        ob.firstExecutionEpoch <= 0L && hasValidM15OrderBlock(ob) &&
-            ob.m15ConfirmationEpoch > 0L &&
-            nowSec > m15ExecutionDeadlineEpoch(ob)
+    private fun m15ExecutionMissed(ob: OrderBlockState, nowSec: Long): Boolean = false
 
     private fun firstExpiryEpoch(ob: OrderBlockState): Long = when {
         ob.firstExpiryEpoch > 0L -> ob.firstExpiryEpoch
@@ -2933,7 +2919,6 @@ if (currentPercent > position.trailingPeakPercent) {
     }
 
     private fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
-        val windowEnd = ob.entryObIdentifiedEpoch + m15ObWindowSec
         val closeBeyond = if (ob.direction == "RISE") {
             ob.m15ConfirmationClose > ob.entryObHigh
         } else {
@@ -2945,7 +2930,6 @@ if (currentPercent > position.trailingPeakPercent) {
             closeBeyond &&
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 900L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 900L &&
-            ob.m15ConfirmationEpoch <= windowEnd &&
             nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
     }
 
@@ -2966,13 +2950,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 1% · 3H"
             m15ExecutionReady(ob, nowSec) ->
                 "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · 3 x $riseFallWord 1%"
-            m15ExecutionMissed(ob, nowSec) ->
-                "5. 15M CHoCH: COMPLETED · EXECUTION MISSED · RELEASED"
             hasValidM15OrderBlock(ob) ->
-                "5. 15M CHoCH: NOT COMPLETED · PINK IDENTIFIED"
-            ob.touched && h1TouchCandleEndEpoch(ob) > 0L &&
-                ob.m15ExpiredIdentifiedEpoch >= h1TouchCandleEndEpoch(ob) ->
-                "4. 15M OB (PINK): EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED"
+                "5. 15M CHoCH: NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK"
             ob.touched && System.currentTimeMillis() / 1000L >= h1TouchCandleEndEpoch(ob) ->
                 "4. 15M OB (PINK): WAITING IDENTIFICATION"
             ob.touched ->
@@ -3032,15 +3011,6 @@ if (currentPercent > position.trailingPeakPercent) {
         // candle, preferring one touching the 1H OB / FVG. Pink does not
         // move, is not replaced by later candles, and is not identified
         // hours or days after expiry.
-        if (ob.m15ExpiredIdentifiedEpoch >= h1End) {
-            val hadM15State = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
-                ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
-                ob.m15ConfirmationEpoch > 0L
-            if (!hadM15State) return false
-            clearM15OrderBlock(ob)
-            return true
-        }
-
         val closed = candles.sortedBy { it.epoch }
             .filter { it.epoch + 900L <= nowSec }
         if (closed.isEmpty()) return false
@@ -3070,9 +3040,6 @@ if (currentPercent > position.trailingPeakPercent) {
         var confirmation: DerivApiClient.Candle? = null
         for (candle in closed) {
             if (candle.epoch < h1End) continue
-            if (candle.epoch + 900L >
-                candidateIdentifiedEpoch + m15ObWindowSec
-            ) break
             if (candleTouchesZone(candle, chosen.low, chosen.high)) {
                 pinkTapped = true
             }
@@ -3083,34 +3050,16 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             if (pinkTapped && closeBeyondPink) {
                 confirmation = candle
-                break
             }
         }
-
+        // Pink does not expire. An old CHoCH close only means wait for
+        // the next completed 15M close beyond pink.
+        if (confirmation != null &&
+            nowSec > confirmation.epoch + 900L + m15ExecutionGraceSec
+        ) {
+            confirmation = null
+        }
         val confirmationEpoch = confirmation?.let { it.epoch + 900L } ?: 0L
-        val executionDeadline = if (confirmation != null) {
-            minOf(
-                candidateIdentifiedEpoch + m15ObWindowSec,
-                confirmationEpoch + m15ExecutionGraceSec
-            )
-        } else {
-            candidateIdentifiedEpoch + m15ObWindowSec
-        }
-        if (nowSec > executionDeadline) {
-            // Pink window / execution grace missed. Do not identify a
-            // new pink for this same mitigated H1 candle.
-            val hadM15State = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
-                ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
-                ob.m15ConfirmationEpoch > 0L
-            clearM15OrderBlock(ob)
-            ob.m15ExpiredIdentifiedEpoch = h1End
-            ob.execution1BlockReason = ""
-            ob.execution1BlockEpoch = 0L
-            ob.execution1BlockClose = 0.0
-            ob.execution1BlockPinkIdentifiedEpoch = 0L
-            ob.pinkRevisitConfirmationEpoch = 0L
-            return true || hadM15State
-        }
 
         val changed = ob.entryObLow != chosen.low ||
             ob.entryObHigh != chosen.high ||
@@ -3122,6 +3071,7 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ConfirmationEpoch != confirmationEpoch ||
             ob.m15ConfirmationClose != (confirmation?.close ?: 0.0) ||
             ob.pinkRevisitConfirmationEpoch != 0L ||
+            ob.m15ExpiredIdentifiedEpoch != 0L ||
             ob.execution1BlockReason.isNotBlank()
         if (!changed) return false
 
@@ -3136,6 +3086,7 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.m15ConfirmationEpoch = confirmationEpoch
         ob.m15ConfirmationClose = confirmation?.close ?: 0.0
         ob.pinkRevisitConfirmationEpoch = 0L
+        ob.m15ExpiredIdentifiedEpoch = 0L
         ob.execution1BlockReason = ""
         ob.execution1BlockEpoch = 0L
         ob.execution1BlockClose = 0.0
@@ -3150,55 +3101,8 @@ if (currentPercent > position.trailingPeakPercent) {
         quote: Double,
         nowSec: Long
     ): Boolean {
-        var changed = false
-
-        // 15M OB window: CHoCH must confirm within 3 hours after the 15M
-        // OB was identified, and execution must follow within 15 minutes
-        // after confirmation. A missed confirmation is cleared and the
-        // expired 15M OB is remembered so it is not selected again.
-        if (m15ExecutionMissed(ob, nowSec)) {
-            val confirmationEpoch = ob.m15ConfirmationEpoch
-            val executionDeadline = m15ExecutionDeadlineEpoch(ob)
-            val direction = ob.direction
-            val identifiedEpoch = ob.entryObIdentifiedEpoch
-            val alreadyExecuted = positions.values.any {
-                it.symbol == symbol && it.direction == direction && it.role == "ORIGINAL" &&
-                    it.entryChochCloseEpoch == ob.m15ObTouchEpoch &&
-                    it.executionEpoch >= confirmationEpoch
-            } || consumedEngineSignals.any {
-                it.startsWith("$symbol|$direction|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|") &&
-                    it.endsWith("|$confirmationEpoch")
-                            }
-            val wasPrimary = primaryOrderBlock(
-                symbol,
-                activeOrderBlocksByIndex[symbol].orEmpty(),
-                direction,
-                nowSec
-            ) === ob
-            clearM15OrderBlock(ob, rememberExpired = true)
-            changed = true
-         if (wasPrimary && !alreadyExecuted) {
-                reportMissedExecution(
-                    symbol,
-                    direction,
-                    identifiedEpoch,
-                    confirmationEpoch,
-                    executionDeadline,
-                    nowSec
-                )
-            }
-        } else if (hasValidM15OrderBlock(ob) &&
-            nowSec > ob.entryObIdentifiedEpoch + m15ObWindowSec
-        ) {
-            clearM15OrderBlock(ob, rememberExpired = true)
-            changed = true
-        }
-
-        // FVG balance, 1H OB mitigation and H1 valid close are proved
-        // steps. They are not cleared because pink did not form within
-        // 8 hours, and a later retouch does not send the setup back to
-        // waiting FVG full balance after price already balanced it.
-        return changed
+        // Pink does not expire and building is not released for time.
+        return false
     }
 
     private fun updateObStatus(symbol: String) {
