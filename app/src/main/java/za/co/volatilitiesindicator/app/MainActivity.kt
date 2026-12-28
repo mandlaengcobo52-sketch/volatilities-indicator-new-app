@@ -2317,9 +2317,19 @@ render()
                 stakes.forEach { p ->
                     pc.addView(space(8))
                     pc.addView(divider())
+                    // Label shows this trade's actual stake % and
+                    // duration, so old 1% 3H trades are not relabelled
+                    // as new 3% 12H trades.
+                    val stakePct = if (dailyCapital > 0.0) {
+                        ((p.initialStake.takeIf { it > 0.0 } ?: p.stake) /
+                            dailyCapital * 100.0).toInt()
+                    } else 3
+                    val durHours = ((p.durationSeconds.takeIf { it > 0L }
+                        ?: (p.expiryEpoch - p.executionEpoch).takeIf { it > 0L }
+                        ?: 43200L) / 3600L).toInt()
                     pc.addView(text(
                         if (p.role.startsWith("RISE_FALL_"))
-                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3 · 3% · 12H" +
+                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3 · $stakePct% · ${durHours}H" +
                                 if (p.status == "CLOSED") " · CLOSED" else ""
                         else p.role,
                         13f, cyan, true
