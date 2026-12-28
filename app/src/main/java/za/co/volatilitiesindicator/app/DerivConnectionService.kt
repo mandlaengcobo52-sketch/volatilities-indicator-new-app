@@ -13,13 +13,19 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.round
 
-class DerivConnectionService : Service(), DerivApiClient.Listener {
+class DerivConnectionService : Service() {
 
     interface Listener {
         fun onLog(line: String)
@@ -80,7 +86,11 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
     companion object {
         const val ACTION_CONNECT = "za.co.volatilitiesindicator.app.CONNECT"
         const val ACTION_DISCONNECT = "za.co.volatilitiesindicator.app.DISCONNECT"
+        const val ACTION_BOOT_RECONNECT = "za.co.volatilitiesindicator.app.BOOT_RECONNECT"
         const val EXTRA_TOKEN = "token"
+
+        // Change only this line if you use your own Deriv app id.
+        private const val APP_ID = 1089
 
         // Rise/Fall indexes for this setup.
         private val INDEXES = listOf("1HZ10V", "1HZ25V", "1HZ75V")
@@ -97,7 +107,11 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
     private val binder = LocalBinder()
     private val lock = Any()
     private val handler = Handler(Looper.getMainLooper())
-    private val apiClient = DerivApiClient(this)
+    private val client = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private var webSocket: WebSocket? = null
     private var token: String = ""
     private var running = false
     private var authorized = false
@@ -105,6 +119,8 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
     private var balance = 0.0
     private var currency = "USD"
     private var status = "Disconnected"
+    private var reqId = 0
+    private var connectionGeneration = 0
 
     private val pendingBuys = mutableMapOf<Int, PendingBuy>()
     private val h1Candles = mutableMapOf<String, MutableMap<Long, Candle>>()
@@ -118,7 +134,7 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
 
     private val pingRunnable = object : Runnable {
         override fun run() {
-            if (running && authorized) apiClient.ping()
+            if (running && authorized) send(JSONObject().put("ping", 1))
             if (running) handler.postDelayed(this, 30_000L)
         }
     }
@@ -131,8 +147,12 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_CONNECT -> {
-                token = intent.getStringExtra(EXTRA_TOKEN)?.trim().orEmpty()
+            ACTION_CONNECT, ACTION_BOOT_RECONNECT -> {
+                token = intent.getStringExtra(EXTRA_TOKEN)?.trim().orEmpty().ifBlank {
+                    getSharedPreferences("rise_fall", android.content.Context.MODE_PRIVATE)
+                        .getString("token", "")
+                        .orEmpty()
+                }
                 if (token.isEmpty()) {
                     log("Token is empty")
                     publishState()
@@ -148,6 +168,7 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
     }
 
     fun stopTrading() {
+        connectionGeneration++
         synchronized(lock) {
             running = false
             authorized = false
@@ -156,7 +177,8 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
         }
         handler.removeCallbacks(pingRunnable)
         handler.removeCallbacks(reconnectRunnable)
-        apiClient.disconnect()
+        webSocket?.close(1000, "disconnect")
+        webSocket = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -174,38 +196,50 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
         marketSubscribed = false
         status = "Connecting"
         publishState()
-        apiClient.connect(token)
-        handler.removeCallbacks(pingRunnable)
-        handler.postDelayed(pingRunnable, 30_000L)
-    }
 
-    override fun onOpen() {
-        log("Deriv connected, authorizing")
-    }
+        val generation = ++connectionGeneration
+        val request = Request.Builder()
+            .url("wss://ws.derivws.com/websockets/v3?app_id=$APP_ID")
+            .build()
 
-    override fun onMessage(root: JSONObject) {
-        handleMessage(root)
-    }
+        webSocket?.close(1000, "reconnect")
+        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (generation != connectionGeneration) return
+                log("Deriv connected, authorizing")
+                send(JSONObject().put("authorize", token))
+                handler.removeCallbacks(pingRunnable)
+                handler.postDelayed(pingRunnable, 30_000L)
+            }
 
-    override fun onFailure(message: String) {
-        synchronized(lock) {
-            authorized = false
-            marketSubscribed = false
-            status = "Connection failed"
-        }
-        log("Connection failed: $message")
-        publishState()
-        scheduleReconnect()
-    }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (generation != connectionGeneration) return
+                handleMessage(text)
+            }
 
-    override fun onClosed() {
-        synchronized(lock) {
-            authorized = false
-            marketSubscribed = false
-            if (running) status = "Reconnecting"
-        }
-        publishState()
-        scheduleReconnect()
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (generation != connectionGeneration) return
+                synchronized(lock) {
+                    authorized = false
+                    marketSubscribed = false
+                    status = "Connection failed"
+                }
+                log("Connection failed: ${t.message}")
+                publishState()
+                scheduleReconnect()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (generation != connectionGeneration) return
+                synchronized(lock) {
+                    authorized = false
+                    marketSubscribed = false
+                    if (running) status = "Reconnecting"
+                }
+                publishState()
+                scheduleReconnect()
+            }
+        })
     }
 
     private fun scheduleReconnect() {
@@ -214,8 +248,20 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
         handler.postDelayed(reconnectRunnable, 5_000L)
     }
 
+    private fun send(obj: JSONObject): Int {
+        val id = synchronized(lock) { ++reqId }
+        obj.put("req_id", id)
+        webSocket?.send(obj.toString())
+        return id
+    }
 
-    private fun handleMessage(root: JSONObject) {
+    private fun handleMessage(text: String) {
+        val root = try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            log("Bad Deriv message: ${e.message}")
+            return
+        }
 
         synchronized(lock) {
             val error = root.optJSONObject("error")
@@ -263,16 +309,28 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
         if (marketSubscribed) return
         marketSubscribed = true
 
-        apiClient.subscribeBalance()
-        apiClient.requestPortfolio()
+        send(JSONObject().put("balance", 1).put("subscribe", 1))
+        send(JSONObject().put("portfolio", 1))
 
         for (symbol in INDEXES) {
-            apiClient.subscribeTicks(symbol)
-            apiClient.subscribeCandles(symbol, 3600)
-            apiClient.subscribeCandles(symbol, 900)
+            send(JSONObject().put("ticks", symbol).put("subscribe", 1))
+            subscribeCandles(symbol, 3600)
+            subscribeCandles(symbol, 900)
         }
     }
 
+    private fun subscribeCandles(symbol: String, granularity: Int) {
+        send(
+            JSONObject()
+                .put("ticks_history", symbol)
+                .put("adjust_start_time", 1)
+                .put("count", 200)
+                .put("end", "latest")
+                .put("style", "candles")
+                .put("granularity", granularity)
+                .put("subscribe", 1)
+        )
+    }
 
     private fun handleCandles(root: JSONObject) {
         val echo = root.optJSONObject("echo_req") ?: return
@@ -508,13 +566,21 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
         log("${setup.symbol} execute ${setup.direction} 3 x $currency ${fmt(stake)}")
 
         for (trigger in TRIGGERS) {
-            val id = apiClient.buyRiseFall(
-                symbol = setup.symbol,
-                contractType = contractType,
-                stake = stake,
-                currency = currency,
-                durationHours = DURATION_HOURS
-            )
+            val parameters = JSONObject()
+                .put("amount", stake)
+                .put("basis", "stake")
+                .put("contract_type", contractType)
+                .put("currency", currency)
+                .put("duration", DURATION_HOURS)
+                .put("duration_unit", "h")
+                .put("symbol", setup.symbol)
+
+            val request = JSONObject()
+                .put("buy", 1)
+                .put("price", stake)
+                .put("parameters", parameters)
+
+            val id = send(request)
             pendingBuys[id] = PendingBuy(setup.symbol, setup.direction, stake, trigger)
         }
         publishState()
@@ -546,7 +612,12 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
     }
 
     private fun subscribeOpenContract(contractId: Long) {
-        apiClient.subscribeOpenContract(contractId)
+        send(
+            JSONObject()
+                .put("proposal_open_contract", 1)
+                .put("contract_id", contractId)
+                .put("subscribe", 1)
+        )
     }
 
     private fun handleOpenContract(root: JSONObject) {
@@ -595,7 +666,11 @@ class DerivConnectionService : Service(), DerivApiClient.Listener {
         if (trade.closing) return
         trade.closing = true
         log("${trade.symbol} ${trade.direction} closing: $reason")
-        apiClient.sell(trade.contractId)
+        send(
+            JSONObject()
+                .put("sell", trade.contractId)
+                .put("price", 0)
+        )
         publishState()
     }
 
