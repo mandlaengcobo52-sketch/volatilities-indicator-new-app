@@ -289,6 +289,7 @@ class DerivConnectionService : Service() {
         var h1ObRearmRequired: Boolean = false,
         var m15ConfirmationEpoch: Long = 0L,
         var m15ConfirmationClose: Double = 0.0,
+        var pinkRevisitConfirmationEpoch: Long = 0L,
         var execution1BlockReason: String = "",
         var execution1BlockEpoch: Long = 0L,
         var execution1BlockClose: Double = 0.0,
@@ -826,8 +827,14 @@ class DerivConnectionService : Service() {
         val nowSec = System.currentTimeMillis() / 1000L
         val execution1BlockReason = ob?.let { execution1LiveBlockReason(symbol, it, nowSec) } ?: ""
         // Other-side building may build up and appear before Step 1
-        // agrees, but Execution 1 still requires H4 + H1 agreement.
-        val firstExecutionReady = ob != null && structureAgrees &&
+        // agrees. Execution 1 requires H4 + H1 agreement, unless price
+        // revisits pink while still around the pink zone and closes
+        // beyond pink again: that fresh revisit close is the trigger,
+        // so price does not travel to the far opposite OB empty handed.
+        val pinkRevisitReady = ob != null &&
+            ob.pinkRevisitConfirmationEpoch > 0L &&
+            ob.pinkRevisitConfirmationEpoch == ob.m15ConfirmationEpoch
+        val firstExecutionReady = ob != null && (structureAgrees || pinkRevisitReady) &&
             m15ExecutionReady(ob, nowSec) && execution1BlockReason.isBlank()
         val secondExecutionReady = ob != null && retestExecutionReady(ob, nowSec)
         val executionReady = firstExecutionReady || secondExecutionReady
@@ -894,6 +901,7 @@ class DerivConnectionService : Service() {
             .put("h1_ob_rearm_required", ob?.h1ObRearmRequired ?: false)
             .put("m15_confirmation_epoch", ob?.m15ConfirmationEpoch ?: 0L)
             .put("m15_confirmation_close", ob?.m15ConfirmationClose ?: 0.0)
+            .put("pink_revisit_confirmation_epoch", ob?.pinkRevisitConfirmationEpoch ?: 0L)
             .put("execution1_block_reason", execution1BlockReason)
             .put("execution1_block_epoch", ob?.execution1BlockEpoch ?: 0L)
             .put("execution1_block_close", ob?.execution1BlockClose ?: 0.0)
@@ -915,6 +923,10 @@ class DerivConnectionService : Service() {
                     firstExecutionReady && !autoTradingEnabled -> "6. EXECUTION 1: WAITING · FIRST 15M CHoCH CONFIRMED · READY · AUTO OFF"
                     firstExecutionReady -> "6. EXECUTION 1: WAITING · FIRST 15M CHoCH CONFIRMED · READY"
                     ob != null && m15ExecutionMissed(ob, nowSec) -> "5. FIRST 15M CHoCH: CONFIRMED · EXECUTION 1 MISSED · RELEASED"
+                    ob != null && ob.m15ConfirmationEpoch <= 0L &&
+                        ob.execution1BlockReason.contains("FILTER 1") &&
+                        ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow ->
+                        "6. EXECUTION 1: WAITING PINK REVISIT · CLOSE BEYOND PINK ${ob.entryObLow}-${ob.entryObHigh}"
                     ob != null && execution1BlockReason.isNotBlank() -> "6. EXECUTION 1: BLOCKED · $execution1BlockReason"
                     ob != null && hasValidM15OrderBlock(ob) -> "5. FIRST 15M CHoCH: NOT CONFIRMED"
                     ob != null && ob.touched && ob.fvgMitigatedEpoch > 0L &&
@@ -2756,6 +2768,7 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.m15ObRearmRequired = false
         ob.m15ConfirmationEpoch = 0L
         ob.m15ConfirmationClose = 0.0
+        ob.pinkRevisitConfirmationEpoch = 0L
     }
 
     private fun hasValidM15OrderBlock(ob: OrderBlockState): Boolean {
@@ -2793,6 +2806,9 @@ if (currentPercent > position.trailingPeakPercent) {
 
     private fun execution1BuildingStale(ob: OrderBlockState, nowSec: Long): Boolean {
         if (ob.firstExecutionEpoch > 0L) return false
+        if (ob.pinkRevisitConfirmationEpoch > 0L &&
+            ob.pinkRevisitConfirmationEpoch == ob.m15ConfirmationEpoch
+        ) return false
         val startEpoch = execution1BuildingStartEpoch(ob)
         if (startEpoch <= 0L) return false
         val deadlineEpoch = startEpoch + 3L * 3600L
@@ -2818,12 +2834,15 @@ if (currentPercent > position.trailingPeakPercent) {
         pinkHigh: Double,
         confirmationEpoch: Long,
         confirmationClose: Double,
-        entryPrice: Double
+        entryPrice: Double,
+        ignoreStale: Boolean = false
     ): String {
         fun fmt(value: Double): String = String.format(Locale.US, "%.4f", value)
         val reasons = mutableListOf<String>()
         val startEpoch = execution1BuildingStartEpoch(ob)
-        if (startEpoch > 0L && confirmationEpoch > startEpoch + 3L * 3600L) {
+        if (!ignoreStale && startEpoch > 0L &&
+            confirmationEpoch > startEpoch + 3L * 3600L
+        ) {
             val ageHours = (confirmationEpoch - startEpoch).toDouble() / 3600.0
             reasons.add(
                 "FILTER 1 BUILDING STALE · CHoCH " +
@@ -2895,7 +2914,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 ?: ob.m15ConfirmationClose
             return execution1FilterBlockReason(
                 symbol, ob, ob.entryObLow, ob.entryObHigh,
-                ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, entryPrice
+                ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, entryPrice,
+                ignoreStale = ob.pinkRevisitConfirmationEpoch > 0L &&
+                    ob.pinkRevisitConfirmationEpoch == ob.m15ConfirmationEpoch
             )
         }
         if (ob.execution1BlockReason.isNotBlank()) return ob.execution1BlockReason
@@ -3046,8 +3067,10 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
         }
         val buildingStartEpoch = execution1BuildingStartEpoch(ob)
-        val freshChoch = buildingStartEpoch > 0L &&
-            ob.m15ConfirmationEpoch <= buildingStartEpoch + 3L * 3600L
+        val pinkRevisit = ob.pinkRevisitConfirmationEpoch > 0L &&
+            ob.pinkRevisitConfirmationEpoch == ob.m15ConfirmationEpoch
+        val freshChoch = pinkRevisit || (buildingStartEpoch > 0L &&
+            ob.m15ConfirmationEpoch <= buildingStartEpoch + 3L * 3600L)
         val pinkHeight = ob.entryObHigh - ob.entryObLow
         val displacement = if (ob.direction == "RISE") {
             ob.m15ConfirmationClose - ob.entryObHigh
@@ -3162,6 +3185,7 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.h1ObRearmRequired = false
         ob.m15ConfirmationEpoch = 0L
         ob.m15ConfirmationClose = 0.0
+        ob.pinkRevisitConfirmationEpoch = 0L
         clearExecution1Block(ob)
         ob.m15ExpiredIdentifiedEpoch = 0L
         ob.fvgMitigatedEpoch = 0L
@@ -3193,8 +3217,12 @@ if (currentPercent > position.trailingPeakPercent) {
         //    candle completes closing above the bullish 15M OB, or below
         //    the bearish 15M OB, and beyond the intervening structure.
         //    Execution must then occur within the 15-minute grace period;
-        //    an older confirmation is missed and released. There is no
-        //    retouch of the 15M OB.
+        //    an older confirmation is missed and released.
+        // 2b) Pink revisit: if that CHoCH is blocked only as stale while
+        //    price is still around the pink zone, price revisiting pink
+        //    and a completed 15M candle closing beyond pink again is a
+        //    fresh Execution 1 trigger. It must not travel empty handed
+        //    to the far opposite OB. Filters 2, 3 and 4 still apply.
         // 3) Pink realignment: if a completed 15M candle closes more than
         //    one pink width away from pink before confirmation, that far
         //    pink must not confirm. Pink moves closer to price, to the
@@ -3208,6 +3236,10 @@ if (currentPercent > position.trailingPeakPercent) {
         var blockedEpoch = 0L
         var blockedClose = 0.0
         var blockedPinkIdentifiedEpoch = 0L
+        var pinkRevisitConfirmationEpoch = 0L
+        var revisitCandidate: DerivApiClient.Candle? = null
+        var revisitAfterEpoch = 0L
+        var pinkRevisited = false
         var locallyExpiredIdentifiedEpoch = ob.m15ExpiredIdentifiedEpoch
 
         for (candle in closed) {
@@ -3225,6 +3257,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 candidate = null
                 candidateIdentifiedEpoch = 0L
                 structureExtreme = 0.0
+                revisitCandidate = null
+                revisitAfterEpoch = 0L
+                pinkRevisited = false
             }
 
             val opposing = if (ob.direction == "RISE") {
@@ -3246,6 +3281,11 @@ if (currentPercent > position.trailingPeakPercent) {
                 }
 
             if (priceMovedAwayFromPink && activeCandidate != null) {
+                if (revisitCandidate === activeCandidate) {
+                    revisitCandidate = null
+                    revisitAfterEpoch = 0L
+                    pinkRevisited = false
+                }
                 // Price has moved away from pink. Do not confirm the far
                 // pink. Move pink closer: only a newer opposing candle
                 // whose zone is nearer price can replace it.
@@ -3272,12 +3312,25 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             if (activeCandidate != null && candle.epoch > activeCandidate.epoch) {
-                val chochConfirmed = if (ob.direction == "RISE") {
-                    candle.close > activeCandidate.high && candle.close > structureExtreme
-                } else {
-                    candle.close < activeCandidate.low && candle.close < structureExtreme
+                if (revisitCandidate === activeCandidate &&
+                    candleEnd > revisitAfterEpoch &&
+                    candleTouchesZone(candle, activeCandidate.low, activeCandidate.high)
+                ) {
+                    pinkRevisited = true
                 }
-                if (chochConfirmed) {
+                val closeBeyondPink = if (ob.direction == "RISE") {
+                    candle.close > activeCandidate.high
+                } else {
+                    candle.close < activeCandidate.low
+                }
+                val pinkRevisitConfirmed = revisitCandidate === activeCandidate &&
+                    candleEnd > revisitAfterEpoch && pinkRevisited && closeBeyondPink
+                val chochConfirmed = closeBeyondPink && if (ob.direction == "RISE") {
+                    candle.close > structureExtreme
+                } else {
+                    candle.close < structureExtreme
+                }
+                if (pinkRevisitConfirmed || chochConfirmed) {
                     val confirmationEpoch = candleEnd
                     val executionDeadline = minOf(
                         candidateIdentifiedEpoch + m15ObWindowSec,
@@ -3286,10 +3339,13 @@ if (currentPercent > position.trailingPeakPercent) {
                     if (nowSec <= executionDeadline) {
                         val blockReason = execution1FilterBlockReason(
                             symbol, ob, activeCandidate.low, activeCandidate.high,
-                            confirmationEpoch, candle.close, candle.close
+                            confirmationEpoch, candle.close, candle.close,
+                            ignoreStale = pinkRevisitConfirmed
                         )
                         if (blockReason.isBlank()) {
                             confirmation = candle
+                            pinkRevisitConfirmationEpoch =
+                                if (pinkRevisitConfirmed) confirmationEpoch else 0L
                             blockedReason = ""
                             blockedEpoch = 0L
                             blockedClose = 0.0
@@ -3300,13 +3356,20 @@ if (currentPercent > position.trailingPeakPercent) {
                         blockedEpoch = confirmationEpoch
                         blockedClose = candle.close
                         blockedPinkIdentifiedEpoch = candidateIdentifiedEpoch
-                        // Stale building cannot become fresh again. Weak
-                        // close / barrier room may still pass on a later
-                        // completed 15M close, so keep scanning for those.
-                        // Late entrance releases that pink: do not chase
-                        // it, wait for pullback to form a new pink or for
-                        // a new latest OB.
-                        if (blockReason.contains("FILTER 1")) break
+                        // Stale first CHoCH while price is still around
+                        // pink: do not finish the building. Keep this
+                        // pink and wait for price to revisit pink and
+                        // close beyond it again. Weak close / barrier
+                        // room may still pass on a later completed 15M
+                        // close, so keep scanning for those. Late
+                        // entrance releases that pink: do not chase it,
+                        // wait for pullback to form a new pink or for a
+                        // new latest OB.
+                        if (blockReason.contains("FILTER 1")) {
+                            revisitCandidate = activeCandidate
+                            revisitAfterEpoch = confirmationEpoch
+                            pinkRevisited = false
+                        }
                         if (blockReason.contains("FILTER 4")) {
                             locallyExpiredIdentifiedEpoch = maxOf(
                                 locallyExpiredIdentifiedEpoch,
@@ -3315,6 +3378,9 @@ if (currentPercent > position.trailingPeakPercent) {
                             candidate = null
                             candidateIdentifiedEpoch = 0L
                             structureExtreme = 0.0
+                            revisitCandidate = null
+                            revisitAfterEpoch = 0L
+                            pinkRevisited = false
                         }
                     } else {
                         // Missed execution: expire this 15M OB and keep
@@ -3327,11 +3393,14 @@ if (currentPercent > position.trailingPeakPercent) {
                         candidate = null
                         candidateIdentifiedEpoch = 0L
                         structureExtreme = 0.0
+                        revisitCandidate = null
+                        revisitAfterEpoch = 0L
+                        pinkRevisited = false
                     }
                 }
             }
 
-            if (opposing &&
+            if (opposing && revisitCandidate == null &&
                 (candleTouchesZone(candle, ob.low, ob.high) ||
                     candleTouchesZone(candle, ob.fvgLow, ob.fvgHigh)) &&
                 candleEnd >= h1End &&
@@ -3394,6 +3463,7 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ObTouchPrice != (confirmation?.close ?: 0.0) ||
             ob.m15ConfirmationEpoch != confirmationEpoch ||
             ob.m15ConfirmationClose != (confirmation?.close ?: 0.0) ||
+            ob.pinkRevisitConfirmationEpoch != pinkRevisitConfirmationEpoch ||
             ob.execution1BlockReason != blockedReason ||
             ob.execution1BlockEpoch != blockedEpoch ||
             ob.execution1BlockClose != blockedClose ||
@@ -3412,6 +3482,7 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.m15ObRearmRequired = false
         ob.m15ConfirmationEpoch = confirmationEpoch
         ob.m15ConfirmationClose = confirmation?.close ?: 0.0
+        ob.pinkRevisitConfirmationEpoch = pinkRevisitConfirmationEpoch
         ob.execution1BlockReason = blockedReason
         ob.execution1BlockEpoch = blockedEpoch
         ob.execution1BlockClose = blockedClose
@@ -4751,6 +4822,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.h1ObRearmRequired = false
                 ob.m15ConfirmationEpoch = 0L
                 ob.m15ConfirmationClose = 0.0
+                ob.pinkRevisitConfirmationEpoch = 0L
                 clearExecution1Block(ob)
                 ob.m15ExpiredIdentifiedEpoch = 0L
                 ob.fvgMitigatedEpoch = 0L
@@ -4876,7 +4948,13 @@ if (currentPercent > position.trailingPeakPercent) {
             primaryOrderBlock(symbol, activeList, "RISE", nowSec),
             primaryOrderBlock(symbol, activeList, "FALL", nowSec)
         ).filter {
-            setupMatchesCurrentStructure(symbol, it) && m15ExecutionReady(it, nowSec)
+            // Agreement side executes on first CHoCH. Other-side
+            // building executes on pink revisit + close beyond pink,
+            // while price is still around the pink zone.
+            (setupMatchesCurrentStructure(symbol, it) ||
+                (it.pinkRevisitConfirmationEpoch > 0L &&
+                    it.pinkRevisitConfirmationEpoch == it.m15ConfirmationEpoch)) &&
+                m15ExecutionReady(it, nowSec)
         }
         val retestCandidates = activeList.filter { retestExecutionReady(it, nowSec) }
         val readyCandidates = (retestCandidates + firstCandidates)
@@ -4896,7 +4974,9 @@ if (currentPercent > position.trailingPeakPercent) {
             if (!isRetest) {
                 val blockReason = execution1FilterBlockReason(
                     symbol, ob, ob.entryObLow, ob.entryObHigh,
-                    ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, quote
+                    ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, quote,
+                    ignoreStale = ob.pinkRevisitConfirmationEpoch > 0L &&
+                        ob.pinkRevisitConfirmationEpoch == ob.m15ConfirmationEpoch
                 )
                 if (blockReason.isNotBlank()) {
                     if (ob.execution1BlockReason != blockReason ||
@@ -5017,8 +5097,16 @@ if (currentPercent > position.trailingPeakPercent) {
                 return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, secs)
             }
 
-            val auditStage1 =
+            val auditStage1 = if (!isRetest &&
+                ob.pinkRevisitConfirmationEpoch > 0L &&
+                ob.pinkRevisitConfirmationEpoch == ob.m15ConfirmationEpoch
+            ) {
+                val pair = currentStructurePair(symbol)
+                "1. MARKET STRUCTURE: H4 ${pair?.first ?: "--"} + H1 ${pair?.second ?: "--"} · " +
+                    "$dirWord BUILDING AROUND PINK · PINK REVISIT CLOSE BEYOND"
+            } else {
                 "1. MARKET STRUCTURE: AGREE $dirWord · H4 ${ob.h4Structure} + H1 ${ob.h1Structure}"
+            }
             val auditStage2 =
                 "2. FAIR VALUE GAP: IDENTIFIED ${ob.fvgLow}-${ob.fvgHigh} (${ts(ob.fvgEpoch)})"
             val auditStage3 =
@@ -5027,10 +5115,18 @@ if (currentPercent > position.trailingPeakPercent) {
             val auditStage4 =
                 "4. 1H ORDER BLOCK MITIGATION: $dirWord OB MITIGATED " +
                     "${ob.touchedCandleLow}-${ob.touchedCandleHigh} (${ts(ob.touchedEpoch)})"
-            val auditStage5 =
+            val auditStage5 = if (!isRetest &&
+                ob.pinkRevisitConfirmationEpoch > 0L &&
+                ob.pinkRevisitConfirmationEpoch == ob.m15ConfirmationEpoch
+            ) {
+                "5. FIRST 15M CHoCH: PINK REVISITED · CLOSE BEYOND PINK " +
+                    "${ob.entryObLow}-${ob.entryObHigh} · CLOSE ${ob.m15ConfirmationClose} " +
+                    "(${ts(ob.m15ConfirmationEpoch)})"
+            } else {
                 "5. FIRST 15M CHoCH: CONFIRMED · PINK 15M OB " +
                     "${ob.entryObLow}-${ob.entryObHigh} · CLOSE ${ob.m15ConfirmationClose} " +
                     "(${ts(ob.m15ConfirmationEpoch)})"
+            }
             val auditStage6 = if (isRetest) {
                 "6. EXECUTION 1: $dirWord EXECUTED (${ts(ob.firstExecutionEpoch)}) " +
                     "@ ${ob.firstEntryPrice} · TOUCH · STAKE ${ob.firstStake} · " +
@@ -5545,6 +5641,7 @@ if (currentPercent > position.trailingPeakPercent) {
         .put("h1ObRearmRequired", ob.h1ObRearmRequired)
         .put("m15ConfirmationEpoch", ob.m15ConfirmationEpoch)
         .put("m15ConfirmationClose", ob.m15ConfirmationClose)
+        .put("pinkRevisitConfirmationEpoch", ob.pinkRevisitConfirmationEpoch)
         .put("execution1BlockReason", ob.execution1BlockReason)
         .put("execution1BlockEpoch", ob.execution1BlockEpoch)
         .put("execution1BlockClose", ob.execution1BlockClose)
@@ -5620,6 +5717,7 @@ if (currentPercent > position.trailingPeakPercent) {
             h1ObRearmRequired = j.optBoolean("h1ObRearmRequired", false),
             m15ConfirmationEpoch = j.optLong("m15ConfirmationEpoch", 0L),
             m15ConfirmationClose = j.optDouble("m15ConfirmationClose", 0.0),
+            pinkRevisitConfirmationEpoch = j.optLong("pinkRevisitConfirmationEpoch", 0L),
             execution1BlockReason = j.optString("execution1BlockReason", ""),
             execution1BlockEpoch = j.optLong("execution1BlockEpoch", 0L),
             execution1BlockClose = j.optDouble("execution1BlockClose", 0.0),
