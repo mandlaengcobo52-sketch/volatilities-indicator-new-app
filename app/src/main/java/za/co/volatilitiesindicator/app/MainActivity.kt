@@ -1595,9 +1595,13 @@ render()
             return ob != null && obMitigated(ob) &&
                 h1End > 0L && !ob.h1ObRearmRequired &&
                 ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                ob.entryObEpoch >= h1End &&
-                ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-                ob.entryObIdentifiedEpoch >= h1End
+                ob.entryObEpoch > 0L && ob.entryObEpoch < h1End &&
+                ob.entryObIdentifiedEpoch == h1End
+        }
+        fun pinkExpired(ob: OrderBlockState?): Boolean {
+            val h1End = h1TouchEnd(ob)
+            return ob != null && h1End > 0L &&
+                ob.m15ExpiredIdentifiedEpoch >= h1End
         }
         fun executionDeadline(ob: OrderBlockState?): Long {
             if (ob == null || ob.m15ConfirmationEpoch <= 0L) return 0L
@@ -1664,6 +1668,8 @@ render()
                     "5. $dirWord 15M CHoCH COMPLETED · EXECUTION MISSED · RELEASED"
                 hasM15Ob(ob) ->
                     "5. $dirWord 15M CHoCH NOT COMPLETED · PINK IDENTIFIED"
+                pinkExpired(ob) ->
+                    "4. $dirWord 15M OB (PINK) EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED"
                 obMitigated(ob) && nowSec >= h1TouchEnd(ob) ->
                     "4. $dirWord 15M OB (PINK) WAITING IDENTIFICATION"
                 obMitigated(ob) ->
@@ -1816,6 +1822,7 @@ render()
                     "15M CLOSED BEYOND PINK · EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
                 executionMissed(ob) -> "15M CLOSED BEYOND PINK · EXECUTION MISSED · RELEASED"
                 hasM15Ob(ob) -> "PINK IDENTIFIED · WAITING 15M CLOSE BEYOND PINK"
+                pinkExpired(ob) -> "PINK EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED"
                 ob != null && obMitigated(ob) && nowSec >= h1TouchEnd(ob) ->
                     "1H OB MITIGATED · WAITING PINK IDENTIFICATION"
                 ob != null && obMitigated(ob) ->
@@ -1828,7 +1835,7 @@ render()
                 "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "H4 $currentH4 + H1 $currentH1 AGREE $dirWord" else "H4 ${currentH4.ifBlank { "--" }} + H1 ${currentH1.ifBlank { "--" }} · NO $dirWord AGREEMENT"}" to s1,
                 "2. 1H ORDER BLOCK [${if (s2) "✓" else " "}] ${if (ob != null) "LATEST OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING 1H OB IDENTIFICATION" else "WAITING"}" to s2,
                 "3. 1H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED H1 EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND 1H OB" else "WAITING"}" to s3,
-                "4. 15M OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (s3) "WAITING MITIGATED H1 EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
+                "4. 15M OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (pinkExpired(ob)) "EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED" else if (s3) "WAITING MITIGATED H1 EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
                 "5. 15M CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK" else "WAITING PINK"}" to s5,
                 "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · 3 x $riseFallWord 1% · 3H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
                 "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "STAKE 1 +30%→+20% · STAKE 2 +40%→+30% · STAKE 3 +50%→+40% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
@@ -2102,15 +2109,13 @@ render()
                 }
             }
             val identifiedM15Obs = activeObs.filter { ob ->
-                val h1End = if (ob.h1ValidCloseEpoch > 0L) {
-                    ob.h1ValidCloseEpoch + 3600L
+                val h1End = if (ob.touched && ob.touchedEpoch > 0L) {
+                    (ob.touchedEpoch / 3600L) * 3600L + 3600L
                 } else 0L
-                chartObMitigated(ob) && chartFvgBalanced(ob) &&
-                    ob.h1ValidCloseEpoch > 0L && h1End > 0L && !ob.h1ObRearmRequired &&
+                ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
                     ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                    ob.entryObEpoch >= h1End &&
-                    ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-                    ob.entryObIdentifiedEpoch >= h1End
+                    ob.entryObEpoch > 0L && ob.entryObEpoch < h1End &&
+                    ob.entryObIdentifiedEpoch == h1End
             }
 
             val liveQuote = latestPrices[symbol] ?: candles.last().close
