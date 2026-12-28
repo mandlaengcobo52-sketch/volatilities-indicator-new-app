@@ -1698,6 +1698,17 @@ render()
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
                 nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
         }
+        fun isLegacyThreeStakeExecution(ob: OrderBlockState?): Boolean =
+            ob != null && ob.firstExecutionEpoch > 0L && dailyCapital > 0.0 &&
+                ob.firstStake > dailyCapital * 0.025 * 1.10
+        fun executionStakeLabel(ob: OrderBlockState?, riseFallWord: String): String =
+            if (isLegacyThreeStakeExecution(ob)) {
+                "3 x $riseFallWord 3%"
+            } else {
+                "4 x $riseFallWord 2.5%"
+            }
+        fun combinedStakeCount(ob: OrderBlockState?): Int =
+            if (isLegacyThreeStakeExecution(ob)) 3 else 4
         fun atStage5(ob: OrderBlockState?): Boolean =
             ob != null && hasM15Ob(ob) && ob.firstExecutionEpoch <= 0L &&
                 !executionReady(ob)
@@ -1706,9 +1717,9 @@ render()
             val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
             return when {
                 ob.firstExecutionEpoch > 0L ->
-                    "6. $dirWord EXECUTED · 3 x $riseFallWord 3% · 12H"
+                    "6. $dirWord EXECUTED · ${executionStakeLabel(ob, riseFallWord)} · 12H"
                 executionReady(ob) ->
-                    "6. $dirWord EXECUTION READY · 3 x $riseFallWord 3% · UNTIL ${formatDateTime(executionDeadline(ob))}"
+                    "6. $dirWord EXECUTION READY · ${executionStakeLabel(ob, riseFallWord)} · UNTIL ${formatDateTime(executionDeadline(ob))}"
                 hasM15Ob(ob) ->
                     "5. $dirWord 1H CHoCH NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
                 obMitigated(ob) && nowSec >= h1TouchEnd(ob) ->
@@ -1805,9 +1816,9 @@ render()
 
         val masterDecision = when {
             bullOb != null && executionReady(bullOb) ->
-                "6. BULLISH EXECUTION READY · 3 x RISE 3%"
+                "6. BULLISH EXECUTION READY · 4 x RISE 2.5%"
             bearOb != null && executionReady(bearOb) ->
-                "6. BEARISH EXECUTION READY · 3 x FALL 3%"
+                "6. BEARISH EXECUTION READY · 4 x FALL 2.5%"
             bullOb != null && bearOb != null ->
                 "DUAL PIPELINE · ${stageText(bullOb)} | ${stageText(bearOb)}"
             bullOb != null -> stageText(bullOb)
@@ -1828,7 +1839,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME 4H OB + DISPLACEMENT FVG ONLY · 1H PINK ENTRY · RISE/FALL ONLY · 3 x 3% · 12H · NO TRADE/BUILDING LIMIT"
+            "MODE: EXTREME 4H OB + DISPLACEMENT FVG ONLY · 1H PINK ENTRY · RISE/FALL ONLY · 4 x 2.5% · 12H · NO TRADE/BUILDING LIMIT"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1860,7 +1871,7 @@ render()
             // stage 4, waiting close beyond pink belongs at stage 5.
             val executionText = when {
                 ob != null && ob.firstExecutionEpoch > 0L ->
-                    "EXECUTED · 3 x ${if (directionWord == "BULLISH") "RISE" else "FALL"} 3% · 12H"
+                    "EXECUTED · ${executionStakeLabel(ob, if (directionWord == "BULLISH") "RISE" else "FALL")} · 12H"
                 executionReady(ob) && !autoTradingEnabled ->
                     "EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) ->
@@ -1877,8 +1888,8 @@ render()
                 "3. 4H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED 4H EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND 4H OB" else "WAITING"}" to s3,
                 "4. 1H OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (s3) "WAITING MITIGATED 4H EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
                 "5. 1H CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK" else "WAITING PINK"}" to s5,
-                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · 3 x $riseFallWord 3% · 12H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
-                "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "COMBINED 3 STAKES TO 100% OF 1 STAKE · PEAK +100% PROTECTS +90% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
+                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · 12H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
+                "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "COMBINED ${combinedStakeCount(ob)} STAKES TO 100% OF 1 STAKE · PEAK +100% PROTECTS +90% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
             )
 
             stageLines.forEach { (txt, done) ->
@@ -2323,7 +2334,7 @@ render()
             emptyCard.addView(text("No running trades.", 13f, muted))
             body.addView(emptyCard)
         } else {
-            // One card per index + direction. Stake 1, 2 and 3 of the
+            // One card per index + direction. Stakes 1 to 4 of the
             // same index stay together inside that card, in order.
             val grouped = running.groupBy {
                 "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
@@ -2357,19 +2368,26 @@ render()
                     pc.addView(divider())
                     // Label shows this trade's actual stake % and
                     // duration, so old 1% 3H trades are not relabelled
-                    // as new 3% 12H trades.
-                    val stakePct = if (dailyCapital > 0.0) {
-                        kotlin.math.round(
-                            (p.initialStake.takeIf { it > 0.0 } ?: p.stake) /
-                                dailyCapital * 100.0
-                        ).toInt().coerceAtLeast(1)
-                    } else 3
+                    // as new 2.5% 12H trades.
+                    val stakePctValue = if (dailyCapital > 0.0) {
+                        (p.initialStake.takeIf { it > 0.0 } ?: p.stake) /
+                            dailyCapital * 100.0
+                    } else 2.5
+                    val stakePct = if (
+                        kotlin.math.abs(
+                            stakePctValue - kotlin.math.round(stakePctValue)
+                        ) < 0.05
+                    ) {
+                        kotlin.math.round(stakePctValue).toInt().toString()
+                    } else {
+                        String.format(Locale.US, "%.1f", stakePctValue)
+                    }
                     val durHours = ((p.durationSeconds.takeIf { it > 0L }
                         ?: (p.expiryEpoch - p.executionEpoch).takeIf { it > 0L }
                         ?: 43200L) / 3600L).toInt()
                     pc.addView(text(
                         if (p.role.startsWith("RISE_FALL_"))
-                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3 · $stakePct% · ${durHours}H" +
+                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size} · $stakePct% · ${durHours}H" +
                                 if (p.status == "CLOSED") " · CLOSED" else ""
                         else p.role,
                         13f, cyan, true
@@ -2426,7 +2444,7 @@ render()
             emptyHist.addView(text("No completed trades yet.", 13f, muted))
             body.addView(emptyHist)
         } else {
-            // One history card per index execution. Stake 1, 2 and 3
+            // One history card per index execution. Stakes 1 to 4
             // together, audit 1-5 once, stake 6-7 under each stake.
             val groupedClosed = closed.groupBy {
                 "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
@@ -2473,7 +2491,7 @@ render()
                     hc.addView(divider())
                     hc.addView(text(
                         if (p.role.startsWith("RISE_FALL_"))
-                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3"
+                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size}"
                         else p.role,
                         13f, cyan, true
                     ))
@@ -2581,9 +2599,16 @@ render()
                 visibility = View.VISIBLE
             // Execution legs and any legacy pyramid legs activate profit
             // protection at +30%, with 15 points of room below the peak.
+            val basketStakeCount = positions.values.count { leg ->
+                leg.role.startsWith("RISE_FALL_") &&
+                    leg.symbol == p.symbol && leg.direction == p.direction &&
+                    leg.originalId.ifBlank { leg.localId } ==
+                    p.originalId.ifBlank { p.localId }
+            }.coerceAtLeast(1)
             val triggerLabel = when (p.role) {
                 "RISE_FALL_2" -> "+40.0%"
                 "RISE_FALL_3" -> "+50.0%"
+                "RISE_FALL_4" -> "+60.0%"
                 else -> "+30.0%"
             }
                 if (p.basketClosePending && p.basketCloseAtMarket) {
@@ -2595,7 +2620,7 @@ render()
                             "Leg 2+3 Basket Exit: PENDING · Closing both legs · Basket net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                         }
                     } else if (p.role.startsWith("RISE_FALL_")) {
-                        "Combined Basket Exit: PENDING · Closing all 3 stakes · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                        "Combined Basket Exit: PENDING · Closing all $basketStakeCount stakes · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
                     } else if (!p.canSell) {
                         "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
                     } else {
@@ -2664,8 +2689,8 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction → 2 Extreme 4H OB + displacement FVG only → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 3 x Rise/Fall 3% · 12H · No trade/building limit") {})
-sCard.addView(settingRow("Profit Protection", "Combined 3 stakes towards 100% of 1 stake · Peak +100% protects +90% · +110% protects +100% · Then +10% steps") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction → 2 Extreme 4H OB + displacement FVG only → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 4 x Rise/Fall 2.5% · 12H · No trade/building limit") {})
+sCard.addView(settingRow("Profit Protection", "Combined 4 stakes towards 100% of 1 stake · Peak +100% protects +90% · +110% protects +100% · Then +10% steps") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
@@ -4018,4 +4043,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
