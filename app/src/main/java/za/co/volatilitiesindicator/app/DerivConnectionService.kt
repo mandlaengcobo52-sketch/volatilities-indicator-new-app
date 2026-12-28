@@ -1905,13 +1905,17 @@ class DerivConnectionService : Service() {
     private fun isExecutionRole(role: String): Boolean =
         role == "ORIGINAL" || role.startsWith("RETEST") || role.startsWith("RISE_FALL_")
 
-    private fun setupKeyAlreadyExecuted(setupKey: String): Boolean =
-        setupKey.isNotBlank() && setupKey in consumedEngineSignals &&
-            positions.values.any {
-                it.setupKey == setupKey &&
-                    (it.contractId > 0L ||
-                        (it.status != "CLOSED" && !it.status.startsWith("ERROR")))
-            }
+    private fun setupKeyAlreadyExecuted(setupKey: String): Boolean {
+        if (setupKey.isBlank() || setupKey !in consumedEngineSignals) return false
+        // Clearing trade history removes the position, but the setup
+        // was still executed. Consumed signal alone must block
+        // re-execution. Only a rejected leg with no contract may retry.
+        val rejectedWithoutContract = positions.values.any {
+            it.setupKey == setupKey && it.contractId <= 0L &&
+                it.status.startsWith("ERROR")
+        }
+        return !rejectedWithoutContract
+    }
 
     private fun closePairedExecution2LegIfOtherFailed(failedPosition: Position) {
         val pairedRole = when (failedPosition.role) {
