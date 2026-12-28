@@ -4557,17 +4557,17 @@ if (currentPercent > position.trailingPeakPercent) {
             val auditStage1 =
                 "1. MARKET STRUCTURE: 4H $dirWord · H4 ${ob.h4Structure}"
             val auditStage2 =
-                2. EXTREME 4H ORDER BLOCK: $dirWord OB ${ob.low}-${ob.high} " +
+                "2. EXTREME 4H ORDER BLOCK: $dirWord OB ${ob.low}-${ob.high} " +
                     "(${ts(ob.originEpoch)}) · IDENTIFIED (${ts(ob.identifiedEpoch)}) · " +
                     "FVG ${ob.fvgLow}-${ob.fvgHigh}"
             val auditStage3 =
-                3. 4H OB MITIGATION: MITIGATED (${ts(ob.touchedEpoch)}) · " +
+                "3. 4H OB MITIGATION: MITIGATED (${ts(ob.touchedEpoch)}) · " +
                     "MITIGATED 4H EXPIRY ${ts(h1TouchCandleEndEpoch(ob))}"
             val auditStage4 =
-                4. 1H OB (PINK): ${ob.entryObLow}-${ob.entryObHigh} " +
+                "4. 1H OB (PINK): ${ob.entryObLow}-${ob.entryObHigh} " +
                     "IDENTIFIED (${ts(ob.entryObIdentifiedEpoch)})"
             val auditStage5 =
-                5. 1H CHoCH: COMPLETED · CLOSE BEYOND PINK " +
+                "5. 1H CHoCH: COMPLETED · CLOSE BEYOND PINK " +
                     "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)})"
 
             fun protectionText(role: String): String =
