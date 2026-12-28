@@ -1561,6 +1561,14 @@ render()
             ?.takeIf { !it.invalidated && !it.consumed }
         val bearOb = svc?.bearishOrderBlocks?.get(symbol)
             ?.takeIf { !it.invalidated && !it.consumed }
+        val bullExtremeOb = svc?.bullishExtremeOrderBlocks?.get(symbol)
+            ?.takeIf { !it.invalidated && !it.consumed }
+        val bullRegularOb = svc?.bullishRegularOrderBlocks?.get(symbol)
+            ?.takeIf { !it.invalidated && !it.consumed }
+        val bearExtremeOb = svc?.bearishExtremeOrderBlocks?.get(symbol)
+            ?.takeIf { !it.invalidated && !it.consumed }
+        val bearRegularOb = svc?.bearishRegularOrderBlocks?.get(symbol)
+            ?.takeIf { !it.invalidated && !it.consumed }
         val livePositions = svc?.positions?.values ?: positions.values
         val runningPositions = livePositions.filter {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
@@ -1588,6 +1596,32 @@ render()
         val bearChochEp = bearOb?.h1ChochEpoch?.takeIf { it > 0L }
             ?: (svc?.bearishChochTime?.get(symbol) ?: 0L)
 
+        val bullExtremeSweepLvl = bullExtremeOb?.h1SweepPrice?.takeIf { it > 0.0 }
+            ?: bullSweepLvl
+        val bullExtremeSweepEp = bullExtremeOb?.h1SweepEpoch?.takeIf { it > 0L }
+            ?: bullSweepEp
+        val bullExtremeChochLvl = bullExtremeOb?.h1ChochPrice?.takeIf { it > 0.0 }
+            ?: bullChochLvl
+        val bullExtremeChochEp = bullExtremeOb?.h1ChochEpoch?.takeIf { it > 0L }
+            ?: bullChochEp
+        val bullRegularSweepLvl = bullRegularOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bullRegularSweepEp = bullRegularOb?.h1SweepEpoch?.takeIf { it > 0L } ?: 0L
+        val bullRegularChochLvl = bullRegularOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bullRegularChochEp = bullRegularOb?.h1ChochEpoch?.takeIf { it > 0L } ?: 0L
+
+        val bearExtremeSweepLvl = bearExtremeOb?.h1SweepPrice?.takeIf { it > 0.0 }
+            ?: bearSweepLvl
+        val bearExtremeSweepEp = bearExtremeOb?.h1SweepEpoch?.takeIf { it > 0L }
+            ?: bearSweepEp
+        val bearExtremeChochLvl = bearExtremeOb?.h1ChochPrice?.takeIf { it > 0.0 }
+            ?: bearChochLvl
+        val bearExtremeChochEp = bearExtremeOb?.h1ChochEpoch?.takeIf { it > 0L }
+            ?: bearChochEp
+        val bearRegularSweepLvl = bearRegularOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bearRegularSweepEp = bearRegularOb?.h1SweepEpoch?.takeIf { it > 0L } ?: 0L
+        val bearRegularChochLvl = bearRegularOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bearRegularChochEp = bearRegularOb?.h1ChochEpoch?.takeIf { it > 0L } ?: 0L
+
         // Executed = blue until expiry. Closed = original colour.
         // Blue comes from pipeline execution itself, not only from
         // Trade list, because executed stakes may be missing/cleared
@@ -1611,9 +1645,9 @@ render()
             return !allClosed
         }
         val bullRunning = runningPositions.any { it.direction == "RISE" } ||
-            executedBlue(bullOb)
+            executedBlue(bullExtremeOb) || executedBlue(bullRegularOb)
         val bearRunning = runningPositions.any { it.direction == "FALL" } ||
-            executedBlue(bearOb)
+            executedBlue(bearExtremeOb) || executedBlue(bearRegularOb)
         indexTitleViews[symbol]?.setTextColor(
             if (bullRunning || bearRunning) blue else indexColor(symbol)
         )
@@ -1717,21 +1751,21 @@ render()
             val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
             return when {
                 ob.firstExecutionEpoch > 0L ->
-                    "6. $dirWord EXECUTED · ${executionStakeLabel(ob, riseFallWord)} · 12H"
+                    "6. $dirWord ${ob.obType} EXECUTED · ${executionStakeLabel(ob, riseFallWord)} · 12H"
                 executionReady(ob) ->
-                    "6. $dirWord EXECUTION READY · ${executionStakeLabel(ob, riseFallWord)} · UNTIL ${formatDateTime(executionDeadline(ob))}"
+                    "6. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord)} · UNTIL ${formatDateTime(executionDeadline(ob))}"
                 hasM15Ob(ob) ->
-                    "5. $dirWord 1H CHoCH NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
+                    "5. $dirWord ${ob.obType} 1H CHoCH NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
                 obMitigated(ob) && nowSec >= h1TouchEnd(ob) ->
-                    "4. $dirWord 1H OB (PINK) WAITING IDENTIFICATION"
+                    "4. $dirWord ${ob.obType} 1H OB (PINK) WAITING IDENTIFICATION"
                 obMitigated(ob) ->
-                    "3. $dirWord 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
-                else -> "3. $dirWord 4H OB MITIGATION WAITING"
+                    "3. $dirWord ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
+                else -> "3. $dirWord ${ob.obType} 4H OB MITIGATION WAITING"
             }
         }
 
         fun obSignature(ob: OrderBlockState?): String = if (ob == null) "-" else listOf(
-            ob.direction, ob.setupMode, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
+            ob.direction, ob.obType, ob.setupMode, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
             ob.h1SweepPrice, ob.h1SweepEpoch, ob.h1ChochPrice, ob.h1ChochEpoch,
             ob.touched, ob.touchedEpoch, ob.entryObLow, ob.entryObHigh,
             ob.entryObEpoch, ob.entryObIdentifiedEpoch, ob.m15ObTouched,
@@ -1748,16 +1782,25 @@ render()
             ob.secondExecutionEpoch
         ).joinToString(",")
 
-        val bullReady = executionReady(bullOb) || retestReady(bullOb)
-        val bearReady = executionReady(bearOb) || retestReady(bearOb)
-        val bullBlocked = execution1BlockText(bullOb).isNotBlank()
-        val bearBlocked = execution1BlockText(bearOb).isNotBlank()
+        val bullReady = executionReady(bullExtremeOb) ||
+            executionReady(bullRegularOb) ||
+            retestReady(bullExtremeOb) || retestReady(bullRegularOb)
+        val bearReady = executionReady(bearExtremeOb) ||
+            executionReady(bearRegularOb) ||
+            retestReady(bearExtremeOb) || retestReady(bearRegularOb)
+        val bullBlocked = execution1BlockText(bullExtremeOb).isNotBlank() ||
+            execution1BlockText(bullRegularOb).isNotBlank()
+        val bearBlocked = execution1BlockText(bearExtremeOb).isNotBlank() ||
+            execution1BlockText(bearRegularOb).isNotBlank()
         val signature = buildString {
             append(autoTradingEnabled).append('|')
             append(runningPositions.sortedBy { it.localId }
                 .joinToString(",") { "${it.localId}:${it.status}:${it.direction}" })
                 .append('|')
-            append(obSignature(bullOb)).append('|').append(obSignature(bearOb)).append('|')
+            append(obSignature(bullExtremeOb)).append('|')
+                .append(obSignature(bullRegularOb)).append('|')
+                .append(obSignature(bearExtremeOb)).append('|')
+                .append(obSignature(bearRegularOb)).append('|')
             append(bullSweepLvl).append(',').append(bullSweepEp).append(',')
             append(bullChochLvl).append(',').append(bullChochEp).append('|')
             append(bearSweepLvl).append(',').append(bearSweepEp).append(',')
@@ -1795,37 +1838,57 @@ render()
         lastIndexCardSignature[symbol] = signature
 
         val bullS1 = currentH4 == "BULLISH"
-        val bullS2 = bullOb != null
-        val bullS3 = obMitigated(bullOb)
-        val bullS4 = hasM15Ob(bullOb)
-        val bullS5 = bullOb != null && bullOb.m15ConfirmationEpoch > 0L
-        val bullS6 = bullOb != null && bullOb.firstExecutionEpoch > 0L
-        val bullS7 = bullS6
-        val bullS8 = false
-        val bullS9 = false
+        val bullExtremeS2 = bullExtremeOb != null
+        val bullExtremeS3 = obMitigated(bullExtremeOb)
+        val bullExtremeS4 = hasM15Ob(bullExtremeOb)
+        val bullExtremeS5 = bullExtremeOb != null &&
+            bullExtremeOb.m15ConfirmationEpoch > 0L
+        val bullExtremeS6 = bullExtremeOb != null &&
+            bullExtremeOb.firstExecutionEpoch > 0L
+        val bullExtremeS7 = bullExtremeS6
+        val bullRegularS2 = bullRegularOb != null
+        val bullRegularS3 = obMitigated(bullRegularOb)
+        val bullRegularS4 = hasM15Ob(bullRegularOb)
+        val bullRegularS5 = bullRegularOb != null &&
+            bullRegularOb.m15ConfirmationEpoch > 0L
+        val bullRegularS6 = bullRegularOb != null &&
+            bullRegularOb.firstExecutionEpoch > 0L
+        val bullRegularS7 = bullRegularS6
 
         val bearS1 = currentH4 == "BEARISH"
-        val bearS2 = bearOb != null
-        val bearS3 = obMitigated(bearOb)
-        val bearS4 = hasM15Ob(bearOb)
-        val bearS5 = bearOb != null && bearOb.m15ConfirmationEpoch > 0L
-        val bearS6 = bearOb != null && bearOb.firstExecutionEpoch > 0L
-        val bearS7 = bearS6
-        val bearS8 = false
-        val bearS9 = false
+        val bearExtremeS2 = bearExtremeOb != null
+        val bearExtremeS3 = obMitigated(bearExtremeOb)
+        val bearExtremeS4 = hasM15Ob(bearExtremeOb)
+        val bearExtremeS5 = bearExtremeOb != null &&
+            bearExtremeOb.m15ConfirmationEpoch > 0L
+        val bearExtremeS6 = bearExtremeOb != null &&
+            bearExtremeOb.firstExecutionEpoch > 0L
+        val bearExtremeS7 = bearExtremeS6
+        val bearRegularS2 = bearRegularOb != null
+        val bearRegularS3 = obMitigated(bearRegularOb)
+        val bearRegularS4 = hasM15Ob(bearRegularOb)
+        val bearRegularS5 = bearRegularOb != null &&
+            bearRegularOb.m15ConfirmationEpoch > 0L
+        val bearRegularS6 = bearRegularOb != null &&
+            bearRegularOb.firstExecutionEpoch > 0L
+        val bearRegularS7 = bearRegularS6
 
+        val visibleObs = listOfNotNull(
+            bullExtremeOb, bullRegularOb, bearExtremeOb, bearRegularOb
+        )
+        val readyObs = visibleObs.filter { executionReady(it) }
         val masterDecision = when {
-            bullOb != null && executionReady(bullOb) ->
-                "6. BULLISH EXECUTION READY · 4 x RISE 2.5%"
-            bearOb != null && executionReady(bearOb) ->
-                "6. BEARISH EXECUTION READY · 4 x FALL 2.5%"
-            bullOb != null && bearOb != null ->
-                "DUAL PIPELINE · ${stageText(bullOb)} | ${stageText(bearOb)}"
-            bullOb != null -> stageText(bullOb)
-            bearOb != null -> stageText(bearOb)
+            readyObs.isNotEmpty() -> readyObs.joinToString(" | ") { ob ->
+                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
+                "6. $dirWord ${ob.obType} EXECUTION READY · 4 x $riseFallWord 2.5%"
+            }
+            visibleObs.size > 1 ->
+                "PIPELINES · " + visibleObs.joinToString(" | ") { stageText(it) }
+            visibleObs.size == 1 -> stageText(visibleObs.first())
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
-            bullS1 -> "1. 4H BULLISH · WAITING EXTREME 4H OB + DISPLACEMENT FVG"
-            bearS1 -> "1. 4H BEARISH · WAITING EXTREME 4H OB + DISPLACEMENT FVG"
+            bullS1 -> "1. 4H BULLISH · WAITING EXTREME / REGULAR 4H OB + DISPLACEMENT FVG"
+            bearS1 -> "1. 4H BEARISH · WAITING EXTREME / REGULAR 4H OB + DISPLACEMENT FVG"
             else -> "1. 4H ${currentH4.ifBlank { "--" }} · WAITING 4H DIRECTION"
         }
 
@@ -1834,12 +1897,13 @@ render()
         decView?.setTextColor(when {
             (bullRunning || bearRunning) &&
                 masterDecision.contains("EXECUTED") -> blue
-            atStage5(bullOb) || atStage5(bearOb) -> pink
+            atStage5(bullExtremeOb) || atStage5(bullRegularOb) ||
+                atStage5(bearExtremeOb) || atStage5(bearRegularOb) -> pink
             else -> green
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME 4H OB + DISPLACEMENT FVG ONLY · 1H PINK ENTRY · RISE/FALL ONLY · 4 x 2.5% · 12H · NO TRADE/BUILDING LIMIT"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · DISPLACEMENT FVG · 1H PINK ENTRY · RISE/FALL ONLY · 4 x 2.5% EACH · 12H · NO TRADE/BUILDING LIMIT"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1847,6 +1911,7 @@ render()
         fun addSideSection(
             headerTitle: String,
             directionWord: String,
+            obType: String,
             accentColor: Int,
             isRunningSide: Boolean,
             s1: Boolean, sweepLvl: Double, sweepEp: Long,
@@ -1871,7 +1936,7 @@ render()
             // stage 4, waiting close beyond pink belongs at stage 5.
             val executionText = when {
                 ob != null && ob.firstExecutionEpoch > 0L ->
-                    "EXECUTED · ${executionStakeLabel(ob, if (directionWord == "BULLISH") "RISE" else "FALL")} · 12H"
+                    "$obType EXECUTED · ${executionStakeLabel(ob, if (directionWord == "BULLISH") "RISE" else "FALL")} · 12H"
                 executionReady(ob) && !autoTradingEnabled ->
                     "EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) ->
@@ -1884,11 +1949,11 @@ render()
             val riseFallWord = if (dirWord == "BULLISH") "RISE" else "FALL"
             val stageLines = listOf(
                 "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "4H $dirWord" else "4H ${currentH4.ifBlank { "--" }} · NO $dirWord DIRECTION"}" to s1,
-                "2. EXTREME 4H ORDER BLOCK [${if (s2) "✓" else " "}] ${if (ob != null) "EXTREME OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · DISPLACEMENT FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING EXTREME 4H OB + DISPLACEMENT FVG" else "WAITING"}" to s2,
-                "3. 4H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED 4H EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND 4H OB" else "WAITING"}" to s3,
+                "2. $obType 4H ORDER BLOCK [${if (s2) "✓" else " "}] ${if (ob != null) "$obType OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · DISPLACEMENT FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING $obType 4H OB + DISPLACEMENT FVG" else "WAITING"}" to s2,
+                "3. $obType 4H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED 4H EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND $obType 4H OB" else "WAITING"}" to s3,
                 "4. 1H OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (s3) "WAITING MITIGATED 4H EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
                 "5. 1H CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK" else "WAITING PINK"}" to s5,
-                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · 12H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
+                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "$obType EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · 12H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
                 "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "COMBINED ${combinedStakeCount(ob)} STAKES TO 100% OF 1 STAKE · PEAK +100% PROTECTS +90% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
             )
 
@@ -1911,35 +1976,71 @@ render()
         }
 
         addSideSection(
-            headerTitle = "▲ BULLISH PIPELINE (RISE ONLY)",
+            headerTitle = "▲ BULLISH EXTREME PIPELINE (RISE ONLY)",
             directionWord = "BULLISH",
+            obType = "EXTREME",
             accentColor = green,
-            isRunningSide = bullRunning,
-            s1 = bullS1, sweepLvl = bullSweepLvl, sweepEp = bullSweepEp,
-            s2 = bullS2, chochLvl = bullChochLvl, chochEp = bullChochEp,
-            s3 = bullS3, ob = bullOb,
-            s4 = bullS4,
-            s5 = bullS5,
-            s6 = bullS6,
-            s7 = bullS7,
-            s8 = bullS8,
-            s9 = bullS9
+            isRunningSide = executedBlue(bullExtremeOb),
+            s1 = bullS1, sweepLvl = bullExtremeSweepLvl, sweepEp = bullExtremeSweepEp,
+            s2 = bullExtremeS2, chochLvl = bullExtremeChochLvl, chochEp = bullExtremeChochEp,
+            s3 = bullExtremeS3, ob = bullExtremeOb,
+            s4 = bullExtremeS4,
+            s5 = bullExtremeS5,
+            s6 = bullExtremeS6,
+            s7 = bullExtremeS7,
+            s8 = false,
+            s9 = false
         )
 
         addSideSection(
-            headerTitle = "▼ BEARISH PIPELINE (FALL ONLY)",
+            headerTitle = "▲ BULLISH REGULAR PIPELINE (RISE ONLY)",
+            directionWord = "BULLISH",
+            obType = "REGULAR",
+            accentColor = green,
+            isRunningSide = executedBlue(bullRegularOb),
+            s1 = bullS1, sweepLvl = bullRegularSweepLvl, sweepEp = bullRegularSweepEp,
+            s2 = bullRegularS2, chochLvl = bullRegularChochLvl, chochEp = bullRegularChochEp,
+            s3 = bullRegularS3, ob = bullRegularOb,
+            s4 = bullRegularS4,
+            s5 = bullRegularS5,
+            s6 = bullRegularS6,
+            s7 = bullRegularS7,
+            s8 = false,
+            s9 = false
+        )
+
+        addSideSection(
+            headerTitle = "▼ BEARISH EXTREME PIPELINE (FALL ONLY)",
             directionWord = "BEARISH",
+            obType = "EXTREME",
             accentColor = red,
-            isRunningSide = bearRunning,
-            s1 = bearS1, sweepLvl = bearSweepLvl, sweepEp = bearSweepEp,
-            s2 = bearS2, chochLvl = bearChochLvl, chochEp = bearChochEp,
-            s3 = bearS3, ob = bearOb,
-            s4 = bearS4,
-            s5 = bearS5,
-            s6 = bearS6,
-            s7 = bearS7,
-            s8 = bearS8,
-            s9 = bearS9
+            isRunningSide = executedBlue(bearExtremeOb),
+            s1 = bearS1, sweepLvl = bearExtremeSweepLvl, sweepEp = bearExtremeSweepEp,
+            s2 = bearExtremeS2, chochLvl = bearExtremeChochLvl, chochEp = bearExtremeChochEp,
+            s3 = bearExtremeS3, ob = bearExtremeOb,
+            s4 = bearExtremeS4,
+            s5 = bearExtremeS5,
+            s6 = bearExtremeS6,
+            s7 = bearExtremeS7,
+            s8 = false,
+            s9 = false
+        )
+
+        addSideSection(
+            headerTitle = "▼ BEARISH REGULAR PIPELINE (FALL ONLY)",
+            directionWord = "BEARISH",
+            obType = "REGULAR",
+            accentColor = red,
+            isRunningSide = executedBlue(bearRegularOb),
+            s1 = bearS1, sweepLvl = bearRegularSweepLvl, sweepEp = bearRegularSweepEp,
+            s2 = bearRegularS2, chochLvl = bearRegularChochLvl, chochEp = bearRegularChochEp,
+            s3 = bearRegularS3, ob = bearRegularOb,
+            s4 = bearRegularS4,
+            s5 = bearRegularS5,
+            s6 = bearRegularS6,
+            s7 = bearRegularS7,
+            s8 = false,
+            s9 = false
         )
 
         chartViews[symbol]?.invalidate()
@@ -1980,6 +2081,30 @@ render()
             color = Color.rgb(244, 67, 54)
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
+        }
+        private val bullRegularObFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(35, 0, 200, 83)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val bullRegularObStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 200, 83)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(dp(5).toFloat(), dp(3).toFloat()), 0f
+            )
+        }
+        private val bearRegularObFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(35, 244, 67, 54)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val bearRegularObStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(244, 67, 54)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(dp(5).toFloat(), dp(3).toFloat()), 0f
+            )
         }
         private val fvgFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(65, 33, 150, 243)
@@ -2128,21 +2253,35 @@ render()
             }
 
             val svc = connectionService
-            // Chart rule: draw the exact OBs selected for the bullish and
-            // bearish pipelines. Do not independently select another OB
-            // from the active pool, because that can draw a different zone
+            // Chart rule: draw the exact OBs selected for the four
+            // pipelines. Do not independently select another OB from
+            // the active pool, because that can draw a different zone
             // from the setup shown in the pipeline.
-            // Both identified buildings may appear: bullish green,
-            // bearish red, FVG blue, pink when identified.
-            val bullOb = svc?.bullishOrderBlocks?.get(symbol)
+            // Extreme is solid, regular is dashed with lighter fill.
+            // Bullish green, bearish red, FVG blue, pink when identified.
+            val bullExtremeOb = svc?.bullishExtremeOrderBlocks?.get(symbol)
                 ?.takeIf {
                     !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low
                 }
-            val bearOb = svc?.bearishOrderBlocks?.get(symbol)
+            val bullRegularOb = svc?.bullishRegularOrderBlocks?.get(symbol)
                 ?.takeIf {
                     !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low
                 }
-            val activeObs = listOfNotNull(bullOb, bearOb)
+            val bearExtremeOb = svc?.bearishExtremeOrderBlocks?.get(symbol)
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low
+                }
+            val bearRegularOb = svc?.bearishRegularOrderBlocks?.get(symbol)
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low
+                }
+            // Same candle labelled both types is one zone: keep extreme.
+            // Regular drawn first so solid extreme stays visible on top.
+            val activeObs = listOfNotNull(
+                bullExtremeOb, bearExtremeOb, bullRegularOb, bearRegularOb
+            ).distinctBy {
+                "${it.direction}|${it.originEpoch}|${it.low}|${it.high}"
+            }.sortedBy { if (it.obType == "REGULAR") 0 else 1 }
             fun chartContainingH1(epoch: Long): DerivApiClient.Candle? =
                 h1List?.firstOrNull { epoch in it.epoch until it.epoch + 3600L }
             fun chartObMitigated(ob: OrderBlockState): Boolean {
@@ -2232,19 +2371,33 @@ render()
             }
 
             // ONLY markings on the chart:
-            // 1. 4H Bullish OB - Green box, when identified.
-            // 2. 4H Bearish OB - Red box, when identified.
-            // 3. FVG - Blue box, when identified. Bullish and bearish
+            // 1. 4H Bullish Extreme OB - solid green box.
+            // 2. 4H Bullish Regular OB - dashed green box, lighter fill.
+            // 3. 4H Bearish Extreme OB - solid red box.
+            // 4. 4H Bearish Regular OB - dashed red box, lighter fill.
+            // 5. FVG - Blue box, when identified. Bullish and bearish
             //    FVG are both blue, drawn like the OB box from the
             //    FVG candle extending right. No words on the chart.
-            // 4. 1H Bullish OB - Pink box, when identified.
-            // 5. 1H Bearish OB - Pink box, when identified.
+            // 6. 1H Bullish OB - Pink box, when identified.
+            // 7. 1H Bearish OB - Pink box, when identified.
             activeObs.forEach { zone ->
                 epochStartX(zone.originEpoch)?.let { obStartX ->
                     val obTopY = priceToY(zone.high)
                     val obBotY = priceToY(zone.low)
-                    val fill = if (zone.direction == "RISE") bullObFillPaint else bearObFillPaint
-                    val stroke = if (zone.direction == "RISE") bullObStrokePaint else bearObStrokePaint
+                    val fill = when {
+                        zone.direction == "RISE" && zone.obType == "REGULAR" ->
+                            bullRegularObFillPaint
+                        zone.direction == "RISE" -> bullObFillPaint
+                        zone.obType == "REGULAR" -> bearRegularObFillPaint
+                        else -> bearObFillPaint
+                    }
+                    val stroke = when {
+                        zone.direction == "RISE" && zone.obType == "REGULAR" ->
+                            bullRegularObStrokePaint
+                        zone.direction == "RISE" -> bullObStrokePaint
+                        zone.obType == "REGULAR" -> bearRegularObStrokePaint
+                        else -> bearObStrokePaint
+                    }
                     canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, fill)
                     canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, stroke)
                 }
