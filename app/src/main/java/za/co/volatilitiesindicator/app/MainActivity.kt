@@ -2266,7 +2266,7 @@ render()
             // One card per index + direction. Stake 1, 2 and 3 of the
             // same index stay together inside that card, in order.
             val grouped = running.groupBy {
-                "${it.symbol}|${it.direction}|${it.contractType}"
+                "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
             }.values.sortedWith(
                 compareBy<List<Position>> {
                     it.minOf { p -> p.executionEpoch.takeIf { ep -> ep > 0L } ?: p.openedAtEpoch }
@@ -2339,7 +2339,7 @@ render()
 
         body.addView(divider())
         body.addView(text("TRADE HISTORY", 16f, cyan, true))
-        body.addView(text("Completed contracts with full 1-9 instruction timestamp audit.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Completed contracts with full 1-7 instruction timestamp audit.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(8))
         val closed = positions.values.filter { isHistoryTrade(it) }
             .sortedByDescending { maxOf(it.closedAt, it.executionEpoch) }
@@ -2353,56 +2353,87 @@ render()
             emptyHist.addView(text("No completed trades yet.", 13f, muted))
             body.addView(emptyHist)
         } else {
-            closed.forEach { p ->
+            // One history card per index execution. Stake 1, 2 and 3
+            // together, audit 1-5 once, stake 6-7 under each stake.
+            val groupedClosed = closed.groupBy {
+                "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
+            }.values.sortedByDescending { group ->
+                group.maxOf { maxOf(it.closedAt, it.executionEpoch) }
+            }
+            groupedClosed.forEach { group ->
+                val stakes = group.sortedWith(
+                    compareBy<Position> {
+                        it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                    }.thenBy { it.executionEpoch }
+                )
+                val first = stakes.first()
                 val hc = card()
-                val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
                 val dirTitle = when {
-                    p.contractType == "CALL" -> "BULLISH RISE"
-                    p.contractType == "PUT" -> "BEARISH FALL"
-                    p.direction == "RISE" -> "BULLISH TOUCH"
-                    p.direction == "FALL" -> "BEARISH TOUCH"
-                    else -> p.direction
+                    first.contractType == "CALL" -> "BULLISH RISE"
+                    first.contractType == "PUT" -> "BEARISH FALL"
+                    first.direction == "RISE" -> "BULLISH TOUCH"
+                    first.direction == "FALL" -> "BEARISH TOUCH"
+                    else -> first.direction
                 }
-                hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 14f, if (p.profit >= 0) green else red, true))
-                hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
-                if (p.status.startsWith("ERROR")) {
-                    hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
-                } else {
-                    hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
-                }
-                val finalPercent = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
-val peakPercent = maxOf(p.trailingPeakPercent, finalPercent, 0.0)
-val growthLabel = when {
-    peakPercent <= 0.0 -> "NEVER GREW"
-    peakPercent < 10.0 -> "WEAK GROWTH"
-    peakPercent < 20.0 -> "GREW 10-19%"
-    peakPercent < 30.0 -> "GREW 20-29%"
-    else -> "GREW 30%+"
-}
-val peakText = if (!p.peakProfitRecorded && peakPercent < 30.0) {
-    "Peak profit: NOT RECORDED BELOW OLD +30% TRIGGER"
-} else {
-    "Peak profit: +${String.format(Locale.US, "%.1f", peakPercent)}% · $growthLabel"
-}
-hc.addView(text(peakText, 12f, when {
-    !p.peakProfitRecorded && peakPercent < 30.0 -> yellow
-    peakPercent >= 20.0 -> green
-    peakPercent > 0.0 -> yellow
-    else -> red
-}, true))
-                hc.addView(text("Executed: ${formatDateTime(p.executionEpoch)}", 11f, cyan))
-                hc.addView(text("Exited: ${formatDateTime(maxOf(p.closedAt, p.executionEpoch))}${if (p.exitPrice > 0.0) " @ ${formatPrice(p.symbol, p.exitPrice)}" else ""}", 11f, cyan))
-                val auditLines = listOf(p.auditStage1Text, p.auditStage2Text, p.auditStage3Text, p.auditStage4Text, p.auditStage5Text, p.auditStage6Text, p.auditStage7Text, p.auditStage8Text, p.auditStage9Text).filter { it.isNotBlank() }
-                if (auditLines.isNotEmpty()) {
+                val totalProfit = stakes.sumOf { it.profit }
+                hc.addView(text("${displayIndexName(first.symbol)} · $dirTitle (${first.status})", 14f, if (totalProfit >= 0) green else red, true))
+                hc.addView(text(
+                    "Stakes: ${stakes.size} · Total Stake: ${formatMoney(stakes.sumOf { it.stake }, accountCurrency)} · Total Final P/L: ${formatSignedMoney(totalProfit)}",
+                    12f, if (totalProfit >= 0) green else red, true
+                ))
+                hc.addView(text("Executed: ${formatDateTime(stakes.minOf { it.executionEpoch })}", 11f, cyan))
+                val exitedEpoch = stakes.maxOf { maxOf(it.closedAt, it.executionEpoch) }
+                hc.addView(text("Exited: ${formatDateTime(exitedEpoch)}${if (first.exitPrice > 0.0) " @ ${formatPrice(first.symbol, first.exitPrice)}" else ""}", 11f, cyan))
+
+                val commonAudit = listOf(
+                    first.auditStage1Text, first.auditStage2Text, first.auditStage3Text,
+                    first.auditStage4Text, first.auditStage5Text
+                ).filter { it.isNotBlank() }
+                if (commonAudit.isNotEmpty()) {
                     hc.addView(divider())
-                    val newAudit = p.auditStage9Text.contains("EXECUTION 2") || p.auditStage1Text.contains("MARKET STRUCTURE")
-                    hc.addView(text(if (newAudit) "1-7 INSTRUCTION EXECUTION AUDIT:" else "EXECUTION AUDIT:", 11f, green, true))
-                    auditLines.forEach { line ->
-                        hc.addView(text(line, 10.5f, muted))
+                    hc.addView(text("1-7 INSTRUCTION EXECUTION AUDIT:", 11f, green, true))
+                    commonAudit.forEach { line -> hc.addView(text(line, 10.5f, muted)) }
+                }
+
+                stakes.forEach { p ->
+                    hc.addView(space(8))
+                    hc.addView(divider())
+                    hc.addView(text(
+                        if (p.role.startsWith("RISE_FALL_"))
+                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3"
+                        else p.role,
+                        13f, cyan, true
+                    ))
+                    val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
+                    hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
+                    if (p.status.startsWith("ERROR")) {
+                        hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
+                    } else {
+                        hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                     }
-                    if (!newAudit) {
-                        hc.addView(text("${if (p.direction == "RISE") "BULLISH" else "BEARISH"} EXECUTION @ ${formatDateTime(p.executionEpoch)}", 10.5f, muted))
+                    val finalPercent = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
+                    val peakPercent = maxOf(p.trailingPeakPercent, finalPercent, 0.0)
+                    val growthLabel = when {
+                        peakPercent <= 0.0 -> "NEVER GREW"
+                        peakPercent < 10.0 -> "WEAK GROWTH"
+                        peakPercent < 20.0 -> "GREW 10-19%"
+                        peakPercent < 30.0 -> "GREW 20-29%"
+                        else -> "GREW 30%+"
                     }
+                    val peakText = if (!p.peakProfitRecorded && peakPercent < 30.0) {
+                        "Peak profit: NOT RECORDED BELOW OLD +30% TRIGGER"
+                    } else {
+                        "Peak profit: +${String.format(Locale.US, "%.1f", peakPercent)}% · $growthLabel"
+                    }
+                    hc.addView(text(peakText, 12f, when {
+                        !p.peakProfitRecorded && peakPercent < 30.0 -> yellow
+                        peakPercent >= 20.0 -> green
+                        peakPercent > 0.0 -> yellow
+                        else -> red
+                    }, true))
+                    listOf(p.auditStage6Text, p.auditStage7Text, p.auditStage8Text, p.auditStage9Text)
+                        .filter { it.isNotBlank() }
+                        .forEach { line -> hc.addView(text(line, 10.5f, muted)) }
                 }
                 body.addView(hc)
             }
