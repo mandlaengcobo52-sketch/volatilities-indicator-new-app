@@ -169,7 +169,7 @@ class DerivConnectionService : Service() {
     val orderBlockPool get() = activeOrderBlocksByIndex
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val h1ObWindowSec = 8L * 3600L
-    private val executionDurationSec = 6L * 3600L
+    private val executionDurationSec = 12L * 3600L
     // The 6H window is for the 15M CHoCH to confirm after the 15M OB is
     // identified. Execution then has only a 15-minute recovery grace,
     // capped by the 6H deadline. After that the setup is missed, cleared,
@@ -241,7 +241,7 @@ class DerivConnectionService : Service() {
     //    that index.
     // 4) On expiry of the mitigated H1 candle, identify 15M OB (pink).
     // 5) Completed 15M CHoCH: completed 15M candle closes beyond pink.
-    // 6) Execution: 3 separate RISE/FALL stakes of 1% each, 6 hours.
+    // 6) Execution: 3 separate RISE/FALL stakes of 3% each, 12 hours.
     //    No limit on number of trades or buildings.
     // 7) Separate profit protection per stake (see trailing rules).
     @Volatile private var lastPositionsSaveAt = 0L
@@ -903,11 +903,11 @@ class DerivConnectionService : Service() {
                 "execution_text",
                 when {
                     ob != null && ob.firstExecutionEpoch > 0L ->
-                        "6. EXECUTION: $dirWord EXECUTED · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 1% · 6H"
+                        "6. EXECUTION: $dirWord EXECUTED · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 3% · 12H"
                     firstExecutionReady && !autoTradingEnabled ->
                         "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
-                        "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 1%"
+                        "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 3%"
                     ob != null && hasValidM15OrderBlock(ob) ->
                         "5. 15M CHoCH: NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK"
                     ob != null && ob.touched && nowSec >= h1TouchCandleEndEpoch(ob) ->
@@ -1835,7 +1835,19 @@ class DerivConnectionService : Service() {
             if (position.initialStake <= 0.0) position.initialStake = confirmedStake
             position.stake = confirmedStake
         }
-        position.profit = contract.optDouble("profit", position.profit)
+        // Profit must come from bid_price - buy_price. Deriv's first
+        // open-contract update can report profit as payout - stake
+        // (+82.8% on VIX 30) before the sell price is real, which
+        // created a fake peak and closed stakes 1 and 3 at a loss.
+        val bidPrice = contract.optDouble("bid_price", 0.0)
+        val reportedProfit = contract.optDouble("profit", position.profit)
+        position.profit = if (bidPrice.isFinite() && bidPrice > 0.0 &&
+            confirmedStake.isFinite() && confirmedStake > 0.0
+        ) {
+            bidPrice - confirmedStake
+        } else {
+            reportedProfit
+        }
         val entryTick = contract.optDouble("entry_spot", contract.optDouble("entry_tick", 0.0))
         if (entryTick.isFinite() && entryTick > 0.0 && position.entryLastCandleClosePrice <= 0.0) {
             position.entryLastCandleClosePrice = entryTick
@@ -2319,20 +2331,53 @@ class DerivConnectionService : Service() {
     // Peak +100 protects +90, +110 protects +100, then +10 steps.
     private fun evaluateRiseFallCombinedBasket(position: Position) {
         val groupKey = position.originalId.ifBlank { position.localId }
-        val group = positions.values.filter { leg ->
+        val allTwins = positions.values.filter { leg ->
             leg.role.startsWith("RISE_FALL_") &&
                 leg.symbol == position.symbol &&
                 leg.direction == position.direction &&
-                leg.originalId.ifBlank { leg.localId } == groupKey &&
-                (leg.status == "OPEN" || leg.status == "CLOSING") &&
+                leg.originalId.ifBlank { leg.localId } == groupKey
+        }
+        // Closed twin stays in the basket: its final profit still
+        // contributes towards 100% of 1 stake until all twins close.
+        val group = allTwins.filter { leg ->
+            (leg.status == "OPEN" || leg.status == "CLOSING" ||
+                leg.status == "CLOSED") &&
                 leg.contractId > 0L
         }
         if (group.isEmpty()) return
+        val pendingTwin = allTwins.any { leg ->
+            leg.status in setOf(
+                "REQUESTING PROPOSAL", "CHECKING DURATION",
+                "BUYING", "RECONCILING"
+            ) || (leg.contractId <= 0L && leg.status != "CLOSED" &&
+                !leg.status.startsWith("ERROR"))
+        }
+        val youngestOpened = group.map { it.openedAtEpoch }
+            .filter { it > 0L }.maxOrNull() ?: 0L
+        val tooYoung = youngestOpened > 0L &&
+            (System.currentTimeMillis() / 1000L - youngestOpened) < 60L
         val oneStake = group.firstOrNull { it.role == "RISE_FALL_1" }?.stake
             ?.takeIf { it > 0.0 } ?: position.stake
         if (oneStake <= 0.0 || !oneStake.isFinite()) return
         val combinedPercent = (group.sumOf { it.profit } / oneStake) * 100.0
         if (!combinedPercent.isFinite()) return
+        // Wait until all twins are bought and 60 seconds old before
+        // recording peak or closing. Closing only the twins that
+        // happened to be bought first was the VIX 30 fault.
+        if (pendingTwin || tooYoung) {
+            group.forEach { leg ->
+                leg.basketNetPercent = combinedPercent
+                if (tooYoung) {
+                    leg.basketPeakPercent = 0.0
+                    leg.basketStopPercent = 0.0
+                    leg.basketTrailingActivated = false
+                    leg.trailingActivated = false
+                    leg.basketClosePending = false
+                    leg.basketCloseAtMarket = false
+                }
+            }
+            return
+        }
         val oldPeak = group.maxOf { it.basketPeakPercent }
         val oldFloor = group.maxOf { it.basketStopPercent }
         val peakPercent = maxOf(oldPeak, combinedPercent, 0.0)
@@ -2369,6 +2414,11 @@ class DerivConnectionService : Service() {
             return
         }
         group.forEach { leg ->
+            if (leg.status == "CLOSED") {
+                leg.basketClosePending = false
+                leg.basketCloseAtMarket = false
+                return@forEach
+            }
             leg.basketClosePending = true
             leg.basketCloseAtMarket = true
             if (leg.status == "OPEN" && leg.canSell && !leg.trailingClosePending) {
@@ -2394,6 +2444,21 @@ class DerivConnectionService : Service() {
         val wasFloorMissed = position.trailingFloorMissed
         val oldPeakPercent = position.trailingPeakPercent
         val oldStopPercent = position.trailingStopPercent
+        // First 60 seconds: sell price is not reliable yet. Do not
+        // record peak, do not activate basket, do not close.
+        if (position.role.startsWith("RISE_FALL_") &&
+            position.openedAtEpoch > 0L &&
+            (nowEpoch - position.openedAtEpoch) < 60L
+        ) {
+            position.trailingPeakPercent = 0.0
+            position.trailingActivated = false
+            position.basketPeakPercent = 0.0
+            position.basketStopPercent = 0.0
+            position.basketTrailingActivated = false
+            position.basketClosePending = false
+            position.basketCloseAtMarket = false
+            return
+        }
 position.peakProfitRecorded = true
 if (currentPercent > position.trailingPeakPercent) {
     position.trailingPeakPercent = currentPercent
@@ -2992,7 +3057,7 @@ if (currentPercent > position.trailingPeakPercent) {
         val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
         return when {
             ob.firstExecutionEpoch > 0L ->
-                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 1% · 6H"
+                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 3% · 12H"
             m15ExecutionReady(ob, nowSec) ->
                 "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · 3 x $riseFallWord 1%"
             hasValidM15OrderBlock(ob) ->
@@ -4607,7 +4672,7 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             val today = utcDayKey(nowSec)
-            val stake = roundStake(dailyCapital * 0.01)
+            val stake = roundStake(dailyCapital * 0.03)
             if (stake <= 0.0 ||
                 availableBalance + 0.000001 <
                 (stake * neededRoles.size) + reservedStake()
@@ -4675,7 +4740,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     },
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
-                    engineType = "RISE_FALL_ONLY_6H_STAKE_$stakeNo",
+                    engineType = "RISE_FALL_ONLY_12H_STAKE_$stakeNo",
                     setupKey = setupKey,
                     durationSecondsOverride = remainingDuration
                 )
@@ -4690,7 +4755,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     auditStage5Text = auditStage5
                     auditStage6Text =
                         "6. EXECUTION: $dirWord $riseFallWord STAKE $stakeNo " +
-                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (1%) · " +
+                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (3%) · " +
                             "DURATION ${durationText(remainingDuration)} · " +
                             "EXPIRY ${ts(nowSec + remainingDuration)}"
                     auditStage7Text =
@@ -4719,7 +4784,7 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             syncExecutionState(ob)
             obStatus[symbol] =
-                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 1% · 6H"
+                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 3% · 12H"
             freshChochDirection.remove(symbol)
             freshChochEpoch.remove(symbol)
             freshChochPrice.remove(symbol)
