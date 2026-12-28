@@ -169,7 +169,7 @@ class DerivConnectionService : Service() {
     val orderBlockPool get() = activeOrderBlocksByIndex
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val h1ObWindowSec = 8L * 3600L
-    private val executionDurationSec = 3L * 3600L
+    private val executionDurationSec = 6L * 3600L
     // The 6H window is for the 15M CHoCH to confirm after the 15M OB is
     // identified. Execution then has only a 15-minute recovery grace,
     // capped by the 6H deadline. After that the setup is missed, cleared,
@@ -241,7 +241,7 @@ class DerivConnectionService : Service() {
     //    that index.
     // 4) On expiry of the mitigated H1 candle, identify 15M OB (pink).
     // 5) Completed 15M CHoCH: completed 15M candle closes beyond pink.
-    // 6) Execution: 3 separate RISE/FALL stakes of 1% each, 3 hours.
+    // 6) Execution: 3 separate RISE/FALL stakes of 1% each, 6 hours.
     //    No limit on number of trades or buildings.
     // 7) Separate profit protection per stake (see trailing rules).
     @Volatile private var lastPositionsSaveAt = 0L
@@ -903,7 +903,7 @@ class DerivConnectionService : Service() {
                 "execution_text",
                 when {
                     ob != null && ob.firstExecutionEpoch > 0L ->
-                        "6. EXECUTION: $dirWord EXECUTED · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 1% · 3H"
+                        "6. EXECUTION: $dirWord EXECUTED · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 1% · 6H"
                     firstExecutionReady && !autoTradingEnabled ->
                         "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
@@ -2992,7 +2992,7 @@ if (currentPercent > position.trailingPeakPercent) {
         val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
         return when {
             ob.firstExecutionEpoch > 0L ->
-                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 1% · 3H"
+                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 1% · 6H"
             m15ExecutionReady(ob, nowSec) ->
                 "6. EXECUTION: WAITING · 15M CHoCH COMPLETED · READY · 3 x $riseFallWord 1%"
             hasValidM15OrderBlock(ob) ->
@@ -3014,7 +3014,7 @@ if (currentPercent > position.trailingPeakPercent) {
         // Latest OB governs. An older OB does not keep priority because
         // it is nearer price or further advanced. Only two protections
         // remain: a setup that already executed stays primary through
-        // Execution 2, and a building that missed the 3H first-CHoCH
+        // Execution 2, and a building that missed the 6H first-CHoCH
         // window does not block a fresh building. OBs without proven
         // FVG + displacement are eliminated here as well.
         val closedH1 = candlesByIndex[symbol].orEmpty()
@@ -4675,7 +4675,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     },
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
-                    engineType = "RISE_FALL_ONLY_3H_STAKE_$stakeNo",
+                    engineType = "RISE_FALL_ONLY_6H_STAKE_$stakeNo",
                     setupKey = setupKey,
                     durationSecondsOverride = remainingDuration
                 )
@@ -4719,7 +4719,7 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             syncExecutionState(ob)
             obStatus[symbol] =
-                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 1% · 3H"
+                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 1% · 6H"
             freshChochDirection.remove(symbol)
             freshChochEpoch.remove(symbol)
             freshChochPrice.remove(symbol)
