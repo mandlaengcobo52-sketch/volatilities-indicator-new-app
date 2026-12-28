@@ -386,7 +386,7 @@ class MainActivity : Activity() {
     private fun runningTradeSignature(): String =
         positions.values.filter { isRunningTrade(it) }
             .sortedBy { it.localId }
-            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.basketTrailingActivated}:${it.basketFloorMissed}:${it.basketNetPercent.toInt()}:${it.basketPeakPercent.toInt()}:${it.basketStopPercent.toInt()}:${it.trailingFloorMissed}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
+            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.basketTrailingActivated}:${it.basketFloorMissed}:${it.trailingFloorMissed}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
 
     private fun tradeListSignature(): String {
         val running = runningTradeSignature()
@@ -1522,7 +1522,7 @@ render()
         // once every 750 ms per symbol, and the checklist is rebuilt only
         // when its signature actually changes.
         val nowMs = System.currentTimeMillis()
-        if (!forceHeavy && nowMs - (lastIndexHeavyUpdateMs[symbol] ?: 0L) < 750L) return
+        if (!forceHeavy && nowMs - (lastIndexHeavyUpdateMs[symbol] ?: 0L) < 2500L) return
         lastIndexHeavyUpdateMs[symbol] = nowMs
 
         val svc = connectionService
@@ -1605,7 +1605,7 @@ render()
         fun executionMissed(ob: OrderBlockState?): Boolean = false
         fun firstExpiry(ob: OrderBlockState): Long =
             if (ob.firstExpiryEpoch > 0L) ob.firstExpiryEpoch
-            else ob.firstExecutionEpoch + 3L * 3600L
+            else ob.firstExecutionEpoch + 6L * 3600L
         fun retestDeadline(ob: OrderBlockState?): Long {
             if (ob == null || ob.firstExecutionEpoch <= 0L ||
                 ob.retestConfirmationEpoch <= 0L
@@ -1651,7 +1651,7 @@ render()
             val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
             return when {
                 ob.firstExecutionEpoch > 0L ->
-                    "6. $dirWord EXECUTED · 3 x $riseFallWord 1% · 3H"
+                    "6. $dirWord EXECUTED · 3 x $riseFallWord 1% · 6H"
                 executionReady(ob) ->
                     "6. $dirWord EXECUTION READY · 3 x $riseFallWord 1% · UNTIL ${formatDateTime(executionDeadline(ob))}"
                 hasM15Ob(ob) ->
@@ -1768,7 +1768,7 @@ render()
         )
 
         qualificationViews[symbol]?.text =
-            "MODE: REVERSAL + CONTINUATION · LATEST OB · RISE/FALL ONLY · 3 x 1% · 3H · NO TRADE/BUILDING LIMIT"
+            "MODE: REVERSAL + CONTINUATION · LATEST OB · RISE/FALL ONLY · 3 x 1% · 6H · NO TRADE/BUILDING LIMIT"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -1800,7 +1800,7 @@ render()
             // stage 4, waiting close beyond pink belongs at stage 5.
             val executionText = when {
                 ob != null && ob.firstExecutionEpoch > 0L ->
-                    "EXECUTED · 3 x ${if (directionWord == "BULLISH") "RISE" else "FALL"} 1% · 3H"
+                    "EXECUTED · 3 x ${if (directionWord == "BULLISH") "RISE" else "FALL"} 1% · 6H"
                 executionReady(ob) && !autoTradingEnabled ->
                     "EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) ->
@@ -1817,7 +1817,7 @@ render()
                 "3. 1H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED H1 EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND 1H OB" else "WAITING"}" to s3,
                 "4. 15M OB (PINK) [${if (s4) "✓" else " "}] ${if (ob != null && hasM15Ob(ob)) "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" else if (s3) "WAITING MITIGATED H1 EXPIRY / PINK IDENTIFICATION" else "WAITING"}" to s4,
                 "5. 15M CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 15M CLOSE BEYOND PINK" else "WAITING PINK"}" to s5,
-                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · 3 x $riseFallWord 1% · 3H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
+                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · 3 x $riseFallWord 1% · 6H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6,
                 "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "STAKE 1 +30%→+20% · STAKE 2 +40%→+30% · STAKE 3 +50%→+40% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
             )
 
@@ -2297,7 +2297,7 @@ render()
                     pc.addView(divider())
                     pc.addView(text(
                         if (p.role.startsWith("RISE_FALL_"))
-                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3 · 1% · 3H"
+                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3 · 1% · 6H"
                         else p.role,
                         13f, cyan, true
                     ))
@@ -2469,7 +2469,7 @@ render()
         val nowSec = System.currentTimeMillis() / 1000L
         positions.values.forEach { p ->
             val execEp = p.executionEpoch.takeIf { it > 0L } ?: p.openedAtEpoch
-            val expEp = p.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + (p.durationSeconds.takeIf { it > 0L } ?: 10800L) else 0L
+            val expEp = p.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + (p.durationSeconds.takeIf { it > 0L } ?: 21600L) else 0L
 
             val remSec = (expEp - nowSec).coerceAtLeast(0L)
             val countdownStr = if (expEp > 0L) {
@@ -2583,7 +2583,7 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 H4+H1 agree → 2 Latest 1H OB → 3 OB mitigation (other-side mitigation closes ALL open trades on index) → 4 Pink on mitigated H1 expiry → 5 Completed 15M CHoCH close beyond pink → 6 Execution 3 x Rise/Fall 1% · 3H · No trade/building limit") {})
+sCard.addView(settingRow("Strategy Engine", "1 H4+H1 agree → 2 Latest 1H OB → 3 OB mitigation (other-side mitigation closes ALL open trades on index) → 4 Pink on mitigated H1 expiry → 5 Completed 15M CHoCH close beyond pink → 6 Execution 3 x Rise/Fall 1% · 6H · No trade/building limit") {})
 sCard.addView(settingRow("Profit Protection", "Combined 3 stakes towards 100% of 1 stake · Peak +100% protects +90% · +110% protects +100% · Then +10% steps") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
