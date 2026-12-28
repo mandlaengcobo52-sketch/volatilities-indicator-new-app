@@ -2800,6 +2800,7 @@ if (currentPercent > position.trailingPeakPercent) {
             mid.close < mid.open
         }
         if (!directional) return false
+        if (ob.marketStructure.contains("RANGE EXTREME")) return true
         val breakLevel = if (ob.setupMode == "CONTINUATION") {
             ob.h1BosPrice.takeIf { it > 0.0 } ?: ob.h1ChochPrice
         } else {
@@ -4252,6 +4253,126 @@ if (currentPercent > position.trailingPeakPercent) {
                             chochEpoch = existing.h1ChochEpoch,
                             status = orderBlockStageText(symbol, existing, nowSec),
                             mode = existing.setupMode
+                        )
+                    )
+                }
+            }
+
+
+            // Important thing is to get an OB on both sides. If the
+            // 96H sweep + CHoCH route produced nothing for a direction,
+            // take the range-extreme opposing 4H candle for that side:
+            // local swing extreme + displacement FVG beside it, and not
+            // closed through after formation. No sweep/CHoCH gate here;
+            // mitigation, pink and 1H CHoCH still gate execution.
+            for (direction in listOf("RISE", "FALL")) {
+                if (rebuiltObs.any { it.direction == direction }) continue
+                val currentClose = closed.last().close
+                var best: OrderBlockState? = null
+                var bestExtreme = if (direction == "RISE") Double.MAX_VALUE else -Double.MAX_VALUE
+                val firstIndex = maxOf(2, closed.size - 180)
+                for (j in firstIndex until closed.size - 2) {
+                    val candidate = closed[j]
+                    val opposing = if (direction == "FALL") {
+                        candidate.close > candidate.open
+                    } else {
+                        candidate.close < candidate.open
+                    }
+                    if (!opposing) continue
+                    val localExtreme = if (direction == "RISE") {
+                        candidate.low <= closed[j - 1].low &&
+                            candidate.low <= closed[j - 2].low &&
+                            candidate.low <= closed[j + 1].low &&
+                            candidate.low <= closed[j + 2].low
+                    } else {
+                        candidate.high >= closed[j - 1].high &&
+                            candidate.high >= closed[j - 2].high &&
+                            candidate.high >= closed[j + 1].high &&
+                            candidate.high >= closed[j + 2].high
+                    }
+                    if (!localExtreme) continue
+                    if (direction == "RISE" && candidate.low >= currentClose) continue
+                    if (direction == "FALL" && candidate.high <= currentClose) continue
+                    if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == candidate.epoch) continue
+                    val existingCandidate = existingByKey["$direction|${candidate.epoch}"]
+                    if (existingCandidate != null &&
+                        (existingCandidate.consumed || existingCandidate.invalidated)
+                    ) continue
+                    val fvg = findDisplacementFvg(
+                        direction, closed, j, j + 2,
+                        candidate.low, candidate.high, candidate.epoch
+                    ) ?: continue
+                    val identifiedEpoch = fvg.third + 14400L
+                    if (nowSec - identifiedEpoch !in 0L..activeSetupWindowSec) continue
+                    val formationEnd = maxOf(
+                        candidate.epoch + 14400L,
+                        fvg.third + 2L * 14400L
+                    )
+                    val closedThrough = closed.any { candle ->
+                        candle.epoch >= formationEnd &&
+                            if (direction == "RISE") {
+                                candle.close < candidate.low
+                            } else {
+                                candle.close > candidate.high
+                            }
+                    }
+                    if (closedThrough) continue
+                    val oldTouch = closed.any { candle ->
+                        candle.epoch >= formationEnd &&
+                            candle.epoch < closed.last().epoch &&
+                            candleTouchesZone(candle, candidate.low, candidate.high)
+                    }
+                    if (oldTouch) continue
+                    val extreme = if (direction == "RISE") candidate.low else candidate.high
+                    val better = if (direction == "RISE") {
+                        extreme < bestExtreme
+                    } else {
+                        extreme > bestExtreme
+                    }
+                    if (!better) continue
+                    val expectedStructure = if (direction == "RISE") "BULLISH" else "BEARISH"
+                    val created = OrderBlockState(
+                        direction = direction,
+                        low = candidate.low,
+                        high = candidate.high,
+                        identifiedEpoch = identifiedEpoch,
+                        originEpoch = candidate.epoch,
+                        setupMode = "REVERSAL",
+                        marketStructure = if (direction == "FALL") {
+                            "BEARISH EXTREME 4H OB (RANGE EXTREME + DISPLACEMENT FVG)"
+                        } else {
+                            "BULLISH EXTREME 4H OB (RANGE EXTREME + DISPLACEMENT FVG)"
+                        },
+                        h1SweepPrice = extreme,
+                        h1SweepEpoch = candidate.epoch,
+                        h1ChochPrice = if (direction == "RISE") candidate.high else candidate.low,
+                        h1ChochEpoch = identifiedEpoch,
+                        h1BosPrice = if (direction == "RISE") candidate.high else candidate.low,
+                        h1BosEpoch = identifiedEpoch
+                    )
+                    created.h4Structure = expectedStructure
+                    created.h1Structure = expectedStructure
+                    created.fvgLow = fvg.first
+                    created.fvgHigh = fvg.second
+                    created.fvgEpoch = fvg.third
+                    refreshMitigationAndValidClose(created, closed, nowSec)
+                    if (!isValidH1OrderBlock(created, nowSec)) continue
+                    if (!hasFvgDisplacementProof(created, closed)) continue
+                    best = created
+                    bestExtreme = extreme
+                }
+                if (best != null) {
+                    rebuiltObs.add(best)
+                    rebuiltSweeps.add(
+                        LiquiditySweepState(
+                            direction = direction,
+                            level = best.h1SweepPrice,
+                            sweepEpoch = best.h1SweepEpoch,
+                            extremePrice = best.h1SweepPrice,
+                            chochPrice = best.h1ChochPrice,
+                            chochEpoch = best.h1ChochEpoch,
+                            status = orderBlockStageText(symbol, best, nowSec),
+                            mode = best.setupMode
                         )
                     )
                 }
