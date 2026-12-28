@@ -1749,6 +1749,12 @@ render()
             if (ob.execution1BlockReason.isNotBlank()) {
                 return ob.execution1BlockReason
             }
+            // Mirror service: once pink has formed, old building age does
+            // not pre-block it. Deep entry into pink after identification
+            // plus close beyond pink is the execution trigger.
+            if (ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow) {
+                return ""
+            }
             if (startEpoch > 0L && nowSec > startEpoch + 3L * 3600L) {
                 val ageHours = (nowSec - startEpoch).toDouble() / 3600.0
                 return "FILTER 1 BUILDING STALE · NO CHoCH WITHIN 3H AFTER " +
@@ -1966,7 +1972,7 @@ render()
                     "15M CLOSED BEYOND PINK · EXECUTION 1 READY UNTIL ${formatDateTime(executionDeadline(ob))}"
                 executionMissed(ob) -> "15M CLOSED BEYOND PINK · EXECUTION 1 MISSED · RELEASED"
                 waitingPinkRevisit(ob) ->
-                    "WAITING PINK REVISIT · CLOSE BEYOND PINK ${formatPrice(symbol, ob!!.entryObLow)}-${formatPrice(symbol, ob!!.entryObHigh)}"
+                    "WAITING PINK REVISIT · CLOSE BEYOND PINK ${formatPrice(symbol, ob!!.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)}"
                 ob != null && execution1BlockText(ob).isNotBlank() ->
                     "BLOCKED · ${execution1BlockText(ob)}"
                 hasM15Ob(ob) -> "PINK FORMED · WAITING 15M CLOSE BEYOND PINK"
