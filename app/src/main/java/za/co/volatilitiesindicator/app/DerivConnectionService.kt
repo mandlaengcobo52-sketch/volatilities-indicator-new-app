@@ -913,6 +913,10 @@ class DerivConnectionService : Service() {
                         "5. 15M CHoCH: COMPLETED · EXECUTION MISSED · RELEASED"
                     ob != null && hasValidM15OrderBlock(ob) ->
                         "5. 15M CHoCH: NOT COMPLETED · PINK IDENTIFIED"
+                    ob != null && ob.touched &&
+                        ob.m15ExpiredIdentifiedEpoch >= h1TouchCandleEndEpoch(ob) &&
+                        h1TouchCandleEndEpoch(ob) > 0L ->
+                        "4. 15M OB (PINK): EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED"
                     ob != null && ob.touched && nowSec >= h1TouchCandleEndEpoch(ob) ->
                         "4. 15M OB (PINK): WAITING IDENTIFICATION"
                     ob != null && ob.touched ->
@@ -2768,9 +2772,9 @@ if (currentPercent > position.trailingPeakPercent) {
         return ob.touched &&
             h1End > 0L && !ob.h1ObRearmRequired &&
             ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-            ob.entryObEpoch >= h1End &&
-            ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L &&
-            ob.entryObIdentifiedEpoch >= h1End
+            ob.entryObEpoch > 0L &&
+            ob.entryObEpoch < h1End &&
+            ob.entryObIdentifiedEpoch == h1End
     }
 
     private fun clearExecution1Block(ob: OrderBlockState) {
@@ -2966,6 +2970,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 "5. 15M CHoCH: COMPLETED · EXECUTION MISSED · RELEASED"
             hasValidM15OrderBlock(ob) ->
                 "5. 15M CHoCH: NOT COMPLETED · PINK IDENTIFIED"
+            ob.touched && h1TouchCandleEndEpoch(ob) > 0L &&
+                ob.m15ExpiredIdentifiedEpoch >= h1TouchCandleEndEpoch(ob) ->
+                "4. 15M OB (PINK): EXPIRED · NO CHoCH IN WINDOW · BUILDING RELEASED"
             ob.touched && System.currentTimeMillis() / 1000L >= h1TouchCandleEndEpoch(ob) ->
                 "4. 15M OB (PINK): WAITING IDENTIFICATION"
             ob.touched ->
@@ -3019,276 +3026,92 @@ if (currentPercent > position.trailingPeakPercent) {
         if (!ob.touched || h1End <= 0L ||
             ob.h1ObRearmRequired || nowSec < h1End
         ) return false
-        val closed = candles.sortedBy { it.epoch }.filter { it.epoch + 900L <= nowSec }
-        if (closed.isEmpty()) return false
 
-        // Corrected sequence:
-        // 1) After the H1 touch candle expires, identify the 15M OB from
-        //    the latest opposing 15M candle overlapping the 1H OB. It is
-        //    identified when that candle completes.
-        // 2) Wait for 15M CHoCH. Execution is confirmed when a later 15M
-        //    candle completes closing above the bullish 15M OB, or below
-        //    the bearish 15M OB, and beyond the intervening structure.
-        //    Execution must then occur within the 15-minute grace period;
-        //    an older confirmation is missed and released.
-        // 2b) Pink revisit is counted from pink identification. If price
-        //    goes deep inside pink after identification and then a
-        //    completed 15M candle closes beyond pink, that is already
-        //    the revisit + CHoCH execution trigger. Do not demand a
-        //    second revisit because the old building is stale. Only a
-        //    CHoCH close beyond pink without that deep entry can be
-        //    stale-blocked and then wait for a later pink revisit.
-        //    Filters 2, 3 and 4 still apply.
-        // 3) Pink realignment: if a completed 15M candle closes more than
-        //    one pink width away from pink before confirmation, that far
-        //    pink must not confirm. Pink moves closer to price, to the
-        //    newer opposing 15M candle nearer price, and then waits for a
-        //    completed 15M close beyond the new pink.
-        var candidate: DerivApiClient.Candle? = null
-        var candidateIdentifiedEpoch = 0L
-        var structureExtreme = 0.0
-        var confirmation: DerivApiClient.Candle? = null
-        var blockedReason = ""
-        var blockedEpoch = 0L
-        var blockedClose = 0.0
-        var blockedPinkIdentifiedEpoch = 0L
-        var pinkRevisitConfirmationEpoch = 0L
-        var revisitCandidate: DerivApiClient.Candle? = null
-        var revisitAfterEpoch = 0L
-        var pinkRevisited = false
-        var pinkEnteredDeepAfterIdentification = false
-        var locallyExpiredIdentifiedEpoch = ob.m15ExpiredIdentifiedEpoch
-
-        for (candle in closed) {
-            if (candle.epoch < h1End) continue
-            val candleEnd = candle.epoch + 900L
-
-            val currentCandidate = candidate
-            if (currentCandidate != null &&
-                candleEnd > candidateIdentifiedEpoch + m15ObWindowSec
-            ) {
-                locallyExpiredIdentifiedEpoch = maxOf(
-                    locallyExpiredIdentifiedEpoch,
-                    candidateIdentifiedEpoch
-                )
-                candidate = null
-                candidateIdentifiedEpoch = 0L
-                structureExtreme = 0.0
-                revisitCandidate = null
-                revisitAfterEpoch = 0L
-                pinkRevisited = false
-                pinkEnteredDeepAfterIdentification = false
-            }
-
-            val opposing = if (ob.direction == "RISE") {
-                candle.close < candle.open
-            } else {
-                candle.close > candle.open
-            }
-
-            val activeCandidate = candidate
-            val pinkWidth = if (activeCandidate != null) {
-                activeCandidate.high - activeCandidate.low
-            } else 0.0
-            val priceMovedAwayFromPink = activeCandidate != null &&
-                candle.epoch > activeCandidate.epoch && pinkWidth > 0.0 &&
-                if (ob.direction == "RISE") {
-                    candle.close > activeCandidate.high + pinkWidth
-                } else {
-                    candle.close < activeCandidate.low - pinkWidth
-                }
-
-            if (priceMovedAwayFromPink && activeCandidate != null) {
-                pinkEnteredDeepAfterIdentification = false
-                if (revisitCandidate === activeCandidate) {
-                    revisitCandidate = null
-                    revisitAfterEpoch = 0L
-                    pinkRevisited = false
-                }
-                // Price has moved away from pink. Do not confirm the far
-                // pink. Move pink closer: only a newer opposing candle
-                // whose zone is nearer price can replace it.
-                val closerToPrice = if (ob.direction == "RISE") {
-                    candle.low > activeCandidate.low && candle.high > activeCandidate.high
-                } else {
-                    candle.high < activeCandidate.high && candle.low < activeCandidate.low
-                }
-                if (opposing && closerToPrice &&
-                    candleEnd >= h1End &&
-                    candleEnd > locallyExpiredIdentifiedEpoch
-                ) {
-                    candidate = candle
-                    candidateIdentifiedEpoch = candleEnd
-                    structureExtreme = if (ob.direction == "RISE") candle.high else candle.low
-                } else {
-                    structureExtreme = if (ob.direction == "RISE") {
-                        maxOf(structureExtreme, candle.high)
-                    } else {
-                        minOf(structureExtreme, candle.low)
-                    }
-                }
-                continue
-            }
-
-            if (activeCandidate != null && candle.epoch > activeCandidate.epoch) {
-                val pinkMidpoint = (activeCandidate.low + activeCandidate.high) / 2.0
-                if (if (ob.direction == "RISE") {
-                        candle.low <= pinkMidpoint
-                    } else {
-                        candle.high >= pinkMidpoint
-                    }
-                ) {
-                    pinkEnteredDeepAfterIdentification = true
-                }
-                if (revisitCandidate === activeCandidate &&
-                    candleEnd > revisitAfterEpoch &&
-                    candleTouchesZone(candle, activeCandidate.low, activeCandidate.high)
-                ) {
-                    pinkRevisited = true
-                }
-                val closeBeyondPink = if (ob.direction == "RISE") {
-                    candle.close > activeCandidate.high
-                } else {
-                    candle.close < activeCandidate.low
-                }
-                val pinkRevisitConfirmed = closeBeyondPink &&
-                    (pinkEnteredDeepAfterIdentification ||
-                        (revisitCandidate === activeCandidate &&
-                            candleEnd > revisitAfterEpoch && pinkRevisited))
-                val chochConfirmed = closeBeyondPink && if (ob.direction == "RISE") {
-                    candle.close > structureExtreme
-                } else {
-                    candle.close < structureExtreme
-                }
-                if (pinkRevisitConfirmed || chochConfirmed) {
-                    val confirmationEpoch = candleEnd
-                    val executionDeadline = minOf(
-                        candidateIdentifiedEpoch + m15ObWindowSec,
-                        confirmationEpoch + m15ExecutionGraceSec
-                    )
-                    if (nowSec <= executionDeadline) {
-                        val blockReason = execution1FilterBlockReason(
-                            symbol, ob, activeCandidate.low, activeCandidate.high,
-                            confirmationEpoch, candle.close, candle.close,
-                            ignoreStale = pinkRevisitConfirmed
-                        )
-                        if (blockReason.isBlank()) {
-                            confirmation = candle
-                            pinkRevisitConfirmationEpoch =
-                                if (pinkRevisitConfirmed) confirmationEpoch else 0L
-                            blockedReason = ""
-                            blockedEpoch = 0L
-                            blockedClose = 0.0
-                            blockedPinkIdentifiedEpoch = 0L
-                            break
-                        }
-                        blockedReason = blockReason
-                        blockedEpoch = confirmationEpoch
-                        blockedClose = candle.close
-                        blockedPinkIdentifiedEpoch = candidateIdentifiedEpoch
-                        // Stale CHoCH without deep entry into pink after
-                        // identification: keep this pink and wait for a
-                        // later revisit and close beyond it. If deep
-                        // entry already happened, stale is ignored above
-                        // and this branch is not reached for Filter 1.
-                        // Weak close / barrier
-                        // room may still pass on a later completed 15M
-                        // close, so keep scanning for those. Late
-                        // entrance releases that pink: do not chase it,
-                        // wait for pullback to form a new pink or for a
-                        // new latest OB.
-                        if (blockReason.contains("FILTER 1")) {
-                            revisitCandidate = activeCandidate
-                            revisitAfterEpoch = confirmationEpoch
-                            pinkRevisited = false
-                        }
-                        if (blockReason.contains("FILTER 4")) {
-                            locallyExpiredIdentifiedEpoch = maxOf(
-                                locallyExpiredIdentifiedEpoch,
-                                candidateIdentifiedEpoch
-                            )
-                            candidate = null
-                            candidateIdentifiedEpoch = 0L
-                            structureExtreme = 0.0
-                            revisitCandidate = null
-                            revisitAfterEpoch = 0L
-                            pinkRevisited = false
-                            pinkEnteredDeepAfterIdentification = false
-                        }
-                    } else {
-                        // Missed execution: expire this 15M OB and keep
-                        // scanning so a later 15M OB can replace it instead
-                        // of leaving a stale Stage 6 setup qualified.
-                        locallyExpiredIdentifiedEpoch = maxOf(
-                            locallyExpiredIdentifiedEpoch,
-                            candidateIdentifiedEpoch
-                        )
-                        candidate = null
-                        candidateIdentifiedEpoch = 0L
-                        structureExtreme = 0.0
-                        revisitCandidate = null
-                        revisitAfterEpoch = 0L
-                        pinkRevisited = false
-                        pinkEnteredDeepAfterIdentification = false
-                    }
-                }
-            }
-
-            if (opposing && revisitCandidate == null &&
-                (candleTouchesZone(candle, ob.low, ob.high) ||
-                    candleTouchesZone(candle, ob.fvgLow, ob.fvgHigh)) &&
-                candleEnd >= h1End &&
-                candleEnd > locallyExpiredIdentifiedEpoch
-            ) {
-                candidate = candle
-                candidateIdentifiedEpoch = candleEnd
-                structureExtreme = if (ob.direction == "RISE") candle.high else candle.low
-                pinkEnteredDeepAfterIdentification = false
-            } else if (candidate != null) {
-                structureExtreme = if (ob.direction == "RISE") {
-                    maxOf(structureExtreme, candle.high)
-                } else {
-                    minOf(structureExtreme, candle.low)
-                }
-            }
-        }
-
-        if (blockedReason.isNotBlank() && !blockedReason.contains("FILTER 1") &&
-            candidate != null && candidateIdentifiedEpoch != blockedPinkIdentifiedEpoch
-        ) {
-            blockedReason = ""
-            blockedEpoch = 0L
-            blockedClose = 0.0
-            blockedPinkIdentifiedEpoch = 0L
-        }
-
-        val chosen = candidate
-        if (chosen == null || confirmation == null &&
-            nowSec > candidateIdentifiedEpoch + m15ObWindowSec
-        ) {
+        // Pink is identified ONCE, on expiry of the mitigated H1 candle.
+        // It is the latest opposing 15M candle inside that mitigated H1
+        // candle, preferring one touching the 1H OB / FVG. Pink does not
+        // move, is not replaced by later candles, and is not identified
+        // hours or days after expiry.
+        if (ob.m15ExpiredIdentifiedEpoch >= h1End) {
             val hadM15State = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
                 ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
                 ob.m15ConfirmationEpoch > 0L
-            val blockChanged = ob.execution1BlockReason != blockedReason ||
-                ob.execution1BlockEpoch != blockedEpoch ||
-                ob.execution1BlockClose != blockedClose ||
-                ob.execution1BlockPinkIdentifiedEpoch != blockedPinkIdentifiedEpoch
-            if (!hadM15State && !blockChanged &&
-                ob.m15ExpiredIdentifiedEpoch == locallyExpiredIdentifiedEpoch
-            ) return false
+            if (!hadM15State) return false
             clearM15OrderBlock(ob)
-            ob.execution1BlockReason = blockedReason
-            ob.execution1BlockEpoch = blockedEpoch
-            ob.execution1BlockClose = blockedClose
-            ob.execution1BlockPinkIdentifiedEpoch = blockedPinkIdentifiedEpoch
-            ob.m15ExpiredIdentifiedEpoch = maxOf(
-                ob.m15ExpiredIdentifiedEpoch,
-                locallyExpiredIdentifiedEpoch
-            )
             return true
         }
 
+        val closed = candles.sortedBy { it.epoch }
+            .filter { it.epoch + 900L <= nowSec }
+        if (closed.isEmpty()) return false
+
+        fun opposing(candle: DerivApiClient.Candle): Boolean =
+            if (ob.direction == "RISE") candle.close < candle.open
+            else candle.close > candle.open
+        fun touchesBuilding(candle: DerivApiClient.Candle): Boolean =
+            candleTouchesZone(candle, ob.low, ob.high) ||
+                candleTouchesZone(candle, ob.fvgLow, ob.fvgHigh)
+
+        val inMitigatedH1 = closed.filter {
+            it.epoch >= h1End - 3600L && it.epoch < h1End
+        }
+        val chosen = inMitigatedH1.lastOrNull { opposing(it) && touchesBuilding(it) }
+            ?: inMitigatedH1.lastOrNull { opposing(it) }
+            ?: closed.lastOrNull {
+                it.epoch < h1End && opposing(it) && touchesBuilding(it)
+            }
+            ?: closed.lastOrNull { it.epoch < h1End && opposing(it) }
+            ?: return false
+        val candidateIdentifiedEpoch = h1End
+
+        // Step 5: completed 15M CHoCH. Price must tap pink at/after
+        // identification, then a completed 15M candle closes beyond pink.
+        var pinkTapped = false
+        var confirmation: DerivApiClient.Candle? = null
+        for (candle in closed) {
+            if (candle.epoch < h1End) continue
+            if (candle.epoch + 900L >
+                candidateIdentifiedEpoch + m15ObWindowSec
+            ) break
+            if (candleTouchesZone(candle, chosen.low, chosen.high)) {
+                pinkTapped = true
+            }
+            val closeBeyondPink = if (ob.direction == "RISE") {
+                candle.close > chosen.high
+            } else {
+                candle.close < chosen.low
+            }
+            if (pinkTapped && closeBeyondPink) {
+                confirmation = candle
+                break
+            }
+        }
+
         val confirmationEpoch = confirmation?.let { it.epoch + 900L } ?: 0L
+        val executionDeadline = if (confirmation != null) {
+            minOf(
+                candidateIdentifiedEpoch + m15ObWindowSec,
+                confirmationEpoch + m15ExecutionGraceSec
+            )
+        } else {
+            candidateIdentifiedEpoch + m15ObWindowSec
+        }
+        if (nowSec > executionDeadline) {
+            // Pink window / execution grace missed. Do not identify a
+            // new pink for this same mitigated H1 candle.
+            val hadM15State = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
+                ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
+                ob.m15ConfirmationEpoch > 0L
+            clearM15OrderBlock(ob)
+            ob.m15ExpiredIdentifiedEpoch = h1End
+            ob.execution1BlockReason = ""
+            ob.execution1BlockEpoch = 0L
+            ob.execution1BlockClose = 0.0
+            ob.execution1BlockPinkIdentifiedEpoch = 0L
+            ob.pinkRevisitConfirmationEpoch = 0L
+            return true || hadM15State
+        }
+
         val changed = ob.entryObLow != chosen.low ||
             ob.entryObHigh != chosen.high ||
             ob.entryObEpoch != chosen.epoch ||
@@ -3298,30 +3121,25 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ObTouchPrice != (confirmation?.close ?: 0.0) ||
             ob.m15ConfirmationEpoch != confirmationEpoch ||
             ob.m15ConfirmationClose != (confirmation?.close ?: 0.0) ||
-            ob.pinkRevisitConfirmationEpoch != pinkRevisitConfirmationEpoch ||
-            ob.execution1BlockReason != blockedReason ||
-            ob.execution1BlockEpoch != blockedEpoch ||
-            ob.execution1BlockClose != blockedClose ||
-            ob.execution1BlockPinkIdentifiedEpoch != blockedPinkIdentifiedEpoch
+            ob.pinkRevisitConfirmationEpoch != 0L ||
+            ob.execution1BlockReason.isNotBlank()
         if (!changed) return false
 
         ob.entryObLow = chosen.low
         ob.entryObHigh = chosen.high
         ob.entryObEpoch = chosen.epoch
         ob.entryObIdentifiedEpoch = candidateIdentifiedEpoch
-        // These legacy field names now store the 15M CHoCH candle, not a
-        // retouch candle: touched=true means CHoCH has completed.
         ob.m15ObTouched = confirmation != null
         ob.m15ObTouchEpoch = confirmation?.epoch ?: 0L
         ob.m15ObTouchPrice = confirmation?.close ?: 0.0
         ob.m15ObRearmRequired = false
         ob.m15ConfirmationEpoch = confirmationEpoch
         ob.m15ConfirmationClose = confirmation?.close ?: 0.0
-        ob.pinkRevisitConfirmationEpoch = pinkRevisitConfirmationEpoch
-        ob.execution1BlockReason = blockedReason
-        ob.execution1BlockEpoch = blockedEpoch
-        ob.execution1BlockClose = blockedClose
-        ob.execution1BlockPinkIdentifiedEpoch = blockedPinkIdentifiedEpoch
+        ob.pinkRevisitConfirmationEpoch = 0L
+        ob.execution1BlockReason = ""
+        ob.execution1BlockEpoch = 0L
+        ob.execution1BlockClose = 0.0
+        ob.execution1BlockPinkIdentifiedEpoch = 0L
         return true
     }
 
