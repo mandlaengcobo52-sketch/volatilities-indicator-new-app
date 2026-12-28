@@ -1588,10 +1588,32 @@ render()
         val bearChochEp = bearOb?.h1ChochEpoch?.takeIf { it > 0L }
             ?: (svc?.bearishChochTime?.get(symbol) ?: 0L)
 
-        // Executed and still running = blue. Closed = original colour.
-        // Both sides checked separately, not only first running trade.
-        val bullRunning = runningPositions.any { it.direction == "RISE" }
-        val bearRunning = runningPositions.any { it.direction == "FALL" }
+        // Executed = blue until expiry. Closed = original colour.
+        // Blue comes from pipeline execution itself, not only from
+        // Trade list, because executed stakes may be missing/cleared
+        // there while pipeline still shows EXECUTED.
+        fun executedBlue(ob: OrderBlockState?): Boolean {
+            if (ob == null || ob.firstExecutionEpoch <= 0L) return false
+            val expiry = when {
+                ob.firstExpiryEpoch > 0L -> ob.firstExpiryEpoch
+                ob.firstDurationSeconds > 0L ->
+                    ob.firstExecutionEpoch + ob.firstDurationSeconds
+                else -> ob.firstExecutionEpoch + 12L * 3600L
+            }
+            if (System.currentTimeMillis() / 1000L > expiry) return false
+            val matching = livePositions.filter {
+                ob.firstOriginalId.isNotBlank() &&
+                    it.originalId == ob.firstOriginalId
+            }
+            val allClosed = matching.isNotEmpty() && matching.all {
+                it.status == "CLOSED" || it.status.startsWith("ERROR")
+            }
+            return !allClosed
+        }
+        val bullRunning = runningPositions.any { it.direction == "RISE" } ||
+            executedBlue(bullOb)
+        val bearRunning = runningPositions.any { it.direction == "FALL" } ||
+            executedBlue(bearOb)
         indexTitleViews[symbol]?.setTextColor(
             if (bullRunning || bearRunning) blue else indexColor(symbol)
         )
@@ -1730,6 +1752,7 @@ render()
             append(bearSweepLvl).append(',').append(bearSweepEp).append(',')
             append(bearChochLvl).append(',').append(bearChochEp).append('|')
             append(bullReady).append('|').append(bearReady).append('|')
+            append(bullRunning).append('|').append(bearRunning).append('|')
             append(bullBlocked).append('|').append(bearBlocked).append('|')
             append(dailyLevels[symbol]).append('|')
             append(currentH4).append('|').append(currentH1)
