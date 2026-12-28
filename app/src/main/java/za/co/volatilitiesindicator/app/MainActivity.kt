@@ -85,6 +85,10 @@ class MainActivity : Activity() {
     private val qualificationViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val checklistContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
     private val chartViews = HashMap(mapOf("R_10" to null as SmcCandleChartView?)).apply { clear() }
+    private val indexRunningViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
+    private val indexExpandViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
+    private val indexDetailContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
+    private val indexCardExpanded = HashMap(mapOf("R_10" to false)).apply { clear() }
     private val chartTimeframes = HashMap(mapOf("R_10" to "H1")).apply { clear() }
     // Chart scroll position per symbol/timeframe. Candle offset 0 is the
     // latest candles; price offset 0 is the normal fitted price scale.
@@ -1370,7 +1374,7 @@ render()
 
         body.addView(space(12))
         body.addView(text("INDEX MONITOR", 16f, green, true))
-        body.addView(text("Live Deriv prices & dual Bullish/Bearish SMC pipelines.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Collapsed by default. Tap a card to expand its pipelines and chart.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(8))
 
         livePriceViews.clear()
@@ -1380,6 +1384,9 @@ render()
         qualificationViews.clear()
         checklistContainers.clear()
         chartViews.clear()
+        indexRunningViews.clear()
+        indexExpandViews.clear()
+        indexDetailContainers.clear()
 
         indexes.forEach { symbol ->
             val idxCard = card()
@@ -1390,38 +1397,71 @@ render()
             val titleView = text(displayIndexName(symbol), 15f, indexColor(symbol), true)
             indexTitleViews[symbol] = titleView
             topRow.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+            val runningBadge = text("● RUNNING", 10.5f, Color.BLACK, true).apply {
+                background = rounded(blue, blue, 12)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                visibility = View.GONE
+            }
+            indexRunningViews[symbol] = runningBadge
+            topRow.addView(runningBadge)
+            topRow.addView(spaceWidth(6))
             val priceView = text("--", 20f, blue, true)
             livePriceViews[symbol] = priceView
             topRow.addView(priceView)
+            val expandView = text("▶", 16f, cyan, true).apply {
+                setPadding(dp(8), 0, 0, 0)
+                contentDescription = "Expand or collapse ${displayIndexName(symbol)}"
+            }
+            indexExpandViews[symbol] = expandView
+            topRow.addView(expandView)
             idxCard.addView(topRow)
 
+            idxCard.addView(space(8))
+            val masterWindow = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(Color.argb(28, 33, 150, 243), blue, 10)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+            masterWindow.addView(text("MASTER DECISION", 11f, ink, true))
+            val decView = text("WAITING FOR 4H DIRECTION / EXTREME / REGULAR OB", 12f, green, true)
+            decisionViews[symbol] = decView
+            masterWindow.addView(decView)
+            idxCard.addView(masterWindow)
+
+            val detailContainer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = if (indexCardExpanded[symbol] == true) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            }
+            indexDetailContainers[symbol] = detailContainer
+            idxCard.addView(detailContainer)
+
+            detailContainer.addView(space(6))
             val auditView = text("", 10.5f, cyan)
             auditViews[symbol] = auditView
-            idxCard.addView(auditView)
+            detailContainer.addView(auditView)
 
             val levels = dailyLevels[symbol]
             if (levels != null) {
-                idxCard.addView(space(4))
-                idxCard.addView(text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, green, true))
-                idxCard.addView(text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, red, true))
+                detailContainer.addView(space(4))
+                detailContainer.addView(text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, green, true))
+                detailContainer.addView(text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, red, true))
             }
 
-            idxCard.addView(divider())
-            idxCard.addView(text("MASTER DECISION:", 11f, ink, true))
-            val decView = text("WAITING FOR BULLISH / BEARISH H1 LIQUIDITY SWEEP", 12f, green, true)
-            decisionViews[symbol] = decView
-            idxCard.addView(decView)
-
+            detailContainer.addView(divider())
             val qualView = text("", 11f, green, true)
             qualificationViews[symbol] = qualView
-            idxCard.addView(qualView)
+            detailContainer.addView(qualView)
 
             val chkBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, dp(4), 0, 0)
             }
             checklistContainers[symbol] = chkBox
-            idxCard.addView(chkBox)
+            detailContainer.addView(chkBox)
 
             // Chart is collapsed by default. It expands only when the
             // user taps H4 CHART, H1 CHART or 15M CHART.
@@ -1518,8 +1558,26 @@ render()
             tfRow.addView(btnM15)
             tfRow.addView(spaceWidth(6))
             tfRow.addView(btnHide)
-            idxCard.addView(tfRow)
-            idxCard.addView(chartContainer)
+            detailContainer.addView(tfRow)
+            detailContainer.addView(chartContainer)
+
+            fun applyCardExpanded() {
+                val expanded = indexCardExpanded[symbol] == true
+                detailContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+                expandView.text = if (expanded) "▼" else "▶"
+                expandView.setTextColor(if (expanded) green else cyan)
+            }
+            fun toggleCardExpanded() {
+                indexCardExpanded[symbol] = indexCardExpanded[symbol] != true
+                applyCardExpanded()
+                if (indexCardExpanded[symbol] == true) {
+                    updateIndexCardLive(symbol, forceHeavy = true)
+                    chartView.invalidate()
+                }
+            }
+            applyCardExpanded()
+            topRow.setOnClickListener { toggleCardExpanded() }
+            masterWindow.setOnClickListener { toggleCardExpanded() }
 
 
             body.addView(idxCard)
@@ -1651,6 +1709,15 @@ render()
         indexTitleViews[symbol]?.setTextColor(
             if (bullRunning || bearRunning) blue else indexColor(symbol)
         )
+        indexRunningViews[symbol]?.apply {
+            text = when {
+                bullRunning && bearRunning -> "● RUNNING RISE+FALL"
+                bullRunning -> "● RUNNING RISE"
+                bearRunning -> "● RUNNING FALL"
+                else -> "● RUNNING"
+            }
+            visibility = if (bullRunning || bearRunning) View.VISIBLE else View.GONE
+        }
 
         val nowSec = nowMs / 1000L
         fun h1TouchEnd(ob: OrderBlockState?): Long {
