@@ -170,6 +170,13 @@ class DerivConnectionService : Service() {
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val h1ObWindowSec = 8L * 3600L
     private val executionDurationSec = 12L * 3600L
+    private val riseFallStakeFraction = 0.025
+    private val riseFallRoles = listOf(
+        "RISE_FALL_1", "RISE_FALL_2", "RISE_FALL_3", "RISE_FALL_4"
+    )
+    private val legacyRiseFallRoles = listOf(
+        "RISE_FALL_1", "RISE_FALL_2", "RISE_FALL_3"
+    )
     // Execution after completed 1H CHoCH has only a 15-minute recovery grace,
     // capped by the 6H deadline. After that the setup is missed, cleared,
     // and released so it cannot enter stale or block fresher setups.
@@ -242,9 +249,9 @@ class DerivConnectionService : Service() {
     //    latest opposing 1H candle inside that mitigated 4H candle.
     // 5) Completed 1H CHoCH: same completed 1H candle taps pink and
     //    closes beyond pink, directional body at least 50%.
-    // 6) Execution: 3 separate RISE/FALL stakes of 3% each, 12 hours.
+    // 6) Execution: 4 separate RISE/FALL stakes of 2.5% each, 12 hours.
     //    No limit on number of trades or buildings.
-    // 7) Separate profit protection per stake (see trailing rules).
+    // 7) Combined basket: 4 stakes towards 100% of 1 stake.
     @Volatile private var lastPositionsSaveAt = 0L
     private val positionsSaveLock = Any()
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -904,11 +911,11 @@ class DerivConnectionService : Service() {
                 "execution_text",
                 when {
                     ob != null && ob.firstExecutionEpoch > 0L ->
-                        "6. EXECUTION: $dirWord EXECUTED · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 3% · 12H"
+                        "6. EXECUTION: $dirWord EXECUTED · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")} · 12H"
                     firstExecutionReady && !autoTradingEnabled ->
                         "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
-                        "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · 3 x ${if (direction == "RISE") "RISE" else "FALL"} 3%"
+                        "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")}"
                     ob != null && hasValidM15OrderBlock(ob) ->
                         "5. 1H CHoCH: NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
                     ob != null && ob.touched && nowSec >= h1TouchCandleEndEpoch(ob) ->
@@ -1901,6 +1908,7 @@ class DerivConnectionService : Service() {
     // Stake 1: peak +30% protects +20%, then +10% steps.
     // Stake 2: peak +40% protects +30%, then +10% steps.
     // Stake 3: peak +50% protects +40%, then +10% steps.
+    // Stake 4: peak +60% protects +50%, then +10% steps.
     // Legacy ORIGINAL/RETEST/Ends Outside rules remain only for old
     // already-running contracts.
     private fun isExecutionRole(role: String): Boolean =
@@ -1962,6 +1970,7 @@ class DerivConnectionService : Service() {
             "RISE_FALL_1" -> 30.0
             "RISE_FALL_2" -> 40.0
             "RISE_FALL_3" -> 50.0
+            "RISE_FALL_4" -> 60.0
             else -> 30.0
         }
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
@@ -2052,7 +2061,7 @@ class DerivConnectionService : Service() {
     // Basket-net protection: after a pyramid leg is bought, protect the
     // combined profit, not only the original. Net percent is combined
     // profit divided by one execution stake (the original stake), so
-    // +15% means +15% of one 3% execution. The floor starts at +15%
+    // +15% means +15% of one execution stake. The floor starts at +15%
     // and rises to basket peak minus 15 points.
     private fun evaluateBasketNetProtection(original: Position): Boolean {
         if (original.role != "ORIGINAL" || original.status != "OPEN" ||
@@ -2331,8 +2340,8 @@ class DerivConnectionService : Service() {
             }
         }
     }
-    // Combined basket: 3 stakes contribute towards 100% of 1 stake.
-    // Combined % = total profit of 3 stakes / 1 stake x 100.
+    // Combined basket: all 4 stakes contribute towards 100% of 1 stake.
+    // Combined % = total profit of 4 stakes / 1 stake x 100.
     // Peak +100 protects +90, +110 protects +100, then +10 steps.
     private fun evaluateRiseFallCombinedBasket(position: Position) {
         val groupKey = position.originalId.ifBlank { position.localId }
@@ -3063,9 +3072,9 @@ if (currentPercent > position.trailingPeakPercent) {
         val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
         return when {
             ob.firstExecutionEpoch > 0L ->
-                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 3% · 12H"
+                "6. EXECUTION: $dirWord EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · 12H"
             m15ExecutionReady(ob, nowSec) ->
-                "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · 3 x $riseFallWord 3%"
+                "6. EXECUTION: WAITING · 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord)}"
             hasValidM15OrderBlock(ob) ->
                 "5. 1H CHoCH: NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
             ob.touched && System.currentTimeMillis() / 1000L >= h1TouchCandleEndEpoch(ob) ->
@@ -3284,10 +3293,35 @@ if (currentPercent > position.trailingPeakPercent) {
             "${ob.touchedEpoch}|${ob.entryObIdentifiedEpoch}|" +
             "${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
 
+    // An execution already opened as 3 x 3% stays 3 x 3%. The
+    // 4 x 2.5% change applies to new executions only, so stake 4 is
+    // never added late to an old basket.
+    private fun isLegacyThreeStakeExecution(ob: OrderBlockState?): Boolean {
+        if (ob == null || ob.firstExecutionEpoch <= 0L ||
+            dailyCapital <= 0.0 || ob.firstStake <= 0.0
+        ) return false
+        val hasFourthStake = positions.values.any {
+            it.role == "RISE_FALL_4" && ob.firstOriginalId.isNotBlank() &&
+                it.originalId == ob.firstOriginalId
+        }
+        return !hasFourthStake &&
+            ob.firstStake > dailyCapital * riseFallStakeFraction * 1.10
+    }
+
+    private fun riseFallRolesFor(ob: OrderBlockState): List<String> =
+        if (isLegacyThreeStakeExecution(ob)) legacyRiseFallRoles else riseFallRoles
+
+    private fun riseFallExecutionLabel(ob: OrderBlockState?, riseFallWord: String): String =
+        if (isLegacyThreeStakeExecution(ob)) {
+            "3 x $riseFallWord 3%"
+        } else {
+            "4 x $riseFallWord 2.5%"
+        }
+
     private fun missingRiseFallLegs(symbol: String, ob: OrderBlockState): Boolean {
         if (ob.firstExecutionEpoch <= 0L) return false
         val base = riseFallBaseSetupKey(symbol, ob)
-        return listOf("RISE_FALL_1", "RISE_FALL_2", "RISE_FALL_3").any { role ->
+        return riseFallRolesFor(ob).any { role ->
             !setupKeyAlreadyExecuted("$base|$role")
         }
     }
@@ -4618,7 +4652,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
         for (ob in readyCandidates) {
             val baseSetupKey = riseFallBaseSetupKey(symbol, ob)
-            val roles = listOf("RISE_FALL_1", "RISE_FALL_2", "RISE_FALL_3")
+            val roles = riseFallRolesFor(ob)
             val neededRoles = roles.filter { role ->
                 !setupKeyAlreadyExecuted("$baseSetupKey|$role")
             }
@@ -4642,7 +4676,11 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             val today = utcDayKey(nowSec)
-            val stake = roundStake(dailyCapital * 0.03)
+            val stake = if (ob.firstExecutionEpoch > 0L && ob.firstStake > 0.0) {
+                roundStake(ob.firstStake)
+            } else {
+                roundStake(dailyCapital * riseFallStakeFraction)
+            }
             if (stake <= 0.0 ||
                 availableBalance + 0.000001 <
                 (stake * neededRoles.size) + reservedStake()
@@ -4686,8 +4724,11 @@ if (currentPercent > position.trailingPeakPercent) {
                 "5. 1H CHoCH: COMPLETED · CLOSE BEYOND PINK " +
                     "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)})"
 
+            val stakePercentText =
+                if (isLegacyThreeStakeExecution(ob)) "3%" else "2.5%"
+
             fun protectionText(role: String): String =
-                "COMBINED 3 STAKES TOWARDS 100% OF 1 STAKE: PEAK +100% PROTECTS +90%, +110% PROTECTS +100%, THEN +10% STEPS"
+                "COMBINED ${roles.size} STAKES TOWARDS 100% OF 1 STAKE: PEAK +100% PROTECTS +90%, +110% PROTECTS +100%, THEN +10% STEPS"
 
             fun submitLeg(role: String): Boolean {
                 val setupKey = "$baseSetupKey|$role"
@@ -4725,7 +4766,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     auditStage5Text = auditStage5
                     auditStage6Text =
                         "6. EXECUTION: $dirWord $riseFallWord STAKE $stakeNo " +
-                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (3%) · " +
+                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake ($stakePercentText) · " +
                             "DURATION ${durationText(remainingDuration)} · " +
                             "EXPIRY ${ts(nowSec + remainingDuration)}"
                     auditStage7Text =
@@ -4754,7 +4795,7 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             syncExecutionState(ob)
             obStatus[symbol] =
-                "6. EXECUTION: $dirWord EXECUTED · 3 x $riseFallWord 3% · 12H"
+                "6. EXECUTION: $dirWord EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · 12H"
             freshChochDirection.remove(symbol)
             freshChochEpoch.remove(symbol)
             freshChochPrice.remove(symbol)
