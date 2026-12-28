@@ -2314,6 +2314,70 @@ class DerivConnectionService : Service() {
             }
         }
     }
+    // Combined basket: 3 stakes contribute towards 100% of 1 stake.
+    // Combined % = total profit of 3 stakes / 1 stake x 100.
+    // Peak +100 protects +90, +110 protects +100, then +10 steps.
+    private fun evaluateRiseFallCombinedBasket(position: Position) {
+        val groupKey = position.originalId.ifBlank { position.localId }
+        val group = positions.values.filter { leg ->
+            leg.role.startsWith("RISE_FALL_") &&
+                leg.symbol == position.symbol &&
+                leg.direction == position.direction &&
+                leg.originalId.ifBlank { leg.localId } == groupKey &&
+                (leg.status == "OPEN" || leg.status == "CLOSING") &&
+                leg.contractId > 0L
+        }
+        if (group.isEmpty()) return
+        val oneStake = group.firstOrNull { it.role == "RISE_FALL_1" }?.stake
+            ?.takeIf { it > 0.0 } ?: position.stake
+        if (oneStake <= 0.0 || !oneStake.isFinite()) return
+        val combinedPercent = (group.sumOf { it.profit } / oneStake) * 100.0
+        if (!combinedPercent.isFinite()) return
+        val oldPeak = group.maxOf { it.basketPeakPercent }
+        val oldFloor = group.maxOf { it.basketStopPercent }
+        val peakPercent = maxOf(oldPeak, combinedPercent, 0.0)
+        val activated = peakPercent >= 100.0 || group.any { it.basketTrailingActivated }
+        val floorPercent = if (activated) {
+            maxOf(oldFloor, floor(peakPercent / 10.0) * 10.0 - 10.0, 90.0)
+        } else 0.0
+        group.forEach { leg ->
+            leg.basketNetPercent = combinedPercent
+            leg.basketPeakPercent = peakPercent
+            leg.basketStopPercent = floorPercent
+            leg.basketTrailingActivated = activated
+            leg.basketFloorMissed = false
+            leg.trailingActivated = activated
+            leg.trailingStopPercent = 0.0
+            leg.trailingFloorMissed = false
+        }
+        if (!activated || combinedPercent > floorPercent) {
+            if (floor(peakPercent) != floor(oldPeak) || floorPercent != oldFloor) {
+                savePositions()
+            }
+            return
+        }
+        // Floor reached. Never force a loss close if price gapped
+        // through floor to below zero; wait profit above zero.
+        if (combinedPercent <= 0.0) {
+            group.forEach { leg ->
+                if (!leg.trailingClosePending) {
+                    leg.basketClosePending = false
+                    leg.basketCloseAtMarket = false
+                }
+            }
+            savePositions()
+            return
+        }
+        group.forEach { leg ->
+            leg.basketClosePending = true
+            leg.basketCloseAtMarket = true
+            if (leg.status == "OPEN" && leg.canSell && !leg.trailingClosePending) {
+                requestPositionClose(leg, 0.0)
+            }
+        }
+        savePositions()
+    }
+
         private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
@@ -2340,6 +2404,10 @@ if (currentPercent > position.trailingPeakPercent) {
         // above is history only; profit protection is the combined basket.
         if (position.role == "RETEST_TOUCH" || position.role == "RETEST_RISEFALL") {
             evaluateExecution2BasketProtection(position)
+            return
+        }
+        if (position.role.startsWith("RISE_FALL_")) {
+            evaluateRiseFallCombinedBasket(position)
             return
         }
 
@@ -4583,11 +4651,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 "5. 15M CHoCH: COMPLETED · CLOSE BEYOND PINK " +
                     "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)})"
 
-            fun protectionText(role: String): String = when (role) {
-                "RISE_FALL_1" -> "PEAK +30% PROTECTS +20%, THEN +10% STEPS"
-                "RISE_FALL_2" -> "PEAK +40% PROTECTS +30%, THEN +10% STEPS"
-                else -> "PEAK +50% PROTECTS +40%, THEN +10% STEPS"
-            }
+            fun protectionText(role: String): String =
+                "COMBINED 3 STAKES TOWARDS 100% OF 1 STAKE: PEAK +100% PROTECTS +90%, +110% PROTECTS +100%, THEN +10% STEPS"
 
             fun submitLeg(role: String): Boolean {
                 val setupKey = "$baseSetupKey|$role"
