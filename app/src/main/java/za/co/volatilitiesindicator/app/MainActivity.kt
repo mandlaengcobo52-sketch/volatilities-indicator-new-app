@@ -2258,54 +2258,80 @@ render()
         tradeTimeViews.clear()
 
         val running = positions.values.filter { isRunningTrade(it) }
-            .sortedByDescending { it.executionEpoch.takeIf { ep -> ep > 0L } ?: it.openedAtEpoch }
         if (running.isEmpty()) {
             val emptyCard = card()
             emptyCard.addView(text("No running trades.", 13f, muted))
             body.addView(emptyCard)
         } else {
-            running.forEach { p ->
+            // One card per index + direction. Stake 1, 2 and 3 of the
+            // same index stay together inside that card, in order.
+            val grouped = running.groupBy {
+                "${it.symbol}|${it.direction}|${it.contractType}"
+            }.values.sortedWith(
+                compareBy<List<Position>> {
+                    it.minOf { p -> p.executionEpoch.takeIf { ep -> ep > 0L } ?: p.openedAtEpoch }
+                }.thenBy { displayIndexName(it.first().symbol) }
+            )
+            grouped.forEach { group ->
+                val stakes = group.sortedWith(
+                    compareBy<Position> {
+                        it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                    }.thenBy { it.executionEpoch }
+                )
+                val first = stakes.first()
                 val pc = card()
                 val dirTitle = when {
-                    p.contractType == "CALL" -> "BULLISH RISE"
-                    p.contractType == "PUT" -> "BEARISH FALL"
-                    p.direction == "RISE" -> "BULLISH TOUCH"
-                    p.direction == "FALL" -> "BEARISH TOUCH"
-                    else -> p.direction
+                    first.contractType == "CALL" -> "BULLISH RISE"
+                    first.contractType == "PUT" -> "BEARISH FALL"
+                    first.direction == "RISE" -> "BULLISH TOUCH"
+                    first.direction == "FALL" -> "BEARISH TOUCH"
+                    else -> first.direction
                 }
-                pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 15f, green, true))
-                
-                pc.addView(text("Engine: ${p.engineType.ifBlank { "CONFIRMATION_EXECUTION_1" }}", 11f, cyan))
-                pc.addView(text("Execution: ${if (p.role.startsWith("RISE_FALL_")) "RISE/FALL ONLY · STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3 · 1% · 3H" else if (p.role.startsWith("RETEST")) "LEGACY EXECUTION 2" else "LEGACY EXECUTION 1"}", 11f, cyan, true))
-                pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
-
-                val timeView = text("", 12f, cyan, true)
-                tradeTimeViews[p.localId] = timeView
-                pc.addView(timeView)
-
-                val plView = text("", 14f, if (p.profit >= 0) green else red, true)
-                tradePlViews[p.localId] = plView
-                pc.addView(plView)
-
-                val trailView = text("", 11f, yellow, true)
-                tradeTrailViews[p.localId] = trailView
-                pc.addView(trailView)
-
-                if (p.canSell && p.status == "OPEN") {
+                pc.addView(text("${displayIndexName(first.symbol)} · $dirTitle (OPEN)", 15f, green, true))
+                pc.addView(text(
+                    "Stakes: ${stakes.size} · Total Stake: ${formatMoney(stakes.sumOf { it.stake }, accountCurrency)}",
+                    12f, yellow, true
+                ))
+                stakes.forEach { p ->
                     pc.addView(space(8))
-                    pc.addView(actionButton("CLOSE TRADE NOW", false) {
-                        AlertDialog.Builder(this)
-                            .setTitle("Confirm Close Trade")
-                            .setMessage("Close ${displayIndexName(p.symbol)} (${p.direction}) now?\nCurrent P/L: ${formatSignedMoney(p.profit)}")
-                            .setPositiveButton("YES, CLOSE TRADE") { _, _ ->
-                                connectionService?.closeRunningPosition(p.localId)
-                                syncFromService()
-                                render()
-                                toast("Closing ${displayIndexName(p.symbol)}...")
-                            }
-                            .setNegativeButton("CANCEL", null)
-                            .show()
-                    })
+                    pc.addView(divider())
+                    pc.addView(text(
+                        if (p.role.startsWith("RISE_FALL_"))
+                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF 3 · 1% · 3H"
+                        else p.role,
+                        13f, cyan, true
+                    ))
+                    pc.addView(text("Engine: ${p.engineType.ifBlank { "CONFIRMATION_EXECUTION_1" }}", 11f, cyan))
+                    pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
+
+                    val timeView = text("", 12f, cyan, true)
+                    tradeTimeViews[p.localId] = timeView
+                    pc.addView(timeView)
+
+                    val plView = text("", 14f, if (p.profit >= 0) green else red, true)
+                    tradePlViews[p.localId] = plView
+                    pc.addView(plView)
+
+                    val trailView = text("", 11f, yellow, true)
+                    tradeTrailViews[p.localId] = trailView
+                    pc.addView(trailView)
+
+                    if (p.canSell && p.status == "OPEN") {
+                        pc.addView(space(8))
+                        pc.addView(actionButton("CLOSE TRADE NOW", false) {
+                            AlertDialog.Builder(this)
+                                .setTitle("Confirm Close Trade")
+                                .setMessage("Close ${displayIndexName(p.symbol)} (${p.direction}) now?\nCurrent P/L: ${formatSignedMoney(p.profit)}")
+                                .setPositiveButton("YES, CLOSE TRADE") { _, _ ->
+                                    connectionService?.closeRunningPosition(p.localId)
+                                    syncFromService()
+                                    render()
+                                    toast("Closing ${displayIndexName(p.symbol)}...")
+                                }
+                                .setNegativeButton("CANCEL", null)
+                                .show()
+                        })
+                    }
                 }
                 body.addView(pc)
             }
@@ -2465,10 +2491,7 @@ hc.addView(text(peakText, 12f, when {
                     setTextColor(red)
                     text = "Profit Protection: EXIT TRIGGERED" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                 } else if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
-                    if (p.basketFloorMissed) {
-                        setTextColor(yellow)
-                        text = "Leg 2+3 Basket: FLOOR MISSED · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · Waiting recovery to ${String.format(Locale.US, "+%.1f%%", maxOf(15.0, p.basketStopPercent * 0.5))} to bank profit · No forced loss close"
-                    } else if (p.basketTrailingActivated) {
+                    if (p.basketTrailingActivated) {
                         setTextColor(green)
                         text = "Leg 2+3 Basket Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · +100% peak protects +85%"
                     } else {
@@ -2478,9 +2501,6 @@ hc.addView(text(peakText, 12f, when {
                 } else if (p.role == "ORIGINAL" && p.basketStopPercent > 0.0) {
                     setTextColor(green)
                     text = "Basket Net Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}"
-                } else if (p.trailingFloorMissed) {
-                    setTextColor(yellow)
-                    text = "Profit Protection: FLOOR MISSED · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)} · Waiting recovery to ${String.format(Locale.US, "+%.1f%%", maxOf(15.0, p.trailingStopPercent * 0.5))} to bank profit · No forced loss close"
                 } else if (p.trailingActivated) {
                     setTextColor(green)
                     text = "Profit Protection: ON (Triggered @ $triggerLabel · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Locked Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)})"
