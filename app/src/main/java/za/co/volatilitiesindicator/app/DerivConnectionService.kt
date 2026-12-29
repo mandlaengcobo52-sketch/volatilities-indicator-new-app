@@ -833,7 +833,9 @@ class DerivConnectionService : Service() {
             direction == "FALL" && obType == "REGULAR" -> bearishRegularOrderBlocks[symbol]
             direction == "RISE" -> bullishOrderBlocks[symbol]
             else -> bearishOrderBlocks[symbol]
-        }?.takeIf { !it.invalidated && !it.consumed }
+        }?.takeIf {
+            !it.invalidated && !it.consumed && !executionBasketClosed(it)
+        }
         val runningPos = positions.values.firstOrNull {
             it.symbol == symbol && it.direction == direction &&
                 it.status != "CLOSED" && !it.status.startsWith("ERROR")
@@ -952,10 +954,8 @@ class DerivConnectionService : Service() {
                         "5. 1H CHoCH: ${ob.obType} COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
                     ob != null && hasValidM15OrderBlock(ob) ->
                         "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
-                    ob != null && ob.touched && nowSec >= h1TouchCandleEndEpoch(ob) ->
-                        "4. 1H OB (PINK): ${ob.obType} WAITING IDENTIFICATION"
                     ob != null && ob.touched ->
-                        "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
+                        "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
                     ob != null -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
                     structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · WAITING ${obType ?: "EXTREME / REGULAR"} 4H OB"
@@ -968,7 +968,8 @@ class DerivConnectionService : Service() {
         val out = JSONArray()
         activeOrderBlocksByIndex[symbol].orEmpty()
             .filter {
-                isValidH1OrderBlock(it, System.currentTimeMillis() / 1000L)
+                isValidH1OrderBlock(it, System.currentTimeMillis() / 1000L) &&
+                    !executionBasketClosed(it)
             }
             .sortedByDescending { it.identifiedEpoch }
             .forEach { ob ->
@@ -3224,12 +3225,24 @@ if (currentPercent > position.trailingPeakPercent) {
                 "5. 1H CHoCH: ${ob.obType} COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
             hasValidM15OrderBlock(ob) ->
                 "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
-            ob.touched && System.currentTimeMillis() / 1000L >= h1TouchCandleEndEpoch(ob) ->
-                "4. 1H OB (PINK): ${ob.obType} WAITING IDENTIFICATION"
             ob.touched ->
-                "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY FOR PINK"
+                "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
             else -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
         }
+    }
+
+    private fun executionBasketClosed(ob: OrderBlockState): Boolean {
+        if (ob.firstExecutionEpoch <= 0L || ob.firstOriginalId.isBlank()) {
+            return false
+        }
+        val matching = positions.values.filter {
+            it.originalId == ob.firstOriginalId
+        }
+        return matching.isNotEmpty() &&
+            matching.all {
+                it.status == "CLOSED" || it.status.startsWith("ERROR")
+            } &&
+            matching.any { it.status == "CLOSED" }
     }
 
     private fun primaryOrderBlock(
@@ -3251,6 +3264,7 @@ if (currentPercent > position.trailingPeakPercent) {
         )
         val validAll = list.filter {
             isValidH1OrderBlock(it, nowSec) &&
+                !executionBasketClosed(it) &&
                 (direction == null || it.direction == direction) &&
                 (obType == null || it.obType == obType) &&
                 hasFvgDisplacementProof(it, closedH4)
@@ -3509,6 +3523,12 @@ if (currentPercent > position.trailingPeakPercent) {
                 activeLiquiditySweepsByIndex[symbol]?.removeAll {
                     it.direction == ob.direction && it.sweepEpoch == ob.h1SweepEpoch
                 }
+                stateChanged = true
+                continue
+            }
+            if (executionBasketClosed(ob)) {
+                ob.consumed = true
+                iterator.remove()
                 stateChanged = true
                 continue
             }
@@ -4691,6 +4711,12 @@ if (currentPercent > position.trailingPeakPercent) {
         while (iterator.hasNext()) {
             val ob = iterator.next()
             if (syncExecutionState(ob)) anyStateChanged = true
+            if (executionBasketClosed(ob)) {
+                ob.consumed = true
+                iterator.remove()
+                anyStateChanged = true
+                continue
+            }
             if (ob.secondExecutionEpoch > 0L && ob.consumed &&
                 nowSec <= firstExpiryEpoch(ob)
             ) {
