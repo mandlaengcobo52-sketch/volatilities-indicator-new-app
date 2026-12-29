@@ -1756,7 +1756,7 @@ render()
         }
         fun executionDeadline(ob: OrderBlockState?): Long {
             if (ob == null || ob.m15ConfirmationEpoch <= 0L) return 0L
-            return ob.m15ConfirmationEpoch + 15L * 60L
+            return ob.m15ConfirmationEpoch + 60L * 60L
         }
         fun executionMissed(ob: OrderBlockState?): Boolean = false
         fun firstExpiry(ob: OrderBlockState): Long =
@@ -1768,7 +1768,7 @@ render()
             ) return 0L
             return minOf(
                 firstExpiry(ob),
-                ob.retestConfirmationEpoch + 15L * 60L
+                ob.retestConfirmationEpoch + 60L * 60L
             )
         }
         fun retestReady(ob: OrderBlockState?): Boolean = false
@@ -1783,7 +1783,77 @@ render()
             else -> 0.0220
         }
         fun waitingPinkRevisit(ob: OrderBlockState?): Boolean = false
-        fun execution1BlockText(ob: OrderBlockState?): String = ""
+        fun lateExecutionGuardBlockReason(ob: OrderBlockState?): String {
+            if (ob == null || ob.firstExecutionEpoch > 0L ||
+                ob.m15ConfirmationEpoch <= 0L
+            ) return ""
+            if (ob.execution1BlockReason.isNotBlank() &&
+                ob.execution1BlockEpoch == ob.m15ConfirmationEpoch &&
+                ob.execution1BlockPinkIdentifiedEpoch == ob.entryObIdentifiedEpoch
+            ) return ob.execution1BlockReason
+
+            val expectedStructure =
+                if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            if (currentH4.isBlank()) return "WAITING 4H STRUCTURE"
+            if (currentH4 != expectedStructure) {
+                return "4H STRUCTURE NO LONGER AGREES"
+            }
+
+            val quote = price ?: 0.0
+            val tickEpoch = svc?.latestTickEpochs?.get(symbol) ?: 0L
+            val connectedTickEpoch = svc?.tickEpochAtConnect?.get(symbol) ?: 0L
+            if (quote <= 0.0 || tickEpoch <= 0L ||
+                nowSec - tickEpoch > 120L || tickEpoch <= connectedTickEpoch
+            ) return "WAITING FRESH TICK"
+
+            val pinkHeight = ob.entryObHigh - ob.entryObLow
+            if (pinkHeight <= 0.0 || ob.m15ConfirmationClose <= 0.0) {
+                return "PINK / CHoCH CLOSE INVALID"
+            }
+            if (ob.direction == "RISE" && quote <= ob.entryObHigh) {
+                return "PRICE BACK INSIDE / BELOW PINK"
+            }
+            if (ob.direction != "RISE" && quote >= ob.entryObLow) {
+                return "PRICE BACK INSIDE / ABOVE PINK"
+            }
+
+            val h1Candles = candlesByIndex[symbol]?.takeIf { it.isNotEmpty() }
+                ?: svc?.candlesByIndex?.get(symbol)
+                ?: emptyList()
+            val candlesAfterChoch = h1Candles
+                .filter { it.epoch >= ob.m15ConfirmationEpoch }
+            val exhausted = if (ob.direction == "RISE") {
+                quote > ob.m15ConfirmationClose + pinkHeight ||
+                    candlesAfterChoch.any {
+                        it.high > ob.m15ConfirmationClose + pinkHeight
+                    }
+            } else {
+                quote < ob.m15ConfirmationClose - pinkHeight ||
+                    candlesAfterChoch.any {
+                        it.low < ob.m15ConfirmationClose - pinkHeight
+                    }
+            }
+            if (exhausted) {
+                return "EXHAUSTED · MORE THAN ONE PINK HEIGHT BEYOND CHoCH CLOSE"
+            }
+
+            val oppositeMitigatedAfterChoch =
+                svc?.activeOrderBlocksByIndex?.get(symbol).orEmpty().any { other ->
+                    other.direction != ob.direction &&
+                        other.low > 0.0 && other.high > other.low &&
+                        (quote in other.low..other.high ||
+                            candlesAfterChoch.any { candle ->
+                                candle.low <= other.high &&
+                                    candle.high >= other.low
+                            })
+                }
+            if (oppositeMitigatedAfterChoch) {
+                return "OPPOSITE 4H OB MITIGATED AFTER CHoCH"
+            }
+            return ""
+        }
+        fun execution1BlockText(ob: OrderBlockState?): String =
+            lateExecutionGuardBlockReason(ob)
         fun executionReady(ob: OrderBlockState?): Boolean {
             if (ob == null || !hasM15Ob(ob)) return false
             val closeBeyond = if (ob.direction == "RISE") {
@@ -1792,7 +1862,7 @@ render()
                 ob.m15ConfirmationClose < ob.entryObLow
             }
             return ob.firstExecutionEpoch <= 0L && ob.m15ObTouched &&
-                execution1BlockText(ob).isBlank() &&
+                lateExecutionGuardBlockReason(ob).isBlank() &&
                 ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
                 closeBeyond &&
                 ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
@@ -1816,11 +1886,22 @@ render()
         fun stageText(ob: OrderBlockState): String {
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
+            val guardReason = lateExecutionGuardBlockReason(ob)
             return when {
                 ob.firstExecutionEpoch > 0L ->
                     "6. $dirWord ${ob.obType} EXECUTED · ${executionStakeLabel(ob, riseFallWord)} · 12H"
                 executionReady(ob) ->
                     "6. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord)} · UNTIL ${formatDateTime(executionDeadline(ob))}"
+                ob.m15ConfirmationEpoch > 0L &&
+                    guardReason.startsWith("WAITING") ->
+                    "6. $dirWord ${ob.obType} CHoCH COMPLETED · $guardReason · GRACE UNTIL ${formatDateTime(executionDeadline(ob))}"
+                ob.m15ConfirmationEpoch > 0L && guardReason.isNotBlank() ->
+                    "5. $dirWord ${ob.obType} CHoCH COMPLETED · EXECUTION BLOCKED · $guardReason · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                ob.m15ConfirmationEpoch > 0L &&
+                    nowSec > executionDeadline(ob) ->
+                    "5. $dirWord ${ob.obType} CHoCH COMPLETED · 60-MINUTE GRACE EXPIRED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                ob.m15ConfirmationEpoch > 0L ->
+                    "5. $dirWord ${ob.obType} CHoCH COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
                 hasM15Ob(ob) ->
                     "5. $dirWord ${ob.obType} 1H CHoCH NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
                 obMitigated(ob) && nowSec >= h1TouchEnd(ob) ->
@@ -1859,6 +1940,10 @@ render()
             execution1BlockText(bullRegularOb).isNotBlank()
         val bearBlocked = execution1BlockText(bearExtremeOb).isNotBlank() ||
             execution1BlockText(bearRegularOb).isNotBlank()
+        val bullExtremeGuard = lateExecutionGuardBlockReason(bullExtremeOb)
+        val bullRegularGuard = lateExecutionGuardBlockReason(bullRegularOb)
+        val bearExtremeGuard = lateExecutionGuardBlockReason(bearExtremeOb)
+        val bearRegularGuard = lateExecutionGuardBlockReason(bearRegularOb)
         val signature = buildString {
             append(autoTradingEnabled).append('|')
             append(runningPositions.sortedBy { it.localId }
@@ -1875,6 +1960,8 @@ render()
             append(bullReady).append('|').append(bearReady).append('|')
             append(bullRunning).append('|').append(bearRunning).append('|')
             append(bullBlocked).append('|').append(bearBlocked).append('|')
+            append(bullExtremeGuard).append('|').append(bullRegularGuard).append('|')
+            append(bearExtremeGuard).append('|').append(bearRegularGuard).append('|')
             append(dailyLevels[symbol]).append('|')
             append(currentH4).append('|').append(currentH1)
         }
@@ -2001,6 +2088,7 @@ render()
 
             // Stage 6 is execution only. Pink instruction belongs at
             // stage 4, waiting close beyond pink belongs at stage 5.
+            val guardReason = lateExecutionGuardBlockReason(ob)
             val executionText = when {
                 ob != null && ob.firstExecutionEpoch > 0L ->
                     "$obType EXECUTED · ${executionStakeLabel(ob, if (directionWord == "BULLISH") "RISE" else "FALL")} · 12H"
@@ -2008,6 +2096,17 @@ render()
                     "EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) ->
                     "EXECUTION READY UNTIL ${formatDateTime(executionDeadline(ob))}"
+                ob != null && ob.m15ConfirmationEpoch > 0L &&
+                    guardReason.startsWith("WAITING") ->
+                    "CHoCH COMPLETED · $guardReason · GRACE UNTIL ${formatDateTime(executionDeadline(ob))}"
+                ob != null && ob.m15ConfirmationEpoch > 0L &&
+                    guardReason.isNotBlank() ->
+                    "CHoCH COMPLETED · EXECUTION BLOCKED · $guardReason · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                ob != null && ob.m15ConfirmationEpoch > 0L &&
+                    nowSec > executionDeadline(ob) ->
+                    "CHoCH COMPLETED · 60-MINUTE GRACE EXPIRED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                ob != null && ob.m15ConfirmationEpoch > 0L ->
+                    "CHoCH COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
                 hasM15Ob(ob) -> "WAITING 1H CHoCH"
                 ob != null && obMitigated(ob) -> "WAITING PREVIOUS STAGES"
                 else -> "WAITING"
