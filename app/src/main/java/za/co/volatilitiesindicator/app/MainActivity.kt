@@ -2176,7 +2176,9 @@ render()
 
             stageLines.forEach { (txt, done) ->
                 box.addView(TextView(this).apply {
-                    text = txt
+                    // Selection on the left: selected when achieved.
+                    text = (if (done) "☑ " else "☐ ") +
+                        txt.replace(" [✓]", "").replace(" [ ]", "")
                     textSize = 10.5f
                     typeface = if (done) {
                         Typeface.DEFAULT_BOLD
