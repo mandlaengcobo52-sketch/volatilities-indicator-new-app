@@ -202,6 +202,11 @@ class DerivConnectionService : Service() {
     val freshChochPrice = ConcurrentHashMap(mapOf("R_10" to 0.0)).apply { clear() }
     val touchedOrderBlockEpochs = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
     val invalidatedSweepEpochs = ConcurrentHashMap(mapOf("R_10" to 0L)).apply { clear() }
+    // Setups cancelled because price moved more than one pink height
+    // beyond pink without execution. Remembered so candle rebuilds do
+    // not bring the same exhausted pink setup back.
+    val pinkExpiredSweepEpochs =
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     // --- INDEPENDENT BULLISH & BEARISH PIPELINE STATE ---
     val bullishSweepLevel = ConcurrentHashMap<String, Double>()
     val bullishSweepTime = ConcurrentHashMap<String, Long>()
@@ -255,7 +260,9 @@ class DerivConnectionService : Service() {
     // 4) On expiry of the mitigated 4H candle, identify 1H OB (pink):
     //    latest opposing 1H candle inside that mitigated 4H candle.
     // 5) Completed 1H CHoCH: same completed 1H candle taps pink and
-    //    closes beyond pink, directional body at least 50%.
+    //    closes beyond pink, directional body at least 50%. If price
+    //    moves more than one pink height beyond pink without execution,
+    //    cancel that setup and search for the next extreme OB.
     // 6) Execution: 4 separate RISE/FALL stakes of 2.5% each, 12 hours.
     //    No limit on number of trades or buildings.
     // 7) Combined basket: 4 stakes towards 100% of 1 stake.
@@ -2940,6 +2947,61 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.entryObIdentifiedEpoch == h1End
     }
 
+    private fun pinkExpiredKey(
+        symbol: String,
+        direction: String,
+        obType: String,
+        sweepEpoch: Long
+    ): String = "$symbol|$direction|$obType|$sweepEpoch"
+
+    private fun isPinkExpiredSweep(
+        symbol: String,
+        direction: String,
+        obType: String,
+        sweepEpoch: Long
+    ): Boolean = pinkExpiredKey(symbol, direction, obType, sweepEpoch) in
+        pinkExpiredSweepEpochs
+
+    // Approved pink expiry: a waiting pink setup is cancelled when a
+    // fresh tick moves more than one full pink height beyond the pink
+    // edge in the trade direction without execution. A completed CHoCH
+    // still inside its 60-minute execution grace is not cancelled here;
+    // the existing late-execution guard governs that window.
+    private fun pinkExpiredBeyondOneHeight(
+        symbol: String,
+        ob: OrderBlockState,
+        quote: Double,
+        nowSec: Long
+    ): Boolean {
+        if (!quote.isFinite() || quote <= 0.0 ||
+            ob.firstExecutionEpoch > 0L || !hasValidM15OrderBlock(ob)
+        ) return false
+        if (ob.m15ConfirmationEpoch > 0L &&
+            nowSec <= m15ExecutionDeadlineEpoch(ob)
+        ) return false
+        val tickEpoch = latestTickEpochs[symbol] ?: 0L
+        if (tickEpoch <= 0L || nowSec - tickEpoch > 120L) return false
+        val pinkHeight = ob.entryObHigh - ob.entryObLow
+        if (pinkHeight <= 0.0) return false
+        return if (ob.direction == "RISE") {
+            quote > ob.entryObHigh + pinkHeight
+        } else {
+            quote < ob.entryObLow - pinkHeight
+        }
+    }
+
+    private fun cancelPinkExpiredSetup(symbol: String, ob: OrderBlockState) {
+        ob.consumed = true
+        ob.invalidated = true
+        pinkExpiredSweepEpochs.add(
+            pinkExpiredKey(symbol, ob.direction, ob.obType, ob.h1SweepEpoch)
+        )
+        activeLiquiditySweepsByIndex[symbol]?.removeAll {
+            it.direction == ob.direction && it.obType == ob.obType &&
+                it.sweepEpoch == ob.h1SweepEpoch
+        }
+    }
+
     private fun clearExecution1Block(ob: OrderBlockState) {
         ob.execution1BlockReason = ""
         ob.execution1BlockEpoch = 0L
@@ -3345,8 +3407,10 @@ if (currentPercent > position.trailingPeakPercent) {
                 confirmation = candle
             }
         }
-        // Pink does not expire. An old CHoCH close only means wait for
-        // the next completed 1H tap + close beyond pink.
+        // An old CHoCH close only means wait for the next completed 1H
+        // tap + close beyond pink, unless price has moved more than one
+        // pink height beyond pink; that setup is cancelled by the tick /
+        // touch evaluation.
         if (confirmation != null &&
             nowSec > confirmation.epoch + 3600L + m15ExecutionGraceSec
         ) {
@@ -3400,7 +3464,8 @@ if (currentPercent > position.trailingPeakPercent) {
         quote: Double,
         nowSec: Long
     ): Boolean {
-        // Pink does not expire and building is not released for time.
+        // Pink does not expire for time alone. Distance expiry is the
+        // one-pink-height rule in pinkExpiredBeyondOneHeight.
         return false
     }
 
@@ -3514,6 +3579,7 @@ if (currentPercent > position.trailingPeakPercent) {
         if (list.isEmpty()) return
         val nowSec = if (epoch > 0L) epoch else System.currentTimeMillis() / 1000L
         var stateChanged = false
+        var pinkExpiredAny = false
 
         val iterator = list.iterator()
         while (iterator.hasNext()) {
@@ -3559,6 +3625,13 @@ if (currentPercent > position.trailingPeakPercent) {
                     stateChanged = true
                 }
                 if (refreshOrderBlockWindows(symbol, ob, h1, quote, nowSec)) stateChanged = true
+                if (pinkExpiredBeyondOneHeight(symbol, ob, quote, nowSec)) {
+                    cancelPinkExpiredSetup(symbol, ob)
+                    iterator.remove()
+                    stateChanged = true
+                    pinkExpiredAny = true
+                    continue
+                }
                 if (m15ExecutionReady(ob, nowSec)) {
                     val guardReason =
                         lateExecutionGuardBlockReason(symbol, ob, quote, nowSec)
@@ -3573,6 +3646,13 @@ if (currentPercent > position.trailingPeakPercent) {
             syncPrimaryOrderBlock(symbol)
             updateObStatus(symbol)
             saveOrderBlockState(symbol)
+        }
+        if (pinkExpiredAny) {
+            // Search immediately for the next extreme OB instead of
+            // waiting for the next completed H1 candle rebuild.
+            candlesByIndex[symbol]?.takeIf { it.isNotEmpty() }?.let {
+                evaluateH1OrderBlock(symbol, it)
+            }
         }
     }
 
@@ -4401,7 +4481,9 @@ if (currentPercent > position.trailingPeakPercent) {
                     val sweepEpoch = sweepCandle.epoch
                     val sweepKey = "$direction|$sweepEpoch"
                     if (!processedSweepKeys.add(sweepKey)) continue
-                    if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == sweepEpoch) continue
+                    if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == sweepEpoch ||
+                        isPinkExpiredSweep(symbol, direction, "EXTREME", sweepEpoch)
+                    ) continue
                     val existingForSweep = existingByKey[sweepKey]
                     val executedSetup = existingForSweep != null &&
                         existingForSweep.firstExecutionEpoch > 0L
@@ -4502,6 +4584,11 @@ if (currentPercent > position.trailingPeakPercent) {
             // Preserve a still-valid restored OB if the current history page
             // does not rebuild it, provided it has not been closed through.
             existingByKey.values.forEach { existing ->
+                if (isPinkExpiredSweep(
+                        symbol, existing.direction, existing.obType,
+                        existing.h1SweepEpoch
+                    )
+                ) return@forEach
                 if (!isValidH1OrderBlock(existing, nowSec)) return@forEach
                 val executedSetup = existing.firstExecutionEpoch > 0L
                 if (rebuiltObs.any {
@@ -4564,7 +4651,9 @@ if (currentPercent > position.trailingPeakPercent) {
                     if (!localExtreme) continue
                     if (direction == "RISE" && candidate.low >= currentClose) continue
                     if (direction == "FALL" && candidate.high <= currentClose) continue
-                    if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == candidate.epoch) continue
+                    if ((invalidatedSweepEpochs["$symbol|$direction"] ?: 0L) == candidate.epoch ||
+                        isPinkExpiredSweep(symbol, direction, "EXTREME", candidate.epoch)
+                    ) continue
                     val existingCandidate = existingByKey["$direction|${candidate.epoch}"]
                     if (existingCandidate != null &&
                         (existingCandidate.consumed || existingCandidate.invalidated)
@@ -4646,7 +4735,12 @@ if (currentPercent > position.trailingPeakPercent) {
             val rebuiltKeys = rebuiltObs.map { "${it.direction}|${it.h1SweepEpoch}" }.toSet()
             existingByKey.values.forEach { existing ->
                 val key = "${existing.direction}|${existing.h1SweepEpoch}"
-                if (key in rebuiltKeys || existing.consumed) return@forEach
+                if (key in rebuiltKeys || existing.consumed ||
+                    isPinkExpiredSweep(
+                        symbol, existing.direction, existing.obType,
+                        existing.h1SweepEpoch
+                    )
+                ) return@forEach
                 // Retest sweep may close through the OB; do not invalidate
                 // an executed setup before Execution 1 expiry.
                 if (existing.firstExecutionEpoch > 0L) return@forEach
@@ -4670,6 +4764,9 @@ if (currentPercent > position.trailingPeakPercent) {
             activeOrderBlocksByIndex[symbol] = rebuiltObs
                 .filter {
                     isValidH1OrderBlock(it, nowSec) &&
+                        !isPinkExpiredSweep(
+                            symbol, it.direction, it.obType, it.h1SweepEpoch
+                        ) &&
                         hasFvgDisplacementProof(it, closed)
                 }
                 .distinctBy { "${it.direction}|${it.h1SweepEpoch}|${it.identifiedEpoch}" }
@@ -4706,6 +4803,7 @@ if (currentPercent > position.trailingPeakPercent) {
         val closedEntry = entryCandles.sortedBy { it.epoch }.filter { it.epoch + 3600L <= nowSec }
         var anyStateChanged = false
         var anyExecutionReady = false
+        var pinkExpiredAny = false
 
         val iterator = activeList.iterator()
         while (iterator.hasNext()) {
@@ -4843,6 +4941,13 @@ if (currentPercent > position.trailingPeakPercent) {
                 if (refreshOrderBlockWindows(symbol, ob, entryCandles, quote, nowSec)) {
                     anyStateChanged = true
                 }
+                if (pinkExpiredBeyondOneHeight(symbol, ob, quote, nowSec)) {
+                    cancelPinkExpiredSetup(symbol, ob)
+                    iterator.remove()
+                    anyStateChanged = true
+                    pinkExpiredAny = true
+                    continue
+                }
                 if (m15ExecutionReady(ob, nowSec) &&
                     lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank()
                 ) anyExecutionReady = true
@@ -4855,6 +4960,11 @@ if (currentPercent > position.trailingPeakPercent) {
             saveOrderBlockState(symbol)
         } else {
             updateObStatus(symbol)
+        }
+        if (pinkExpiredAny) {
+            candlesByIndex[symbol]?.takeIf { it.isNotEmpty() }?.let {
+                evaluateH1OrderBlock(symbol, it)
+            }
         }
 
         if (anyExecutionReady && accountConnected && autoTradingEnabled) {
@@ -5589,6 +5699,12 @@ if (currentPercent > position.trailingPeakPercent) {
                 "invalidated_sweep_fall_$symbol",
                 invalidatedSweepEpochs["$symbol|FALL"] ?: 0L
             )
+            .putStringSet(
+                "pink_expired_sweeps_$symbol",
+                pinkExpiredSweepEpochs.filter {
+                    it.startsWith("$symbol|")
+                }.toSet()
+            )
             .commit()
     }
 
@@ -5599,7 +5715,12 @@ if (currentPercent > position.trailingPeakPercent) {
         bullishOrderBlocks.clear()
         bearishOrderBlocks.clear()
         invalidatedSweepEpochs.clear()
+        pinkExpiredSweepEpochs.clear()
         indexes.forEach { symbol ->
+            pinkExpiredSweepEpochs.addAll(
+                obPrefs.getStringSet("pink_expired_sweeps_$symbol", emptySet())
+                    ?: emptySet()
+            )
             val restoredList = mutableListOf<OrderBlockState>()
             val rawList = obPrefs.getString("ob_list_$symbol", null)
             if (!rawList.isNullOrBlank()) {
@@ -5607,7 +5728,12 @@ if (currentPercent > position.trailingPeakPercent) {
                     val arr = JSONArray(rawList)
                     for (i in 0 until arr.length()) {
                         deserializeOrderBlock(arr.getJSONObject(i))?.let {
-                            if (!it.consumed && !it.invalidated) restoredList.add(it)
+                            if (!it.consumed && !it.invalidated &&
+                                !isPinkExpiredSweep(
+                                    symbol, it.direction, it.obType,
+                                    it.h1SweepEpoch
+                                )
+                            ) restoredList.add(it)
                         }
                     }
                 } catch (_: Exception) {
@@ -5618,7 +5744,12 @@ if (currentPercent > position.trailingPeakPercent) {
                 if (!raw.isNullOrBlank()) {
                     try {
                         deserializeOrderBlock(JSONObject(raw))?.let {
-                            if (!it.consumed && !it.invalidated) restoredList.add(it)
+                            if (!it.consumed && !it.invalidated &&
+                                !isPinkExpiredSweep(
+                                    symbol, it.direction, it.obType,
+                                    it.h1SweepEpoch
+                                )
+                            ) restoredList.add(it)
                         }
                     } catch (_: Exception) {
                         obPrefs.edit().remove("ob_state_$symbol").apply()
