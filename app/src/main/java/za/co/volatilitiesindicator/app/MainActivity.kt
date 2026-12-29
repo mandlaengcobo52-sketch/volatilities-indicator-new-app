@@ -1792,7 +1792,8 @@ render()
         fun executionMissed(ob: OrderBlockState?): Boolean = false
         fun firstExpiry(ob: OrderBlockState): Long =
             if (ob.firstExpiryEpoch > 0L) ob.firstExpiryEpoch
-            else ob.firstExecutionEpoch + 12L * 3600L
+            else ob.firstExecutionEpoch +
+                (ob.firstDurationSeconds.takeIf { it > 0L } ?: 12L * 3600L)
         fun retestDeadline(ob: OrderBlockState?): Long {
             if (ob == null || ob.firstExecutionEpoch <= 0L ||
                 ob.retestConfirmationEpoch <= 0L
@@ -1911,6 +1912,10 @@ render()
             }
         fun combinedStakeCount(ob: OrderBlockState?): Int =
             if (isLegacyThreeStakeExecution(ob)) 3 else 4
+        fun executionDurationLabel(ob: OrderBlockState?): String =
+            "${(ob?.firstDurationSeconds?.takeIf { it > 0L } ?: 24L * 3600L) / 3600L}H"
+        fun lateTrailingBlockUntil(direction: String): Long =
+            svc?.lateTrailingCloseBlockUntil(symbol, direction, nowSec) ?: 0L
         fun atStage5(ob: OrderBlockState?): Boolean =
             ob != null && hasM15Ob(ob) && ob.firstExecutionEpoch <= 0L &&
                 !executionReady(ob)
@@ -1918,9 +1923,12 @@ render()
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
             val guardReason = lateExecutionGuardBlockReason(ob)
+            val lateBlockUntil = lateTrailingBlockUntil(ob.direction)
             return when {
                 ob.firstExecutionEpoch > 0L ->
-                    "6. $dirWord ${ob.obType} EXECUTED · ${executionStakeLabel(ob, riseFallWord)} · 12H"
+                    "6. $dirWord ${ob.obType} EXECUTED · ${executionStakeLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
+                lateBlockUntil > nowSec && ob.m15ConfirmationEpoch > 0L ->
+                    "6. $dirWord ${ob.obType} EXECUTION BLOCKED · LATE TRAILING CLOSE >8H · UNTIL ${formatDateTime(lateBlockUntil)}"
                 executionReady(ob) ->
                     "6. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord)} · UNTIL ${formatDateTime(executionDeadline(ob))}"
                 ob.m15ConfirmationEpoch > 0L &&
@@ -2086,7 +2094,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · DISPLACEMENT FVG · RISE/FALL ONLY · 4 x 2.5% EACH · 12H · NO TRADE/BUILDING LIMIT"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · DISPLACEMENT FVG · RISE/FALL ONLY · 4 x 2.5% EACH · 24H · LATE TRAILING CLOSE >8H BLOCKS SAME DIRECTION UNTIL EXPIRY"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2125,9 +2133,14 @@ render()
             // Stage 6 is execution only. Pink instruction belongs at
             // stage 4, waiting close beyond pink belongs at stage 5.
             val guardReason = lateExecutionGuardBlockReason(ob)
+            val lateBlockUntil = lateTrailingBlockUntil(
+                if (directionWord == "BULLISH") "RISE" else "FALL"
+            )
             val executionText = when {
                 ob != null && ob.firstExecutionEpoch > 0L ->
-                    "$obType EXECUTED · ${executionStakeLabel(ob, if (directionWord == "BULLISH") "RISE" else "FALL")} · 12H"
+                    "$obType EXECUTED · ${executionStakeLabel(ob, if (directionWord == "BULLISH") "RISE" else "FALL")} · ${executionDurationLabel(ob)}"
+                lateBlockUntil > nowSec ->
+                    "BLOCKED · LATE TRAILING CLOSE >8H · SAME DIRECTION UNTIL ${formatDateTime(lateBlockUntil)}"
                 executionReady(ob) && !autoTradingEnabled ->
                     "EXECUTION READY · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
                 executionReady(ob) ->
@@ -2168,7 +2181,7 @@ render()
                 "5. 1H CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK" else "WAITING"}" to s5
             )
             stageLines.add(
-                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "$obType EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · 12H · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6
+                "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "$obType EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)} · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6
             )
             stageLines.add(
                 "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${if (s6) "COMBINED ${combinedStakeCount(ob)} STAKES TO 100% OF 1 STAKE · PEAK +100% PROTECTS +90% · THEN +10% STEPS" else "WAITING EXECUTION"}" to s7
@@ -3076,7 +3089,7 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction → 2 Extreme 4H OB + displacement FVG only → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 4 x Rise/Fall 2.5% · 12H · No trade/building limit") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction → 2 Extreme 4H OB + displacement FVG only → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 4 x Rise/Fall 2.5% · 24H · Trailing close after 8H blocks same direction until expiry; close at 8H or earlier may search new pink and execute") {})
 sCard.addView(settingRow("Profit Protection", "Combined 4 stakes towards 100% of 1 stake · Peak +100% protects +90% · +110% protects +100% · Then +10% steps") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
