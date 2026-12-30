@@ -403,9 +403,10 @@ class MainActivity : Activity() {
         val matching = livePositions.filter {
             it.originalId == ob.firstOriginalId
         }
-        return matching.isNotEmpty() &&
+            return matching.isNotEmpty() &&
             matching.all { it.status == "CLOSED" || it.status.startsWith("ERROR") } &&
-            matching.any { it.status == "CLOSED" }
+            (matching.any { it.status == "CLOSED" } ||
+                matching.all { it.status.startsWith("ERROR") })
     }
 
     private fun twinGroupKey(p: Position): String =
