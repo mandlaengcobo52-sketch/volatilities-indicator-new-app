@@ -130,6 +130,12 @@ class DerivConnectionService : Service() {
                     client.requestOpenTrades()
                 }
                 val nowEpoch = System.currentTimeMillis() / 1000L
+                val stalePending = positions.values.any {
+                    it.contractId <= 0L &&
+                        it.status in setOf("CHECKING DURATION", "REQUESTING PROPOSAL", "BUYING") &&
+                        it.executionEpoch > 0L && nowEpoch - it.executionEpoch > 60L
+                }
+                if (stalePending) client.requestOpenTrades()
                 positions.values
                     .filter { it.status == "CLOSING" && it.lastSellAttemptEpoch > 0L && nowEpoch - it.lastSellAttemptEpoch > 30L }
                     .forEach { pos ->
@@ -1858,7 +1864,7 @@ class DerivConnectionService : Service() {
                 }
                 val nowSec2 = System.currentTimeMillis() / 1000L
                 positions.values.filter {
-                    it.status == "RECONCILING" && it.contractId <= 0L &&
+                it.status in setOf("RECONCILING", "CHECKING DURATION", "REQUESTING PROPOSAL", "BUYING") && it.contractId <= 0L &&
                         it.executionEpoch > 0L && (nowSec2 - it.executionEpoch) > 180L
                 }.forEach { failedPosition ->
                     failedPosition.status = "ERROR: Buy never confirmed by Deriv"
