@@ -2917,7 +2917,7 @@ render()
                     val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
                     hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
                     if (p.status.startsWith("ERROR")) {
-                        hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
+                        hc.addView(text(p.status.removePrefix("ERROR: ").ifBlank { "Proposal rejected. No contract was bought." }, 13f, red, true))
                     } else {
                         hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                     }
