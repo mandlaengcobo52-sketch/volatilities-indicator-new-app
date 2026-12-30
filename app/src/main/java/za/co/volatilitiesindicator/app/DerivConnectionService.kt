@@ -178,6 +178,7 @@ class DerivConnectionService : Service() {
     private val recoveryStakeFraction = 0.0125
     private val recoveryLossCapPercent = -50.0
     private val recoveryTargetPercent = 100.0
+    private val basketTargetPercent = 104.0
     private val riseFallRoles = listOf(
         "RISE_FALL_1", "RISE_FALL_2", "RISE_FALL_3", "RISE_FALL_4"
     )
@@ -278,7 +279,8 @@ class DerivConnectionService : Service() {
     //    recovery execution of 4 x 1.25% for 24H. Recovery closes at
     //    combined +100% of 1 recovery stake, or at -50% of 1 recovery
     //    stake with no second recovery.
-    // 7) Combined basket: 4 stakes towards 100% of 1 stake.
+    // 7) Combined basket: close at +104% of 1 stake, average +26%
+    //    per leg, allowing 4 points closing movement to bank +100%.
     @Volatile private var lastPositionsSaveAt = 0L
     private val positionsSaveLock = Any()
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -2433,11 +2435,20 @@ class DerivConnectionService : Service() {
         symbol: String,
         direction: String,
         sourceOriginalId: String
-    ): Boolean = activeOrderBlocksByIndex[symbol].orEmpty().any { ob ->
-        ob.direction == direction &&
-            ob.firstExecutionEpoch <= 0L &&
-            ob.firstOriginalId != sourceOriginalId &&
-            ob.touched && !ob.invalidated && !ob.consumed
+    ): Boolean {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val closedH4 = aggregateH4(
+            candlesByIndex[symbol].orEmpty()
+                .filter { it.epoch + 3600L <= nowSec }
+        )
+        return activeOrderBlocksByIndex[symbol].orEmpty().any { ob ->
+            ob.direction == direction &&
+                ob.firstExecutionEpoch <= 0L &&
+                ob.firstOriginalId != sourceOriginalId &&
+                ob.touched && !ob.invalidated && !ob.consumed &&
+                isValidH1OrderBlock(ob, nowSec) &&
+                hasFvgDisplacementProof(ob, closedH4)
+        }
     }
 
     private fun closeRiseFallBasketForRecovery(
@@ -2445,14 +2456,21 @@ class DerivConnectionService : Service() {
         group: List<Position>,
         reason: String,
         pending: Boolean,
-        combinedPercent: Double
+        combinedPercent: Double,
+        profitProtectionLatched: Boolean = false
     ) {
         allTwins.forEach { leg ->
             leg.recoveryCloseReason = reason
             leg.recoveryPending = pending && !leg.recoveryBasket
-            leg.profitProtectionCloseLatched = false
+            leg.profitProtectionCloseLatched = profitProtectionLatched
             leg.profitProtectionCloseKnown = true
             leg.basketNetPercent = combinedPercent
+            leg.basketPeakPercent = maxOf(leg.basketPeakPercent, combinedPercent)
+            leg.basketStopPercent = when (reason) {
+                "BASKET_TARGET" -> basketTargetPercent
+                "RECOVERY_TARGET" -> recoveryTargetPercent
+                else -> recoveryLossCapPercent
+            }
         }
         group.forEach { leg ->
             if (leg.status == "CLOSED") {
@@ -2500,9 +2518,9 @@ class DerivConnectionService : Service() {
                 leg.status != "CLOSED" && !leg.status.startsWith("ERROR")
         }
 
-    // Combined basket: all 4 stakes contribute towards 100% of 1 stake.
+    // Combined basket: all 4 stakes contribute towards 104% of 1 stake.
     // Combined % = total profit of 4 stakes / 1 stake x 100.
-    // Peak +100 protects +90, +110 protects +100, then +10 steps.
+    // Close at +104, average +26 per leg, to bank +100 after closing.
     private fun evaluateRiseFallCombinedBasket(position: Position) {
         val groupKey = position.originalId.ifBlank { position.localId }
         val allTwins = positions.values.filter { leg ->
@@ -2562,7 +2580,8 @@ class DerivConnectionService : Service() {
             closeRiseFallBasketForRecovery(
                 allTwins, group, latchedRecoveryReason,
                 pending = latchedRecoveryReason == "LOSS_CAP",
-                combinedPercent = combinedPercent
+                combinedPercent = combinedPercent,
+                profitProtectionLatched = latchedRecoveryReason == "BASKET_TARGET"
             )
             return
         }
@@ -2572,6 +2591,16 @@ class DerivConnectionService : Service() {
             closeRiseFallBasketForRecovery(
                 allTwins, group, "RECOVERY_TARGET",
                 pending = false, combinedPercent = combinedPercent
+            )
+            return
+        }
+        if (!isRecoveryBasket && combinedPercent >= basketTargetPercent &&
+            group.any { it.status == "OPEN" || it.status == "CLOSING" }
+        ) {
+            closeRiseFallBasketForRecovery(
+                allTwins, group, "BASKET_TARGET",
+                pending = false, combinedPercent = combinedPercent,
+                profitProtectionLatched = true
             )
             return
         }
@@ -2598,10 +2627,11 @@ class DerivConnectionService : Service() {
         val oldPeak = group.maxOf { it.basketPeakPercent }
         val oldFloor = group.maxOf { it.basketStopPercent }
         val peakPercent = maxOf(oldPeak, combinedPercent, 0.0)
-        val activated = peakPercent >= 100.0 || group.any { it.basketTrailingActivated }
-        val floorPercent = if (activated) {
-            maxOf(oldFloor, floor(peakPercent / 10.0) * 10.0 - 10.0, 90.0)
-        } else 0.0
+        // No profit-protection close before combined +104. The old
+        // peak +100 / floor +90 trailing close is replaced by the
+        // +104 basket target above.
+        val activated = peakPercent >= basketTargetPercent
+        val floorPercent = if (activated) basketTargetPercent else 0.0
         group.forEach { leg ->
             leg.basketNetPercent = combinedPercent
             leg.basketPeakPercent = peakPercent
@@ -5595,7 +5625,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 if (isRecoveryExecution) {
                     "RECOVERY COMBINED ${roles.size} STAKES: CLOSE AT +100% OF 1 RECOVERY STAKE · LOSS CAP -50% OF 1 RECOVERY STAKE · ONE RECOVERY ONLY"
                 } else {
-                    "COMBINED ${roles.size} STAKES TOWARDS 100% OF 1 STAKE: PEAK +100% PROTECTS +90%, +110% PROTECTS +100%, THEN +10% STEPS"
+                    "COMBINED ${roles.size} STAKES: CLOSE AT +104% OF 1 STAKE, AVERAGE +26% EACH, TO BANK +100% AFTER CLOSING"
                 }
 
             fun submitLeg(role: String): Boolean {
