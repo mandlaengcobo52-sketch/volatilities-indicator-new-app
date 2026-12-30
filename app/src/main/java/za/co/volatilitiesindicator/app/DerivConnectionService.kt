@@ -283,12 +283,13 @@ class DerivConnectionService : Service() {
     //    if a basket closes by trailing/profit protection after 8 hours,
     //    no new same-direction execution on that index until its expiry.
     //    Close at 8 hours or earlier may search new pink and execute.
-    //    Recovery: if price mitigates a new same-direction OB while
-    //    the combined basket is at -50% of 1 stake, close the basket,
-    //    wait for that new setup pink + completed 1H CHoCH, then one
-    //    recovery execution of 4 x 1.25% for 24H. Recovery closes at
-    //    combined +100% of 1 recovery stake, or at -50% of 1 recovery
-    //    stake with no second recovery.
+    //    Recovery: when each leg is at -50%, so the basket is at
+    //    -50% average (combined -200% of 1 stake for 4 legs), close
+    //    the basket immediately. Then wait for a fresh new setup,
+    //    opposite direction or same direction, pink + completed 1H
+    //    CHoCH, then one recovery execution of 4 x 1.25% for 24H.
+    //    Recovery closes at combined +100% of 1 recovery stake, or
+    //    at -50% per recovery leg with no second recovery.
     // 7) Combined basket: close at +104% of 1 stake, average +26%
     //    per leg, allowing 4 points closing movement to bank +100%.
     @Volatile private var lastPositionsSaveAt = 0L
@@ -1971,7 +1972,7 @@ class DerivConnectionService : Service() {
             is Boolean -> validToSell
             is Number -> validToSell.toInt() == 1
             is String -> validToSell.equals("true", true) || validToSell == "1"
-            else -> false
+            else -> position.canSell
         }
         val isSold = listOf(contract.opt("is_sold"), contract.opt("is_expired")).any { v ->
             when (v) {
@@ -2484,7 +2485,8 @@ class DerivConnectionService : Service() {
             leg.basketStopPercent = when (reason) {
                 "BASKET_TARGET" -> basketTargetPercent
                 "RECOVERY_TARGET" -> recoveryTargetPercent
-                else -> recoveryLossCapPercent
+                else -> recoveryLossCapPercent *
+                    allTwins.map { it.role }.distinct().size.coerceIn(1, 4)
             }
         }
         group.forEach { leg ->
@@ -2497,21 +2499,27 @@ class DerivConnectionService : Service() {
             leg.basketCloseAtMarket = true
             if (leg.status == "OPEN" && leg.canSell && !leg.trailingClosePending) {
                 requestPositionClose(leg, 0.0)
+            } else if (leg.status == "OPEN" && !leg.canSell &&
+                leg.contractId > 0L
+            ) {
+                pollPositionSnapshot(leg.contractId)
             }
         }
         savePositions()
     }
 
+    // Recovery waits for a fresh new setup in either direction:
+    // opposite to the closed basket, or same direction on a new setup.
     fun pendingRecoverySourceId(symbol: String, direction: String): String {
         val sources = positions.values.filter { leg ->
-            leg.symbol == symbol && leg.direction == direction &&
+            leg.symbol == symbol &&
                 leg.role.startsWith("RISE_FALL_") &&
                 leg.recoveryPending && !leg.recoveryBasket
         }.groupBy { it.originalId.ifBlank { it.localId } }
         return sources.entries
             .filter { (_, marked) ->
                 val legs = positions.values.filter { leg ->
-                    leg.symbol == symbol && leg.direction == direction &&
+                    leg.symbol == symbol &&
                         leg.role.startsWith("RISE_FALL_") &&
                         leg.originalId.ifBlank { leg.localId } ==
                         marked.first().originalId.ifBlank { marked.first().localId }
@@ -2527,7 +2535,7 @@ class DerivConnectionService : Service() {
 
     fun recoveryCloseInProgress(symbol: String, direction: String): Boolean =
         positions.values.any { leg ->
-            leg.symbol == symbol && leg.direction == direction &&
+            leg.symbol == symbol &&
                 leg.role.startsWith("RISE_FALL_") &&
                 leg.recoveryPending && !leg.recoveryBasket &&
                 leg.status != "CLOSED" && !leg.status.startsWith("ERROR")
@@ -2552,12 +2560,18 @@ class DerivConnectionService : Service() {
                 leg.contractId > 0L
         }
         if (group.isEmpty()) return
+        val nowSecBasket = System.currentTimeMillis() / 1000L
+        // Only a FRESH pending twin (under 180 seconds) may delay the
+        // basket decision. A stuck or ghost leg older than that must
+        // never freeze peak recording or the -50% recovery close.
         val pendingTwin = allTwins.any { leg ->
-            leg.status in setOf(
+            (leg.status in setOf(
                 "REQUESTING PROPOSAL", "CHECKING DURATION",
                 "BUYING", "RECONCILING"
             ) || (leg.contractId <= 0L && leg.status != "CLOSED" &&
-                !leg.status.startsWith("ERROR"))
+                !leg.status.startsWith("ERROR"))) &&
+                leg.executionEpoch > 0L &&
+                (nowSecBasket - leg.executionEpoch) < 180L
         }
         val youngestOpened = group.map { it.openedAtEpoch }
             .filter { it > 0L }.maxOrNull() ?: 0L
@@ -2574,16 +2588,17 @@ class DerivConnectionService : Service() {
         if (pendingTwin || tooYoung) {
             group.forEach { leg ->
                 leg.basketNetPercent = combinedPercent
-                if (tooYoung) {
-                    leg.basketPeakPercent = 0.0
-                    leg.basketStopPercent = 0.0
-                    leg.basketTrailingActivated = false
-                    leg.trailingActivated = false
-                    leg.basketClosePending = false
-                    leg.basketCloseAtMarket = false
+                if (!tooYoung) {
+                    // Peak is recorded even while a twin is pending.
+                    leg.basketPeakPercent = maxOf(
+                        leg.basketPeakPercent, combinedPercent, 0.0
+                    )
                 }
             }
-            return
+            val capWhileWaiting = recoveryLossCapPercent *
+                group.map { it.role }.distinct().size.coerceIn(1, 4)
+            // Waiting for twins never blocks the -50% per leg close.
+            if (combinedPercent > capWhileWaiting) return
         }
         val isRecoveryBasket = group.any { it.recoveryBasket }
         val latchedRecoveryReason = group.firstOrNull {
@@ -2619,7 +2634,12 @@ class DerivConnectionService : Service() {
             )
             return
         }
-        if (combinedPercent <= recoveryLossCapPercent &&
+        // -50% per leg = basket -50% average.
+        // For 4 legs that is combined -200% of 1 stake.
+        // Close immediately. No new OB condition.
+        val basketLossCapPercent = recoveryLossCapPercent *
+            group.map { it.role }.distinct().size.coerceIn(1, 4)
+        if (combinedPercent <= basketLossCapPercent &&
             group.any { it.status == "OPEN" || it.status == "CLOSING" }
         ) {
             if (isRecoveryBasket) {
@@ -2627,17 +2647,13 @@ class DerivConnectionService : Service() {
                     allTwins, group, "RECOVERY_FAILED",
                     pending = false, combinedPercent = combinedPercent
                 )
-                return
-            }
-            if (!group.any { it.basketClosePending } &&
-                newSameDirectionSetupForming(position.symbol, position.direction, groupKey)
-            ) {
+            } else {
                 closeRiseFallBasketForRecovery(
                     allTwins, group, "LOSS_CAP",
                     pending = true, combinedPercent = combinedPercent
                 )
-                return
             }
+            return
         }
         val oldPeak = group.maxOf { it.basketPeakPercent }
         val oldFloor = group.maxOf { it.basketStopPercent }
@@ -2695,7 +2711,8 @@ class DerivConnectionService : Service() {
         private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
-            position.trailingClosePending) return
+            (position.trailingClosePending &&
+                !position.role.startsWith("RISE_FALL_"))) return
 
         val nowEpoch = System.currentTimeMillis() / 1000L
         val currentPercent = (position.profit / position.stake) * 100.0
@@ -5638,7 +5655,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
             fun protectionText(role: String): String =
                 if (isRecoveryExecution) {
-                    "RECOVERY COMBINED ${roles.size} STAKES: CLOSE AT +100% OF 1 RECOVERY STAKE · LOSS CAP -50% OF 1 RECOVERY STAKE · ONE RECOVERY ONLY"
+                    "RECOVERY COMBINED ${roles.size} STAKES: CLOSE AT +100% OF 1 RECOVERY STAKE · LOSS CAP -50% PER LEG · ONE RECOVERY ONLY"
                 } else {
                     "COMBINED ${roles.size} STAKES: CLOSE AT +104% OF 1 STAKE, AVERAGE +26% EACH, TO BANK +100% AFTER CLOSING"
                 }
