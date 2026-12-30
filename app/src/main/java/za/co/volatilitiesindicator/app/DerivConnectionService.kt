@@ -122,9 +122,13 @@ class DerivConnectionService : Service() {
                 client.refreshHistoricalCandles()
             }
             candleRefreshTickCount++
-            if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
+                        if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
                 reconnectStoredSessionIfAllowed()
-            } else if (accountConnected) {
+            } else if (client.isConnected()) {
+                if (!accountConnected) {
+                    accountConnected = true
+                    client.requestOpenTrades()
+                }
                 val nowEpoch = System.currentTimeMillis() / 1000L
                 positions.values
                     .filter { it.status == "CLOSING" && it.lastSellAttemptEpoch > 0L && nowEpoch - it.lastSellAttemptEpoch > 30L }
@@ -1574,8 +1578,14 @@ class DerivConnectionService : Service() {
         val echoSellContractId = json.optJSONObject("echo_req")?.optLong("sell", 0L) ?: 0L
         val localId = pendingRequests[reqId] ?: pendingContractsForRequests[reqId]
             ?: positions.values.firstOrNull { echoSellContractId > 0L && it.contractId == echoSellContractId }?.localId
-        val error = json.optJSONObject("error")
+                val error = json.optJSONObject("error")
         if (error != null) {
+            if (localId == null) {
+                val echoContractId = json.optJSONObject("echo_req")?.optLong("contract_id", 0L) ?: 0L
+                positions.values.firstOrNull { echoContractId > 0L && it.contractId == echoContractId }
+                    ?.lastSellError = error.optString("message", "Deriv request failed")
+                savePositions()
+            }
             if (localId != null) {
                 pendingRequests.remove(reqId)
                 pendingContractsForRequests.remove(reqId)
@@ -1884,9 +1894,8 @@ class DerivConnectionService : Service() {
     private fun handleOpenContract(contract: JSONObject) {
         val contractId = contract.optLong("contract_id", 0L)
         if (contractId <= 0L) return
-        val isVirtualFlag = contract.optInt("is_virtual", -1)
-        if (isVirtualFlag == 1 && !executionMode.equals("DEMO", true)) return
-        if (isVirtualFlag == 0 && !executionMode.equals("REAL", true)) return
+                // No is_virtual gate: the OTP socket is already account-specific,
+        // and the new API does not return is_virtual on this message.
         var position = positions.values.firstOrNull { it.contractId == contractId }
         if (position == null) {
             val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
