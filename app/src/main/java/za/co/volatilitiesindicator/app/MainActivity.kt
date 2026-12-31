@@ -64,6 +64,7 @@ class MainActivity : Activity() {
         "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
     private val latestPrices = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
+    private val latestTickEpochs = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val candlesByIndex = HashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
     private val m15CandlesByIndex = HashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
     private val dailyLevels = HashMap(mapOf("R_10" to (0.0 to 0.0))).apply { clear() }
@@ -302,6 +303,8 @@ class MainActivity : Activity() {
         loadNotifications()
         if (platformAuthenticated && !isBound) {
             bindDerivService()
+        } else if (platformAuthenticated) {
+            connectionService?.ensureConnectionWatchdog()
         }
         syncFromService()
         if (platformAuthenticated && !inAccountSubPage) {
@@ -350,6 +353,7 @@ class MainActivity : Activity() {
                 connectionService?.switchExecutionMode(savedMode)
                 connectionService?.client?.ensureConnectedOnResume(savedToken, savedMode)
             }
+            connectionService?.ensureConnectionWatchdog()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -443,6 +447,13 @@ class MainActivity : Activity() {
         return "$running#$history"
     }
 
+    private fun isMarketFeedLive(): Boolean {
+        if (!marketFeedConnected) return false
+        val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
+        if (newestTick <= 0L) return latestPrices.values.any { it > 0.0 }
+        return System.currentTimeMillis() / 1000L - newestTick <= 120L
+    }
+
     private fun syncFromService() {
         val svc = connectionService ?: return
         marketFeedConnected = svc.marketFeedConnected
@@ -455,6 +466,7 @@ class MainActivity : Activity() {
         autoTradingEnabled = svc.autoTradingEnabled
 
         latestPrices.clear(); latestPrices.putAll(svc.latestPrices)
+        latestTickEpochs.clear(); latestTickEpochs.putAll(svc.latestTickEpochs)
         candlesByIndex.clear(); candlesByIndex.putAll(svc.candlesByIndex)
         m15CandlesByIndex.clear(); m15CandlesByIndex.putAll(svc.m15CandlesByIndex)
         dailyLevels.clear(); dailyLevels.putAll(svc.dailyLevels)
@@ -484,8 +496,9 @@ class MainActivity : Activity() {
         override fun onConnecting(message: String) {
             runOnUiThread {
                 accountConnected = false
-                accountLabel = message
-                if (platformAuthenticated && !inAccountSubPage && renderedTab != selectedTab) {
+                marketFeedConnected = false
+                accountLabel = "Not connected"
+                if (platformAuthenticated && !inAccountSubPage) {
                     render()
                 }
             }
@@ -537,8 +550,9 @@ class MainActivity : Activity() {
 
         override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
-                val wasFeedOffline = !marketFeedConnected
+                val wasFeedOffline = !isMarketFeedLive()
                 latestPrices[symbol] = quote
+                if (epoch > 0L) latestTickEpochs[symbol] = epoch
                 marketFeedConnected = true
                 connectionService?.orderBlocks?.get(symbol)?.let { orderBlocks[symbol] = it }
                 if (selectedTab == "Home") {
@@ -619,7 +633,8 @@ class MainActivity : Activity() {
         override fun onDisconnected() {
             runOnUiThread {
                 accountConnected = false
-                accountLabel = "Disconnected"
+                marketFeedConnected = false
+                accountLabel = "Not connected"
                 if (platformAuthenticated && !inAccountSubPage) {
                     render()
                 }
@@ -1253,11 +1268,18 @@ render()
             background = rounded(cardColor, lineColor, 20)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener {
+                connectionService?.ensureConnectionWatchdog()
                 connectionService?.client?.refreshHistoricalCandles()
                 indexes.forEach { sym -> connectionService?.onManualRefreshM15(sym) }
                 syncFromService()
                 render()
-                toast("Market candles & dual setups refreshed.")
+                toast(
+                    if (connectionService?.accountConnected == true) {
+                        "Market candles & dual setups refreshed."
+                    } else {
+                        "Reconnecting to Deriv..."
+                    }
+                )
             }
         }
         topBar.addView(refreshBtn)
@@ -1362,7 +1384,7 @@ render()
             setPadding(0, dp(6), 0, dp(10))
         }
         feedRow.addView(text("DERIV MARKET FEED", 12f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-        val feedLive = marketFeedConnected || latestPrices.values.any { it > 0.0 }
+        val feedLive = isMarketFeedLive()
         feedRow.addView(pill(if (feedLive) "LIVE" else "CONNECTING", feedLive))
         body.addView(feedRow)
 
@@ -1937,27 +1959,53 @@ render()
                 momentumReady(ob.direction) &&
                 nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
         }
+        fun existingEndsOutsideRoles(ob: OrderBlockState?): List<String> {
+            if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
+            return positions.values.filter {
+                it.originalId == ob.firstOriginalId &&
+                    it.role.startsWith("ENDS_OUTSIDE")
+            }.map { it.role }
+        }
+        fun isFixedPairExecution(ob: OrderBlockState?): Boolean =
+            existingEndsOutsideRoles(ob).any {
+                it == "ENDS_OUTSIDE_BULLISH" || it == "ENDS_OUTSIDE_BEARISH"
+            }
+        fun isOldSingleEndsOutside(ob: OrderBlockState?): Boolean =
+            existingEndsOutsideRoles(ob).contains("ENDS_OUTSIDE")
+        fun isLegacyExecution(ob: OrderBlockState?): Boolean =
+            ob != null && ob.firstExecutionEpoch > 0L &&
+                !isFixedPairExecution(ob) && !isOldSingleEndsOutside(ob) &&
+                (ob.recoveryExecution ||
+                    ob.firstDurationSeconds in 1L..7260L ||
+                    (dailyCapital > 0.0 && ob.firstStake > 0.0 &&
+                        ob.firstStake < dailyCapital * 0.015))
         fun isLegacyThreeStakeExecution(ob: OrderBlockState?): Boolean =
             ob != null && ob.firstExecutionEpoch > 0L && !ob.recoveryExecution &&
-                dailyCapital > 0.0 && ob.firstStake > dailyCapital * 0.011
-        fun recoveryPending(direction: String): Boolean =
-            svc?.pendingRecoverySourceId(symbol, direction)?.isNotBlank() == true
-        fun recoveryClosing(direction: String): Boolean =
-            svc?.recoveryCloseInProgress(symbol, direction) == true
+                ob.firstDurationSeconds in 0L..7260L &&
+                dailyCapital > 0.0 && ob.firstStake > dailyCapital * 0.011 &&
+                ob.firstStake < dailyCapital * 0.02
+        // No recovery / late-trailing block on new Ends Outside executions.
+        fun recoveryPending(direction: String): Boolean = false
+        fun recoveryClosing(direction: String): Boolean = false
         fun executionStakeLabel(
             ob: OrderBlockState?,
             riseFallWord: String,
             recoveryPending: Boolean = false
         ): String = when {
-            ob?.recoveryExecution == true || recoveryPending ->
+            isFixedPairExecution(ob) ->
+                "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
+            isOldSingleEndsOutside(ob) -> "1 x ENDS OUTSIDE 2.5%"
+            ob?.recoveryExecution == true && ob.firstExecutionEpoch > 0L ->
                 "RECOVERY 1 x $riseFallWord 0.6%"
             isLegacyThreeStakeExecution(ob) -> "LEGACY $riseFallWord"
-            else -> "1 x $riseFallWord 1%"
+            isLegacyExecution(ob) -> "1 x $riseFallWord 1%"
+            else -> "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
         }
-        fun combinedStakeCount(ob: OrderBlockState?): Int = 1
+        fun combinedStakeCount(ob: OrderBlockState?): Int =
+            if (isOldSingleEndsOutside(ob) || isLegacyExecution(ob)) 1 else 2
         fun executionDurationLabel(ob: OrderBlockState?): String {
             val seconds = ob?.firstDurationSeconds?.takeIf { it > 0L }
-                ?: 24L * 3600L
+                ?: 12L * 3600L
             return if (seconds % 3600L == 0L) {
                 "${seconds / 3600L}H"
             } else {
@@ -1967,8 +2015,7 @@ render()
                 )
             }
         }
-        fun lateTrailingBlockUntil(direction: String): Long =
-            svc?.lateTrailingCloseBlockUntil(symbol, direction, nowSec) ?: 0L
+        fun lateTrailingBlockUntil(direction: String): Long = 0L
         fun atStage5(ob: OrderBlockState?): Boolean =
             ob != null && hasM15Ob(ob) && ob.firstExecutionEpoch <= 0L &&
                 !executionReady(ob)
@@ -2097,7 +2144,7 @@ render()
             bullExtremeOb.m15ConfirmationEpoch > 0L
         val bullExtremeS6 = bullExtremeOb != null &&
             bullExtremeOb.firstExecutionEpoch > 0L
-        val bullExtremeS7 = bullExtremeS6
+        val bullExtremeS7 = bullExtremeS6 && !isOldSingleEndsOutside(bullExtremeOb)
         val bullRegularS2 = bullRegularOb != null
         val bullRegularS3 = obMitigated(bullRegularOb)
         val bullRegularS4 = hasM15Ob(bullRegularOb)
@@ -2105,7 +2152,7 @@ render()
             bullRegularOb.m15ConfirmationEpoch > 0L
         val bullRegularS6 = bullRegularOb != null &&
             bullRegularOb.firstExecutionEpoch > 0L
-        val bullRegularS7 = bullRegularS6
+        val bullRegularS7 = bullRegularS6 && !isOldSingleEndsOutside(bullRegularOb)
 
         val bearS1 = currentH4 == "BEARISH" && bearMomentum > 50.0
         val bearExtremeS2 = bearExtremeOb != null
@@ -2115,7 +2162,7 @@ render()
             bearExtremeOb.m15ConfirmationEpoch > 0L
         val bearExtremeS6 = bearExtremeOb != null &&
             bearExtremeOb.firstExecutionEpoch > 0L
-        val bearExtremeS7 = bearExtremeS6
+        val bearExtremeS7 = bearExtremeS6 && !isOldSingleEndsOutside(bearExtremeOb)
         val bearRegularS2 = bearRegularOb != null
         val bearRegularS3 = obMitigated(bearRegularOb)
         val bearRegularS4 = hasM15Ob(bearRegularOb)
@@ -2123,7 +2170,7 @@ render()
             bearRegularOb.m15ConfirmationEpoch > 0L
         val bearRegularS6 = bearRegularOb != null &&
             bearRegularOb.firstExecutionEpoch > 0L
-        val bearRegularS7 = bearRegularS6
+        val bearRegularS7 = bearRegularS6 && !isOldSingleEndsOutside(bearRegularOb)
 
         val visibleObs = listOfNotNull(
             bullExtremeOb, bullRegularOb, bearExtremeOb, bearRegularOb
@@ -2155,7 +2202,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · MOMENTUM >50% · 1H PINK + 1H CHoCH · RISE/FALL ONLY · 1 x 1% · 2H · TRAILING +30→+20 EACH +10→+10 CLOSE +92 · LOSS -40 · RECOVERY 1 x 0.6% EITHER DIRECTION TO ORIGINAL EXPIRY"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · MOMENTUM >50% · 1H PINK + 1H CHoCH · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2253,10 +2300,17 @@ render()
                 "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "$obType EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)} · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6
             )
             stageLines.add(
-                "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${when {
+                "${if (s6 && isOldSingleEndsOutside(ob)) "7. NO PROFIT PROTECTION" else "7. PROFIT PROTECTION"} [${if (s7) "✓" else " "}] ${when {
+                    s6 && isOldSingleEndsOutside(ob) ->
+                        "HOLD TO EXPIRY · BARRIERS CALIBRATED TO +60% PROFIT"
+                    s6 && isFixedPairExecution(ob) ->
+                        "EACH LEG INDEPENDENT · BULLISH TRIGGERS AT UPPER BARRIER · BEARISH AT LOWER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGER (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%)"
                     s6 && ob?.recoveryExecution == true ->
                         "RECOVERY TRAILING · PEAK +60% PROTECTS +50% · +70% PROTECTS +60% · CLOSE +80% · LOSS -40% · ONE RECOVERY ONLY"
-                    s6 -> "TRAILING · PEAK +30% PROTECTS +20% · EACH +10% PEAK RAISES FLOOR +10% · CLOSE +92% · LOSS -40%"
+                    s6 && isLegacyExecution(ob) ->
+                        "TRAILING · PEAK +30% PROTECTS +20% · EACH +10% PEAK RAISES FLOOR +10% · CLOSE +92% · LOSS -40%"
+                    s6 ->
+                        "EACH LEG INDEPENDENT · BULLISH TRIGGERS AT UPPER BARRIER · BEARISH AT LOWER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGER (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%)"
                     else -> "WAITING EXECUTION"
                 }}" to s7
             )
@@ -2826,6 +2880,10 @@ render()
                 val first = stakes.first()
                 val pc = card()
                 val dirTitle = when {
+                    first.contractType.startsWith("EXPIRYMISS") ||
+                        first.role.startsWith("ENDS_OUTSIDE") ->
+                        if (first.direction == "FALL") "BEARISH ENDS OUTSIDE"
+                        else "BULLISH ENDS OUTSIDE"
                     first.contractType == "CALL" -> "BULLISH RISE"
                     first.contractType == "PUT" -> "BEARISH FALL"
                     first.direction == "RISE" -> "BULLISH TOUCH"
@@ -2841,12 +2899,12 @@ render()
                     pc.addView(space(8))
                     pc.addView(divider())
                     // Label shows this trade's actual stake % and
-                    // duration, so old 1% 3H trades are not relabelled
-                    // as new 2.5% 12H trades.
+                    // duration, so old trades are not relabelled
+                    // as new 2% 12H pair trades.
                     val stakePctValue = if (dailyCapital > 0.0) {
                         (p.initialStake.takeIf { it > 0.0 } ?: p.stake) /
                             dailyCapital * 100.0
-                    } else 2.5
+                    } else 2.0
                     val stakePct = if (
                         kotlin.math.abs(
                             stakePctValue - kotlin.math.round(stakePctValue)
@@ -2860,10 +2918,15 @@ render()
                         ?: (p.expiryEpoch - p.executionEpoch).takeIf { it > 0L }
                         ?: 43200L) / 3600L).toInt()
                     pc.addView(text(
-                        if (p.role.startsWith("RISE_FALL_"))
-                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size} · $stakePct% · ${durHours}H" +
-                                if (p.status == "CLOSED") " · CLOSED" else ""
-                        else p.role,
+                        when {
+                            p.role.startsWith("ENDS_OUTSIDE") ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS OUTSIDE · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            p.role.startsWith("RISE_FALL_") ->
+                                "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size} · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            else -> p.role
+                        },
                         13f, cyan, true
                     ))
                     pc.addView(text("Engine: ${p.engineType.ifBlank { "CONFIRMATION_EXECUTION_1" }}", 11f, cyan))
@@ -2934,6 +2997,10 @@ render()
                 val first = stakes.first()
                 val hc = card()
                 val dirTitle = when {
+                    first.contractType.startsWith("EXPIRYMISS") ||
+                        first.role.startsWith("ENDS_OUTSIDE") ->
+                        if (first.direction == "FALL") "BEARISH ENDS OUTSIDE"
+                        else "BULLISH ENDS OUTSIDE"
                     first.contractType == "CALL" -> "BULLISH RISE"
                     first.contractType == "PUT" -> "BEARISH FALL"
                     first.direction == "RISE" -> "BULLISH TOUCH"
@@ -2964,9 +3031,13 @@ render()
                     hc.addView(space(8))
                     hc.addView(divider())
                     hc.addView(text(
-                        if (p.role.startsWith("RISE_FALL_"))
-                            "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size}"
-                        else p.role,
+                        when {
+                            p.role.startsWith("ENDS_OUTSIDE") ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS OUTSIDE"
+                            p.role.startsWith("RISE_FALL_") ->
+                                "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size}"
+                            else -> p.role
+                        },
                         13f, cyan, true
                     ))
                     val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
@@ -2977,7 +3048,7 @@ render()
                         hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                     }
                     val finalPercent = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
-                    val peakPercent = maxOf(p.trailingPeakPercent, finalPercent, 0.0)
+                    val peakPercent = maxOf(p.trailingPeakPercent, p.basketPeakPercent, finalPercent, 0.0)
                     val growthLabel = when {
                         peakPercent <= 0.0 -> "NEVER GREW"
                         peakPercent < 10.0 -> "WEAK GROWTH"
@@ -3050,8 +3121,12 @@ render()
             }
             tradeTimeViews[p.localId]?.text = buildString {
                 appendLine("Contract Type: ${when {
-                            p.direction == "RISE" || p.contractType == "CALL" -> "RISE"
-                            p.direction == "FALL" || p.contractType == "PUT" -> "FALL"
+                            p.contractType.startsWith("EXPIRYMISS") ||
+                                p.role.startsWith("ENDS_OUTSIDE") ->
+                                "ENDS OUTSIDE (EXPIRYMISS)"
+                            p.contractType == "CALL" -> "RISE"
+                            p.contractType == "PUT" -> "FALL"
+                            p.contractType == "ONETOUCH" -> "TOUCH"
                             else -> p.contractType.ifBlank { p.direction }
                         }}")
                 appendLine("Duration: $durationStr")
@@ -3085,7 +3160,34 @@ render()
                 "RISE_FALL_4" -> "+60.0%"
                 else -> "+30.0%"
             }
-                if (p.basketClosePending && p.basketCloseAtMarket) {
+                val isFixedEndsOutside =
+                    (p.role == "ENDS_OUTSIDE_BULLISH" ||
+                        p.role == "ENDS_OUTSIDE_BEARISH") &&
+                        p.engineType.contains("ENDS_OUTSIDE_FIXED")
+                val isOldEndsOutside = p.role == "ENDS_OUTSIDE" &&
+                    p.engineType.contains("ENDS_OUTSIDE_60")
+                if (isFixedEndsOutside && p.basketClosePending) {
+                    setTextColor(red)
+                    text = "Trailing Exit: PENDING · Closing this leg only · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" +
+                        if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                } else if (isFixedEndsOutside && p.trailingActivated) {
+                    setTextColor(green)
+                    text = "Trailing Protection: ON · Independent leg · Triggered @ ${String.format(Locale.US, "+%.1f%%", p.endsOutsideTriggerPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)} · Grow +10% raises floor +10%"
+                } else if (isFixedEndsOutside) {
+                    setTextColor(yellow)
+                    val barrierWord = if (p.direction == "FALL") "LOWER" else "UPPER"
+                    val triggerPart = if (p.endsOutsideTriggerPrice > 0.0) {
+                        " @ ${formatPrice(p.symbol, p.endsOutsideTriggerPrice)}"
+                    } else ""
+                    text = "Trailing Protection: WAITING PRICE TO REACH $barrierWord BARRIER$triggerPart · Then protects 10% reversal from trigger · Grows and protects with +10%"
+                } else if (isOldEndsOutside && p.basketClosePending) {
+                    setTextColor(red)
+                    text = "Ends Outside Exit: PENDING · Closing contract" +
+                        if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                } else if (isOldEndsOutside) {
+                    setTextColor(green)
+                    text = "No profit protection · Hold to expiry · Barriers calibrated to +60% profit"
+                } else if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
                         if (!p.canSell) {
@@ -3163,9 +3265,9 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 1 x Rise/Fall 1% · 2H · Loss -40% then one recovery either direction 1 x 0.6% to original expiry") {})
-sCard.addView(settingRow("Profit Protection", "Main trailing peak +30% protects +20%, each +10% peak raises floor +10%, close +92% · Recovery peak +60% protects +50%, +70% protects +60%, close +80%") {})
-sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
+sCard.addView(settingRow("Profit Protection", "Each Ends Outside leg independent · Bullish triggers at upper barrier, bearish at lower barrier · Protects 10% reversal from trigger (trigger +60% protects +50%) · Grows and protects with +10% (grow +70% protects +60%, grow +80% protects +70%) · Other leg not controlled") {})
+sCard.addView(settingRow("Market feed", if (isMarketFeedLive()) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
 })
