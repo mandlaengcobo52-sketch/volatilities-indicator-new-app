@@ -3540,7 +3540,7 @@ if (currentPercent > position.trailingPeakPercent) {
         return true
     }
 
-    private fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
+    private fun orderBlockStageRank(symbol: String, ob: OrderBlockState, nowSec: Long): Int = when {
         ob.firstExecutionEpoch > 0L -> 6
         m15ExecutionReady(symbol, ob, nowSec) && ob.execution1BlockReason.isBlank() -> 6
         ob.m15ConfirmationEpoch > 0L -> 5
