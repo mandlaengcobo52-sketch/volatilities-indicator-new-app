@@ -59,6 +59,10 @@ class DerivConnectionService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val availableInternetNetworks = Collections.newSetFromMap(ConcurrentHashMap<Network, Boolean>())
     @Volatile private var internetWasLost = false
+    @Volatile private var connectingSinceMs = 0L
+    @Volatile private var lastDisconnectAtMs = 0L
+    @Volatile private var lastForceReconnectAtMs = 0L
+    @Volatile private var lastMarketDataWallMs = 0L
     private val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
         private val serviceHandler = Handler(Looper.getMainLooper())
     private var candleRefreshTickCount = 0
@@ -122,9 +126,8 @@ class DerivConnectionService : Service() {
                 client.refreshHistoricalCandles()
             }
             candleRefreshTickCount++
-            if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
-                reconnectStoredSessionIfAllowed()
-            } else if (accountConnected) {
+            ensureConnectionWatchdog()
+            if (accountConnected) {
                 val nowEpoch = System.currentTimeMillis() / 1000L
                 positions.values
                     .filter { it.status == "CLOSING" && it.lastSellAttemptEpoch > 0L && nowEpoch - it.lastSellAttemptEpoch > 30L }
@@ -173,8 +176,28 @@ class DerivConnectionService : Service() {
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val h1ObWindowSec = 8L * 3600L
     private val executionDurationSec = 2L * 3600L
+    private val endsOutsideDurationSec = 12L * 3600L
     private val lateTrailingCloseWindowSec = 8L * 3600L
     private val riseFallStakeFraction = 0.01
+    private val endsOutsideStakeFraction = 0.02
+    // Fixed Ends Outside barriers per index: near barrier to far
+    // barrier. Bullish: upper = +near, lower = -far. Bearish:
+    // upper = +far, lower = -near (upper/lower swapped).
+    private val endsOutsideFixedBarriers = mapOf(
+        "R_10" to (10.819 to 100.819),
+        "R_25" to (17.289 to 67.289),
+        "R_50" to (0.0996 to 0.2496),
+        "R_75" to (1802.00 to 7802.00),
+        "R_100" to (92.97 to 692.97),
+        "1HZ10V" to (9.99 to 89.99),
+        "1HZ15V" to (2499.98 to 11499.98),
+        "1HZ25V" to (1174.98 to 7174.98),
+        "1HZ30V" to (139.99 to 1039.99),
+        "1HZ50V" to (16.99 to 216.99),
+        "1HZ75V" to (19.99 to 219.99),
+        "1HZ90V" to (2.599 to 26.599),
+        "1HZ100V" to (32.99 to 332.99)
+    )
     private val recoveryStakeFraction = 0.006
     private val mainLossCapPercent = -40.0
     private val recoveryLossCapPercent = -40.0
@@ -258,7 +281,7 @@ class DerivConnectionService : Service() {
     private val lastM15EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val entryCandleRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    // Required sequence (RISE/FALL ONLY). Every step stands alone:
+    // Required sequence (ENDS OUTSIDE ONLY). Every step stands alone:
     // 1) 4H market structure direction and 2H momentum count >50%:
     //    last 20 completed 2H candles, momentum candle body >=50%
     //    of range, directional momentum candles / all momentum
@@ -274,15 +297,22 @@ class DerivConnectionService : Service() {
     //    closes beyond pink, directional body at least 50%. If price
     //    moves more than one pink height beyond pink without execution,
     //    cancel that setup and search for the next OB.
-    // 6) Execution: 1 RISE/FALL contract at 1% of daily capital,
-    //    2 hours. Trailing: peak +30% protects +20%, each +10%
-    //    peak raises floor +10%, close at +92%. Loss close -40%.
-    //    Recovery: one fresh qualified setup, either direction,
-    //    1 contract at 0.6% of daily capital, expiry = original
-    //    expiry (remainder of original 2H). Recovery trailing:
-    //    peak +60% protects +50%, +70% protects +60%, close +80%,
-    //    loss close -40%, no second recovery.
-    // 7) Profit protection is the trailing floor above.
+    // 6) Execution: 2 ENDS OUTSIDE (EXPIRYMISS) contracts execute
+    //    simultaneously, one BULLISH and one BEARISH, each at 2%
+    //    of daily capital, 12 hours, with the fixed upper/lower
+    //    barriers for that index. Bullish upper/lower are swapped
+    //    for bearish. Qualification direction does not change.
+    // 7) Each leg trails independently: bullish triggers when
+    //    price reaches its upper barrier, bearish when price
+    //    reaches its lower barrier. It then protects a 10%
+    //    reversal from its triggering profit (trigger +60%
+    //    protects +50%) and also grows and protects with +10%:
+    //    each further +10% growth raises the floor +10%
+    //    (grow +70% protects +60%, grow +80% protects +70%).
+    //    The other leg is not controlled by the
+    //    other leg. Stage 3 other-side mitigation still closes
+    //    all open trades on the index. Legacy contracts already
+    //    running keep their old rules until they finish.
     @Volatile private var lastPositionsSaveAt = 0L
     private val positionsSaveLock = Any()
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -448,7 +478,13 @@ class DerivConnectionService : Service() {
         var auditStage9Text: String = "",
         var setupKey: String = "",
         var contractType: String = "",
-        var durationSeconds: Long = 0L
+        var durationSeconds: Long = 0L,
+        var endsOutsideEntrySpot: Double = 0.0,
+        var endsOutsideHighOffset: Double = 0.0,
+        var endsOutsideLowOffset: Double = 0.0,
+        var endsOutsideTriggerPrice: Double = 0.0,
+        var endsOutsideTriggerPercent: Double = 0.0,
+        var endsOutsideTriggerReached: Boolean = false
     )
     fun getPlatformUserId(): String = activePlatformUserId
 
@@ -596,6 +632,10 @@ class DerivConnectionService : Service() {
 
         override fun onConnecting(message: String) {
                 accountConnected = false
+                marketFeedConnected = false
+                if (connectingSinceMs == 0L) {
+                    connectingSinceMs = System.currentTimeMillis()
+                }
                 subscribedContracts.clear()
                 updateNotificationText("Reconnecting to Deriv...")
                 activityCallback?.onConnecting(message)
@@ -607,6 +647,8 @@ class DerivConnectionService : Service() {
             }
 
             override fun onConnected(accountId: String, accountType: String) {
+                connectingSinceMs = 0L
+                lastDisconnectAtMs = 0L
                 val connectedMode = if (accountType.equals("REAL", true)) "REAL" else "DEMO"
                 val wasAlreadyConnected = accountConnected && activeAccountId == accountId && executionMode == connectedMode
                 if (connectedMode != executionMode || activeAccountId != accountId) {
@@ -684,7 +726,9 @@ class DerivConnectionService : Service() {
                     latestPrices[symbol] = quote
                 }
                 marketFeedConnected = true
+                lastMarketDataWallMs = System.currentTimeMillis()
                 checkIntraHourOrderBlockTouch(symbol, quote, epoch)
+                evaluateFixedEndsOutsideTick(symbol, quote)
                 if (accountConnected && autoTradingEnabled) {
                     evaluateOriginalEntries(symbol, quote)
                 }
@@ -694,6 +738,7 @@ class DerivConnectionService : Service() {
             override fun onCandles(symbol: String, candles: List<DerivApiClient.Candle>) {
                 if (symbol !in indexes || candles.isEmpty()) return
                 marketFeedConnected = true
+                lastMarketDataWallMs = System.currentTimeMillis()
                 val sorted = candles.sortedBy { it.epoch }
                 candlesByIndex[symbol] = sorted
                 calculatePreviousDailyLevels(symbol, sorted)
@@ -712,6 +757,8 @@ class DerivConnectionService : Service() {
 
             override fun onM15Candles(symbol: String, candles: List<DerivApiClient.Candle>) {
                 if (symbol !in indexes || candles.isEmpty()) return
+                marketFeedConnected = true
+                lastMarketDataWallMs = System.currentTimeMillis()
                 val sorted = candles.sortedBy { it.epoch }
                 m15CandlesByIndex[symbol] = sorted
                 if (lastM15EvalEpoch[symbol] != sorted.last().epoch) {
@@ -737,6 +784,10 @@ class DerivConnectionService : Service() {
 
             override fun onDisconnected() {
                 accountConnected = false
+                marketFeedConnected = false
+                connectingSinceMs = 0L
+                lastDisconnectAtMs = System.currentTimeMillis()
+                serviceHandler.postDelayed({ ensureConnectionWatchdog() }, 3000L)
                 subscribedContracts.clear()
                 // Suppressed: no pop-up message when the app cannot
                 // connect, for example when there is no data or network.
@@ -778,6 +829,7 @@ class DerivConnectionService : Service() {
         serviceHandler.removeCallbacks(candleRefreshTask)
         serviceHandler.postDelayed(candleRefreshTask, 15_000L)
         scheduleWakeupHeartbeat()
+        serviceHandler.postDelayed({ ensureConnectionWatchdog() }, 3000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -789,10 +841,9 @@ class DerivConnectionService : Service() {
             val nowSec = System.currentTimeMillis() / 1000L
             val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
             val ticksStale = newestTick > 0L && (nowSec - newestTick) > 120L
-                        if (!accountConnected || !client.isConnected()) {
-                if (!client.isConnecting() && !client.isManuallyDisconnected()) {
-                    reconnectStoredSessionIfAllowed()
-                }
+            ensureConnectionWatchdog()
+            if (!accountConnected || !client.isConnected()) {
+                // Watchdog above owns reconnect / force-reconnect.
             } else if (ticksStale && !client.isConnecting()) {
                 client.requestHistoricalCandles()
                 indexes.forEach { sym ->
@@ -819,6 +870,7 @@ class DerivConnectionService : Service() {
             val requestedOwner = intent.getStringExtra(EXTRA_PLATFORM_USER_ID).orEmpty()
             if (requestedOwner.isNotBlank()) setPlatformUser(requestedOwner)
         }
+        ensureConnectionWatchdog()
         scheduleWakeupHeartbeat()
         return START_STICKY
     }
@@ -888,16 +940,14 @@ class DerivConnectionService : Service() {
             ?: 0L
         val nowSec = System.currentTimeMillis() / 1000L
         val execution1BlockReason = ob?.let { execution1LiveBlockReason(symbol, it, nowSec) } ?: ""
-        val lateTrailingBlockUntil = lateTrailingCloseBlockUntil(symbol, direction, nowSec)
-        val lateTrailingBlocked = ob != null && ob.firstExecutionEpoch <= 0L &&
-            lateTrailingBlockUntil > nowSec
-        val recoveryPendingSource = pendingRecoverySourceId(symbol, direction)
-        val recoveryClosing = recoveryCloseInProgress(symbol, direction)
+        val lateTrailingBlockUntil = 0L
+        val lateTrailingBlocked = false
+        val recoveryPendingSource = ""
+        val recoveryClosing = false
         val momentumPct = momentumPercent(symbol, direction, nowSec)
         val momentumReady = momentumPct > 50.0
         // Execution requires 4H structure and 2H momentum >50%.
-        val firstExecutionReady = ob != null && structureAgrees && !lateTrailingBlocked &&
-            !(recoveryClosing && ob.firstExecutionEpoch <= 0L) &&
+        val firstExecutionReady = ob != null && structureAgrees &&
             ((m15ExecutionReady(symbol, ob, nowSec) && execution1BlockReason.isBlank()) ||
                 (missingRiseFallLegs(symbol, ob) &&
                     nowSec <= m15ExecutionDeadlineEpoch(ob)))
@@ -919,7 +969,8 @@ class DerivConnectionService : Service() {
             .put("stage4", ob != null && hasValidM15OrderBlock(ob))
             .put("stage5", ob != null && ob.m15ConfirmationEpoch > 0L)
             .put("stage6", ob != null && ob.firstExecutionEpoch > 0L)
-            .put("stage7", ob != null && ob.firstExecutionEpoch > 0L)
+            .put("stage7", ob != null && ob.firstExecutionEpoch > 0L &&
+                (ob.recoveryExecution || existingRiseFallRoles(ob).isNotEmpty()))
             .put("stage8", false)
             .put("stage9", false)
             .put("h4_structure", currentH4)
@@ -981,14 +1032,10 @@ class DerivConnectionService : Service() {
                 when {
                     ob != null && ob.firstExecutionEpoch > 0L ->
                         "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")} · ${executionDurationLabel(ob)}"
-                    lateTrailingBlocked ->
-                        "6. EXECUTION: BLOCKED · LATE TRAILING CLOSE >8H · SAME DIRECTION UNTIL ${formatDateTime(lateTrailingBlockUntil)}"
-                    recoveryClosing && ob != null && ob.m15ConfirmationEpoch > 0L ->
-                        "6. EXECUTION: RECOVERY WAITING ORIGINAL BASKET TO CLOSE"
                     firstExecutionReady && !autoTradingEnabled ->
                         "6. EXECUTION: WAITING · ${ob?.obType ?: ""} 1H CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
-                        "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL", recoveryPendingSource.isNotBlank())}"
+                        "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")} · ${executionDurationLabel(ob)}"
                     ob != null && ob.m15ConfirmationEpoch > 0L && !momentumReady ->
                         "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
                     ob != null && ob.m15ConfirmationEpoch > 0L &&
@@ -1007,8 +1054,6 @@ class DerivConnectionService : Service() {
                     ob != null && ob.touched ->
                         "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
                     ob != null -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
-                    recoveryPendingSource.isNotBlank() ->
-                        "6. EXECUTION: RECOVERY WAITING NEW SETUP · 1 x ${if (direction == "RISE") "RISE" else "FALL"} 0.6% AFTER PINK + CHoCH · EXPIRY = ORIGINAL EXPIRY"
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
                     structureAgrees && !momentumReady -> "1. MARKET STRUCTURE: 4H $dirWord · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO OPERATION"
                     structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% >50% · WAITING ${obType ?: "EXTREME / REGULAR"} 4H OB"
@@ -1195,6 +1240,12 @@ class DerivConnectionService : Service() {
                             .put("can_sell", p.canSell)
                             .put("contract_type", p.contractType)
                             .put("duration_seconds", p.durationSeconds)
+                            .put("ends_outside_entry_spot", p.endsOutsideEntrySpot)
+                            .put("ends_outside_high_offset", p.endsOutsideHighOffset)
+                            .put("ends_outside_low_offset", p.endsOutsideLowOffset)
+                            .put("ends_outside_trigger_price", p.endsOutsideTriggerPrice)
+                            .put("ends_outside_trigger_percent", p.endsOutsideTriggerPercent)
+                            .put("ends_outside_trigger_reached", p.endsOutsideTriggerReached)
                             .put("trailing_activated", p.trailingActivated)
                             .put("trailing_peak_percent", p.trailingPeakPercent)
                             .put("trailing_stop_percent", p.trailingStopPercent)
@@ -1511,6 +1562,73 @@ class DerivConnectionService : Service() {
         }.start()
     }
 
+    // Persistent-connection watchdog. Away / Doze can leave the socket
+    // half-open: client still says connected/connecting, no ticks, and
+    // account stays Not connected. Normal ensureConnectedOnResume does
+    // nothing in that state, so force a fresh socket when connecting or
+    // authorising is stuck >45s, ticks are stale >150s, the client is
+    // stuck in manually-disconnected while the user did not disconnect,
+    // or we have been disconnected >30s. Healthy connection is untouched.
+    fun ensureConnectionWatchdog() {
+        try {
+            if (oauthPrefs.getBoolean("deriv_manual_disconnect", false)) return
+        } catch (_: Throwable) { }
+        val nowMs = System.currentTimeMillis()
+        if (accountConnected && client.isConnected()) {
+            connectingSinceMs = 0L
+            val newestTickEpoch = latestTickEpochs.values.maxOrNull() ?: 0L
+            val tickStaleSec = if (newestTickEpoch > 0L) {
+                nowMs / 1000L - newestTickEpoch
+            } else 0L
+            val wallStaleSec = if (lastMarketDataWallMs > 0L) {
+                (nowMs - lastMarketDataWallMs) / 1000L
+            } else 0L
+            if ((tickStaleSec > 150L || wallStaleSec > 150L) &&
+                nowMs - lastForceReconnectAtMs > 60000L
+            ) {
+                lastForceReconnectAtMs = nowMs
+                marketFeedConnected = false
+                reconnectStoredSessionIfAllowed(forceReconnect = true)
+            }
+            return
+        }
+        if (client.isConnecting() || client.isConnected()) {
+            // Connecting, or socket up but account not authorised yet.
+            if (connectingSinceMs == 0L) {
+                connectingSinceMs = nowMs
+            } else if (nowMs - connectingSinceMs > 45000L &&
+                nowMs - lastForceReconnectAtMs > 60000L
+            ) {
+                lastForceReconnectAtMs = nowMs
+                connectingSinceMs = nowMs
+                marketFeedConnected = false
+                reconnectStoredSessionIfAllowed(forceReconnect = true)
+            }
+            return
+        }
+        connectingSinceMs = 0L
+        if (client.isManuallyDisconnected()) {
+            // User did not disconnect (checked above): internal
+            // disconnectAccount() left the client stuck manual.
+            if (nowMs - lastForceReconnectAtMs > 15000L) {
+                lastForceReconnectAtMs = nowMs
+                reconnectStoredSessionIfAllowed(forceReconnect = true)
+            }
+            return
+        }
+        val disconnectedForMs = if (lastDisconnectAtMs > 0L) {
+            nowMs - lastDisconnectAtMs
+        } else Long.MAX_VALUE
+        if (disconnectedForMs > 30000L &&
+            nowMs - lastForceReconnectAtMs > 60000L
+        ) {
+            lastForceReconnectAtMs = nowMs
+            reconnectStoredSessionIfAllowed(forceReconnect = true)
+        } else {
+            reconnectStoredSessionIfAllowed()
+        }
+    }
+
     private fun reconnectStoredSessionIfAllowed(forceReconnect: Boolean = false) {
         if (oauthPrefs.getBoolean("deriv_manual_disconnect", false)) return
         val platformToken = platformPrefs.getString("token", "").orEmpty()
@@ -1644,7 +1762,8 @@ class DerivConnectionService : Service() {
                     savePositions()
                     return
                 }
-                val isEndsOutside = position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
+                val isEndsOutside = position.role.startsWith("ENDS_OUTSIDE") || position.direction == "ENDS OUTSIDE"
+                val isFixedEndsOutside = isFixedEndsOutsidePosition(position)
                 val isTouchContract = position.contractType == "ONETOUCH"
                 val isRiseFallContract = position.contractType == "CALL" || position.contractType == "PUT"
                 if (isRiseFallContract) {
@@ -1661,14 +1780,32 @@ class DerivConnectionService : Service() {
                             (position.auditStage6Text + " · $sideLbl RISE/FALL CONTRACT (${position.contractType})").trim(' ', '·')
                     }
                 }
-                if (isEndsOutside || isTouchContract) {
+                if (isFixedEndsOutside) {
+                    // Fixed barriers: no calibration. The proposal
+                    // already carries this leg's fixed upper/lower
+                    // barriers; record them in the audit only.
+                    val barrierText = endsOutsideBarrierText(position)
+                    val barrierRegex = Regex("ENDS OUTSIDE BARRIERS [^·]+")
+                    position.auditStage6Text = if (barrierRegex.containsMatchIn(position.auditStage6Text)) {
+                        barrierRegex.replace(position.auditStage6Text, barrierText)
+                    } else {
+                        (position.auditStage6Text + " · " + barrierText).trim(' ', '·')
+                    }
+                    position.trailingCloseAttempts = 0
+                    position.trailingCloseFloorPrice = 0.0
+                } else if (isEndsOutside || isTouchContract) {
                     val targetCapPct = if (isEndsOutside) 60.0 else 100.0
                     val payout = proposalObj.optDouble("payout", 0.0)
                     val profitPct = if (position.stake > 0.0) ((payout - position.stake) / position.stake) * 100.0 else 0.0
                     val attempt = position.trailingCloseAttempts
                     val currentOffset = position.trailingCloseFloorPrice
                     if (attempt < 6 && currentOffset > 0.0 && kotlin.math.abs(profitPct - targetCapPct) > 4.0) {
-                        val ratio = (targetCapPct / profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
+                        // Farther barriers are harder for both Touch
+                        // and Ends Outside, so payout rises with offset.
+                        // Profit above target -> move barriers closer;
+                        // profit below target -> move them farther apart.
+                        val ratio = (targetCapPct /
+                            profitPct.coerceAtLeast(5.0)).coerceIn(0.45, 2.2)
                         val nextOffset = (currentOffset * ratio).coerceAtLeast(0.0001)
                         position.trailingCloseAttempts = attempt + 1
                         position.trailingCloseFloorPrice = nextOffset
@@ -1716,6 +1853,55 @@ class DerivConnectionService : Service() {
                                 .put("barrier", touchBarrier)
                         }
                         if (client.send(retryProposal)) return else pendingRequests.remove(retryReq)
+                    }
+                    if (currentOffset > 0.0) {
+                        val dec = when (position.symbol) { "R_10", "R_25" -> 3; "R_50" -> 4; else -> 2 }
+                        val bHigh = String.format(Locale.US, "+%.${dec}f", currentOffset)
+                        val bLow = String.format(Locale.US, "-%.${dec}f", currentOffset)
+                        if (isEndsOutside) {
+                            val barrierText =
+                                "ENDS OUTSIDE BARRIERS $bHigh / $bLow (TARGET +60% PROFIT)"
+                            val barrierRegex = Regex("ENDS OUTSIDE BARRIERS [^·]+")
+                            val targetText = if (position.role.startsWith("RETEST")) {
+                                position.auditStage9Text
+                            } else {
+                                position.auditStage6Text
+                            }
+                            val updatedText = if (barrierRegex.containsMatchIn(targetText)) {
+                                barrierRegex.replace(targetText, barrierText)
+                            } else {
+                                (targetText + " · " + barrierText).trim(' ', '·')
+                            }
+                            if (position.role.startsWith("RETEST")) {
+                                position.auditStage9Text = updatedText
+                            } else {
+                                position.auditStage6Text = updatedText
+                            }
+                        } else {
+                            val touchBarrier =
+                                if (position.direction == "RISE") bHigh else bLow
+                            val sideLbl =
+                                if (position.direction == "RISE") "BULLISH" else "BEARISH"
+                            val barrierText =
+                                "$sideLbl TOUCH BARRIER $touchBarrier (TARGET +100% PROFIT)"
+                            val barrierRegex =
+                                Regex("(BULLISH|BEARISH) TOUCH BARRIER [^·]+")
+                            val targetText = if (position.role.startsWith("RETEST")) {
+                                position.auditStage9Text
+                            } else {
+                                position.auditStage6Text
+                            }
+                            val updatedText = if (barrierRegex.containsMatchIn(targetText)) {
+                                barrierRegex.replace(targetText, barrierText)
+                            } else {
+                                (targetText + " · " + barrierText).trim(' ', '·')
+                            }
+                            if (position.role.startsWith("RETEST")) {
+                                position.auditStage9Text = updatedText
+                            } else {
+                                position.auditStage6Text = updatedText
+                            }
+                        }
                     }
                     position.trailingCloseAttempts = 0
                     position.trailingCloseFloorPrice = 0.0
@@ -1827,7 +2013,18 @@ class DerivConnectionService : Service() {
                         }?.also { it.contractId = id }
                     if (existing != null) {
                         if (ctUpper.isNotBlank()) existing.contractType = ctUpper
-                        if (direction != null) existing.direction = direction
+                        if (direction != null && direction != "ENDS OUTSIDE") {
+                            existing.direction = direction
+                        } else if (direction == "ENDS OUTSIDE" &&
+                            existing.direction != "RISE" && existing.direction != "FALL"
+                        ) {
+                            existing.direction =
+                                existing.originalSignalDirection.takeIf {
+                                    it == "RISE" || it == "FALL"
+                                } ?: existing.entryChochDirection.takeIf {
+                                    it == "RISE" || it == "FALL"
+                                } ?: "ENDS OUTSIDE"
+                        }
                         if (existing.originalSignalDirection.isBlank()) {
                             existing.originalSignalDirection =
                                 existing.entryChochDirection.takeIf { it == "RISE" || it == "FALL" }
@@ -1921,7 +2118,18 @@ class DerivConnectionService : Service() {
         val derivedDirection = deriveContractDirection(contract)
         val openContractType = contract.optString("contract_type", "").uppercase(Locale.US)
         if (openContractType.isNotBlank()) position.contractType = openContractType
-        if (derivedDirection != null) position.direction = derivedDirection
+        if (derivedDirection != null && derivedDirection != "ENDS OUTSIDE") {
+            position.direction = derivedDirection
+        } else if (derivedDirection == "ENDS OUTSIDE" &&
+            position.direction != "RISE" && position.direction != "FALL"
+        ) {
+            position.direction =
+                position.originalSignalDirection.takeIf {
+                    it == "RISE" || it == "FALL"
+                } ?: position.entryChochDirection.takeIf {
+                    it == "RISE" || it == "FALL"
+                } ?: "ENDS OUTSIDE"
+        }
         if (position.originalSignalDirection.isBlank()) {
             position.originalSignalDirection =
                 position.entryChochDirection.takeIf { it == "RISE" || it == "FALL" }
@@ -1996,13 +2204,118 @@ class DerivConnectionService : Service() {
         } else if (position.status != "CLOSING") {
             position.status = "OPEN"
         }
+        updateEndsOutsideBarrierPrices(position, contract)
         if (position.status == "OPEN" && !isSold) {
-            evaluateContractTrailingStop(position)
+            evaluateContractTrailingStop(
+                position,
+                contract.optDouble("current_spot", 0.0)
+            )
         }
         savePositionsThrottled()
     }
         private fun isEndsOutsidePosition(position: Position): Boolean =
-        position.role == "ENDS_OUTSIDE" || position.direction == "ENDS OUTSIDE"
+        position.role.startsWith("ENDS_OUTSIDE") || position.direction == "ENDS OUTSIDE"
+
+    private fun isFixedEndsOutsideRole(role: String): Boolean =
+        role == "ENDS_OUTSIDE_BULLISH" || role == "ENDS_OUTSIDE_BEARISH"
+
+    private fun isFixedEndsOutsidePosition(position: Position): Boolean =
+        isFixedEndsOutsideRole(position.role) &&
+            position.engineType.contains("ENDS_OUTSIDE_FIXED")
+
+    private fun isLegacyCalibratedEndsOutsidePosition(position: Position): Boolean =
+        position.role == "ENDS_OUTSIDE" &&
+            position.engineType.contains("ENDS_OUTSIDE_60")
+
+    // Signed upper/lower barrier offsets for a leg. Bullish:
+    // upper +near, lower -far. Bearish: upper/lower swapped,
+    // upper +far, lower -near.
+    private fun endsOutsideBarrierOffsets(
+        symbol: String,
+        direction: String
+    ): Pair<Double, Double> {
+        val (near, far) = endsOutsideFixedBarriers[symbol]
+            ?: (0.0001 to 0.0001)
+        return if (direction == "FALL") {
+            far to -near
+        } else {
+            near to -far
+        }
+    }
+
+    private fun formatEndsOutsideBarrier(symbol: String, signedOffset: Double): String {
+        val dec = when (symbol) {
+            "R_50" -> 4
+            "R_10", "R_25", "1HZ90V" -> 3
+            else -> 2
+        }
+        val sign = if (signedOffset < 0.0) "-" else "+"
+        return String.format(
+            Locale.US, "$sign%.${dec}f", kotlin.math.abs(signedOffset)
+        )
+    }
+
+    private fun endsOutsideBarrierText(position: Position): String {
+        val (high, low) = endsOutsideBarrierOffsets(
+            position.symbol, position.direction
+        )
+        val legWord = if (position.direction == "FALL") "BEARISH" else "BULLISH"
+        return "ENDS OUTSIDE BARRIERS " +
+            "${formatEndsOutsideBarrier(position.symbol, high)} / " +
+            "${formatEndsOutsideBarrier(position.symbol, low)} (FIXED $legWord)"
+    }
+
+    // Keep the leg's trigger price exact: actual entry spot from
+    // Deriv plus the near barrier, or Deriv's own barrier price
+    // when the open contract reports it.
+    private fun updateEndsOutsideBarrierPrices(
+        position: Position,
+        contract: JSONObject? = null
+    ) {
+        if (!isFixedEndsOutsidePosition(position)) return
+        val (high, low) = endsOutsideBarrierOffsets(
+            position.symbol, position.direction
+        )
+        position.endsOutsideHighOffset = high
+        position.endsOutsideLowOffset = low
+        if (contract != null) {
+            val entrySpot = contract.optDouble(
+                "entry_spot", contract.optDouble("entry_tick", 0.0)
+            )
+            if (entrySpot.isFinite() && entrySpot > 0.0) {
+                position.endsOutsideEntrySpot = entrySpot
+            }
+            val barrierRaw = contract.optString("barrier", "").trim()
+            val barrier2Raw = contract.optString("barrier2", "").trim()
+            fun absoluteBarrier(raw: String, offset: Double): Double {
+                val value = raw.toDoubleOrNull() ?: return 0.0
+                return when {
+                    raw.startsWith("+") || raw.startsWith("-") ->
+                        if (position.endsOutsideEntrySpot > 0.0) {
+                            position.endsOutsideEntrySpot + value
+                        } else 0.0
+                    value > 0.0 -> value
+                    else -> 0.0
+                }
+            }
+            val highPrice = absoluteBarrier(barrierRaw, high)
+            val lowPrice = absoluteBarrier(barrier2Raw, low)
+            val reportedTrigger = if (position.direction == "FALL") {
+                lowPrice
+            } else {
+                highPrice
+            }
+            if (reportedTrigger > 0.0) {
+                position.endsOutsideTriggerPrice = reportedTrigger
+                return
+            }
+        }
+        if (position.endsOutsideEntrySpot > 0.0) {
+            val nearOffset = if (position.direction == "FALL") low else high
+            position.endsOutsideTriggerPrice =
+                position.endsOutsideEntrySpot + nearOffset
+        }
+    }
     
     // Profit protection (RISE/FALL ONLY): each stake separate, no basket.
     // Stake 1: peak +30% protects +20%, then +10% steps.
@@ -2012,7 +2325,8 @@ class DerivConnectionService : Service() {
     // Legacy ORIGINAL/RETEST/Ends Outside rules remain only for old
     // already-running contracts.
     private fun isExecutionRole(role: String): Boolean =
-        role == "ORIGINAL" || role.startsWith("RETEST") || role.startsWith("RISE_FALL_")
+        role == "ORIGINAL" || role.startsWith("RETEST") ||
+            role.startsWith("RISE_FALL_") || role.startsWith("ENDS_OUTSIDE")
 
     private fun setupKeyAlreadyExecuted(setupKey: String): Boolean {
         if (setupKey.isBlank() || setupKey !in consumedEngineSignals) return false
@@ -2743,7 +3057,129 @@ class DerivConnectionService : Service() {
         )
     }
 
-        private fun evaluateContractTrailingStop(position: Position) {
+            // Fixed Ends Outside trailing, each leg independent:
+    // bullish triggers at its upper barrier, bearish at its
+    // lower barrier. From the triggering profit it protects a
+    // 10% reversal (trigger +60% protects +50%) and also
+    // grows and protects with +10%: each further +10% growth
+    // from the trigger raises the protected floor +10%
+    // (grow +70% protects +60%, grow +80% protects +70%).
+    // Closing this leg never closes the other leg.
+    private fun evaluateFixedEndsOutsideTrailing(
+        position: Position,
+        quote: Double
+    ) {
+        if (position.status != "OPEN" || position.contractId <= 0L ||
+            position.stake <= 0.0 || !position.stake.isFinite() ||
+            position.trailingClosePending) return
+        val currentPercent = (position.profit / position.stake) * 100.0
+        if (!currentPercent.isFinite()) return
+        position.peakProfitRecorded = true
+        if (position.basketClosePending) {
+            if (position.canSell) requestPositionClose(position, 0.0)
+            return
+        }
+        if (!position.trailingActivated) {
+            if (currentPercent > position.trailingPeakPercent) {
+                position.trailingPeakPercent = currentPercent
+            }
+            if (position.endsOutsideTriggerPrice <= 0.0) {
+                updateEndsOutsideBarrierPrices(position)
+            }
+            val triggerPrice = position.endsOutsideTriggerPrice
+            val reachedNow = quote > 0.0 && triggerPrice > 0.0 &&
+                if (position.direction == "FALL") {
+                    quote <= triggerPrice
+                } else {
+                    quote >= triggerPrice
+                }
+            if (reachedNow) position.endsOutsideTriggerReached = true
+            if (!position.endsOutsideTriggerReached) return
+            // First 60 seconds sell price is not reliable yet:
+            // remember the barrier was reached, activate after.
+            val nowEpoch = System.currentTimeMillis() / 1000L
+            if (position.openedAtEpoch > 0L &&
+                (nowEpoch - position.openedAtEpoch) < 60L
+            ) {
+                savePositions()
+                return
+            }
+            position.basketPeakPercent = maxOf(
+                position.basketPeakPercent,
+                position.trailingPeakPercent,
+                currentPercent
+            )
+            position.trailingActivated = true
+            position.endsOutsideTriggerPercent = currentPercent
+            position.trailingPeakPercent = currentPercent
+            position.trailingStopPercent = currentPercent - 10.0
+            position.trailingFloorMissed = false
+            savePositions()
+            return
+        }
+        if (position.endsOutsideTriggerPercent == 0.0 &&
+            position.trailingStopPercent != 0.0
+        ) {
+            // Activated before trigger percent was saved:
+            // keep the existing floor as the current step.
+            position.endsOutsideTriggerPercent =
+                position.trailingStopPercent + 10.0
+        }
+        if (currentPercent > position.trailingPeakPercent) {
+            position.trailingPeakPercent = currentPercent
+        }
+        // Grow and protect with +10% steps from the trigger:
+        // trigger +60% -> floor +50%; peak +70% -> floor +60%;
+        // peak +80% -> floor +70%. Floor never moves down.
+        val triggerPercent = position.endsOutsideTriggerPercent
+        if (triggerPercent != 0.0) {
+            val growthSteps = kotlin.math.floor(
+                (position.trailingPeakPercent - triggerPercent) / 10.0
+            ).toInt().coerceAtLeast(0)
+            val steppedFloor = triggerPercent - 10.0 + growthSteps * 10.0
+            if (steppedFloor > position.trailingStopPercent) {
+                position.trailingStopPercent = steppedFloor
+                savePositions()
+            }
+        }
+        position.basketPeakPercent = maxOf(
+            position.basketPeakPercent, position.trailingPeakPercent
+        )
+        if (currentPercent <= position.trailingStopPercent &&
+            currentPercent < position.trailingPeakPercent &&
+            currentPercent > 0.0
+        ) {
+            position.basketClosePending = true
+            position.basketCloseAtMarket = true
+            position.profitProtectionCloseLatched = true
+            position.profitProtectionCloseKnown = true
+            if (position.canSell) {
+                requestPositionClose(position, 0.0)
+            } else {
+                savePositions()
+            }
+        }
+    }
+
+    private fun evaluateFixedEndsOutsideTick(symbol: String, quote: Double) {
+        if (quote <= 0.0) return
+        positions.values.filter {
+            it.symbol == symbol && isFixedEndsOutsidePosition(it) &&
+                it.status == "OPEN" && !it.trailingActivated &&
+                it.peakProfitRecorded
+        }.forEach { evaluateFixedEndsOutsideTrailing(it, quote) }
+    }
+
+        private fun evaluateContractTrailingStop(
+        position: Position,
+        contractSpot: Double = 0.0
+    ) {
+        if (isFixedEndsOutsidePosition(position)) {
+            val quote = contractSpot.takeIf { it > 0.0 }
+                ?: latestPrices[position.symbol] ?: 0.0
+            evaluateFixedEndsOutsideTrailing(position, quote)
+            return
+        }
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
             position.trailingClosePending) return
@@ -2774,6 +3210,23 @@ class DerivConnectionService : Service() {
             position.basketCloseAtMarket = false
             return
         }
+        if (isLegacyCalibratedEndsOutsidePosition(position) &&
+            position.openedAtEpoch > 0L &&
+            (nowEpoch - position.openedAtEpoch) < 60L
+        ) {
+            position.trailingPeakPercent = 0.0
+            position.trailingActivated = false
+            position.trailingStopPercent = 0.0
+            position.basketPeakPercent = 0.0
+            position.basketStopPercent = 0.0
+            position.basketTrailingActivated = false
+            if (position.basketClosePending &&
+                position.basketCloseAtMarket && position.canSell
+            ) {
+                requestPositionClose(position, 0.0)
+            }
+            return
+        }
 position.peakProfitRecorded = true
 if (currentPercent > position.trailingPeakPercent) {
     position.trailingPeakPercent = currentPercent
@@ -2788,6 +3241,23 @@ if (currentPercent > position.trailingPeakPercent) {
         }
         if (position.role.startsWith("RISE_FALL_")) {
             evaluateRiseFallCombinedBasket(position)
+            return
+        }
+        if (isLegacyCalibratedEndsOutsidePosition(position)) {
+            // No trailing, loss close or hard target on legacy
+            // calibrated Ends Outside. Peak is history only. Other-side OB
+            // mitigation (stage 3) and manual close still close it.
+            position.trailingActivated = false
+            position.trailingStopPercent = 0.0
+            position.trailingFloorMissed = false
+            position.basketTrailingActivated = false
+            position.basketStopPercent = 0.0
+            position.basketFloorMissed = false
+            if (position.basketClosePending &&
+                position.basketCloseAtMarket && position.canSell
+            ) {
+                requestPositionClose(position, 0.0)
+            }
             return
         }
 
@@ -3320,7 +3790,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
     private fun executionDurationLabel(ob: OrderBlockState?): String {
         val seconds = ob?.firstDurationSeconds?.takeIf { it > 0L }
-            ?: executionDurationSec
+            ?: endsOutsideDurationSec
         return if (seconds % 3600L == 0L) {
             "${seconds / 3600L}H"
         } else {
@@ -3343,7 +3813,8 @@ if (currentPercent > position.trailingPeakPercent) {
         if (ob.firstExecutionEpoch <= 0L && ob.firstOriginalId.isBlank()) return false
         var changed = false
         val original = positions.values.firstOrNull {
-            (it.role == "RISE_FALL_1" || it.role == "ORIGINAL") &&
+            (it.role == "RISE_FALL_1" || it.role == "ORIGINAL" ||
+                it.role.startsWith("ENDS_OUTSIDE")) &&
                 ob.firstOriginalId.isNotBlank() &&
                 it.originalId == ob.firstOriginalId
         }
@@ -3547,20 +4018,14 @@ if (currentPercent > position.trailingPeakPercent) {
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
         val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
         val guardReason = execution1LiveBlockReason(symbol, ob, nowSec)
-        val lateTrailingBlockUntil =
-            lateTrailingCloseBlockUntil(symbol, ob.direction, nowSec)
-        val recoveryPendingSource = pendingRecoverySourceId(symbol, ob.direction)
+        val lateTrailingBlockUntil = 0L
+        val recoveryPendingSource = ""
         val momentumPct = momentumPercent(symbol, ob.direction, nowSec)
         return when {
             ob.firstExecutionEpoch > 0L ->
                 "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
-            lateTrailingBlockUntil > nowSec ->
-                "6. EXECUTION: BLOCKED · LATE TRAILING CLOSE >8H · SAME DIRECTION UNTIL ${formatDateTime(lateTrailingBlockUntil)}"
-            recoveryCloseInProgress(symbol, ob.direction) &&
-                ob.m15ConfirmationEpoch > 0L ->
-                "6. EXECUTION: RECOVERY WAITING ORIGINAL BASKET TO CLOSE"
             m15ExecutionReady(symbol, ob, nowSec) && guardReason.isBlank() ->
-                "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord, recoveryPendingSource.isNotBlank())}"
+                "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
             ob.m15ConfirmationEpoch > 0L && momentumPct <= 50.0 ->
                 "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
             ob.m15ConfirmationEpoch > 0L && guardReason.startsWith("WAITING") ->
@@ -3876,9 +4341,9 @@ if (currentPercent > position.trailingPeakPercent) {
             "${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
     }
 
-    // New executions are 1 contract. An already executed legacy
-    // multi-stake setup keeps only its existing roles; no new
-    // legacy legs are added.
+    // New executions are the bullish + bearish Ends Outside
+    // pair. An already executed legacy setup keeps only its
+    // existing roles; no new legs are added to it.
     private fun existingRiseFallRoles(ob: OrderBlockState?): List<String> {
         if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
         return positions.values.filter {
@@ -3887,37 +4352,54 @@ if (currentPercent > position.trailingPeakPercent) {
         }.map { it.role }.distinct().sorted()
     }
 
+    private fun existingExecutionRoles(ob: OrderBlockState?): List<String> {
+        if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
+        return positions.values.filter {
+            it.originalId == ob.firstOriginalId &&
+                (it.role.startsWith("RISE_FALL_") || it.role.startsWith("ENDS_OUTSIDE"))
+        }.map { it.role }.distinct().sorted()
+    }
+
     private fun isLegacyThreeStakeExecution(ob: OrderBlockState?): Boolean {
         if (ob == null || ob.firstExecutionEpoch <= 0L || ob.recoveryExecution) {
             return false
         }
-        return existingRiseFallRoles(ob).size > 1 ||
-            (dailyCapital > 0.0 && ob.firstStake > dailyCapital * 0.011)
+        val existing = existingRiseFallRoles(ob)
+        return existing.size > 1 ||
+            (existing.isNotEmpty() && dailyCapital > 0.0 &&
+                ob.firstStake > dailyCapital * 0.011)
     }
 
-    private fun riseFallRolesFor(ob: OrderBlockState): List<String> =
-        if (ob.firstExecutionEpoch > 0L) {
-            existingRiseFallRoles(ob).ifEmpty { listOf("RISE_FALL_1") }
-        } else {
-            listOf("RISE_FALL_1")
+    private fun riseFallRolesFor(ob: OrderBlockState): List<String> {
+        if (ob.firstExecutionEpoch <= 0L) {
+            return listOf("ENDS_OUTSIDE_BULLISH", "ENDS_OUTSIDE_BEARISH")
         }
+        return existingExecutionRoles(ob)
+    }
 
     private fun riseFallExecutionLabel(
         ob: OrderBlockState?,
         riseFallWord: String,
         recoveryPending: Boolean = false
     ): String = when {
-        ob?.recoveryExecution == true || recoveryPending ->
+        ob?.recoveryExecution == true ->
             "RECOVERY 1 x $riseFallWord 0.6%"
+        existingExecutionRoles(ob).contains("ENDS_OUTSIDE") ->
+            "1 x ENDS OUTSIDE 2.5%"
+        existingExecutionRoles(ob).any { isFixedEndsOutsideRole(it) } ->
+            "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
         isLegacyThreeStakeExecution(ob) ->
             "LEGACY ${existingRiseFallRoles(ob).size.coerceAtLeast(1)} x $riseFallWord"
-        else -> "1 x $riseFallWord 1%"
+        existingRiseFallRoles(ob).isNotEmpty() -> "1 x $riseFallWord 1%"
+        else -> "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
     }
 
     private fun missingRiseFallLegs(symbol: String, ob: OrderBlockState): Boolean {
         if (ob.firstExecutionEpoch <= 0L) return false
+        val roles = riseFallRolesFor(ob)
+        if (roles.isEmpty()) return false
         val base = riseFallBaseSetupKey(symbol, ob)
-        return riseFallRolesFor(ob).any { role ->
+        return roles.any { role ->
             !setupKeyAlreadyExecuted("$base|$role")
         }
     }
@@ -5631,9 +6113,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     continue
                 }
                 if (m15ExecutionReady(symbol, ob, nowSec) &&
-                    lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank() &&
-                    lateTrailingCloseBlockUntil(symbol, ob.direction, nowSec) <= nowSec &&
-                    !recoveryCloseInProgress(symbol, ob.direction)
+                    lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank()
                 ) anyExecutionReady = true
             }
         }
@@ -5680,22 +6160,15 @@ if (currentPercent > position.trailingPeakPercent) {
             saveOrderBlockState(symbol)
         }
 
-        // RISE/FALL ONLY: every ready building executes 1 contract.
-        // Extreme and Regular independent. Momentum >50% is inside
-        // m15ExecutionReady. Late trailing close >8H blocks new
-        // same-direction execution until original expiry. A fresh
-        // setup either direction waits while original is closing
-        // for recovery, then executes recovery 0.6% to original expiry.
-        val recoveryClosingDirections = listOf("RISE", "FALL")
-            .filter { recoveryCloseInProgress(symbol, it) }.toSet()
+        // ENDS OUTSIDE ONLY: every ready building executes the
+        // bullish + bearish pair simultaneously, each 2% for
+        // 12H with fixed barriers. Extreme and Regular
+        // independent. Momentum >50% is inside m15ExecutionReady.
+        // Qualification is unchanged.
         val readyCandidates = activeList.filter { ob ->
             setupMatchesCurrentStructure(symbol, ob) &&
                 ((m15ExecutionReady(symbol, ob, nowSec) &&
-                    (ob.firstExecutionEpoch > 0L ||
-                        ob.direction !in recoveryClosingDirections) &&
-                    lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank() &&
-                    (ob.firstExecutionEpoch > 0L ||
-                        lateTrailingCloseBlockUntil(symbol, ob.direction, nowSec) <= nowSec)) ||
+                    lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank()) ||
                     (missingRiseFallLegs(symbol, ob) &&
                         nowSec <= m15ExecutionDeadlineEpoch(ob)))
         }.distinct().sortedByDescending { it.m15ConfirmationEpoch }
@@ -5711,8 +6184,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 if (ob.firstExecutionEpoch <= 0L) {
                     ob.firstExecutionEpoch = nowSec
                     ob.firstEntryPrice = quote
-                    ob.firstDurationSeconds = executionDurationSec
-                    ob.firstExpiryEpoch = nowSec + executionDurationSec
+                    ob.firstDurationSeconds = endsOutsideDurationSec
+                    ob.firstExpiryEpoch = nowSec + endsOutsideDurationSec
                 }
                 syncExecutionState(ob)
                 syncPrimaryOrderBlock(symbol)
@@ -5732,46 +6205,25 @@ if (currentPercent > position.trailingPeakPercent) {
                     leg.originalId == ob.firstOriginalId && leg.recoveryBasket
             }
             val recoverySourceId = existingRecoveryLeg?.recoverySourceOriginalId
-                ?.takeIf { it.isNotBlank() }
-                ?: if (ob.firstExecutionEpoch <= 0L) {
-                    pendingRecoverySourceId(symbol, ob.direction)
-                } else {
-                    ""
-                }
+                ?.takeIf { it.isNotBlank() } ?: ""
             val isRecoveryExecution = ob.recoveryExecution ||
-                existingRecoveryLeg != null || recoverySourceId.isNotBlank()
+                existingRecoveryLeg != null
             if (isRecoveryExecution) ob.recoveryExecution = true
             val stake = when {
                 ob.firstExecutionEpoch > 0L && ob.firstStake > 0.0 ->
                     roundStake(ob.firstStake)
-                isRecoveryExecution ->
-                    roundStake(dailyCapital * recoveryStakeFraction)
-                else -> roundStake(dailyCapital * riseFallStakeFraction)
+                else -> roundStake(dailyCapital * endsOutsideStakeFraction)
             }
             if (stake <= 0.0 ||
                 availableBalance + 0.000001 <
                 (stake * neededRoles.size) + reservedStake()
             ) return
 
-            val recoveryExpiryEpoch = if (recoverySourceId.isNotBlank()) {
-                recoverySourceExpiryEpoch(recoverySourceId)
-            } else {
-                0L
-            }
             val remainingDuration = when {
                 ob.firstExecutionEpoch > 0L -> firstExpiryEpoch(ob) - nowSec
-                recoveryExpiryEpoch > 0L -> recoveryExpiryEpoch - nowSec
-                else -> executionDurationSec
+                else -> endsOutsideDurationSec
             }
-            if (remainingDuration <= 0L) {
-                if (recoverySourceId.isNotBlank()) {
-                    positions.values
-                        .filter { it.originalId == recoverySourceId }
-                        .forEach { it.recoveryPending = false }
-                    savePositions()
-                }
-                continue
-            }
+            if (remainingDuration <= 0L) continue
 
             val originalId = ob.firstOriginalId.ifBlank {
                 "SMC-M15-$today-$symbol-${UUID.randomUUID()}"
@@ -5805,25 +6257,39 @@ if (currentPercent > position.trailingPeakPercent) {
                 "5. 1H CHoCH: COMPLETED · CLOSE BEYOND PINK " +
                     "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)})"
 
-            val stakePercentText = when {
+            fun stakePercentText(role: String): String = when {
+                isFixedEndsOutsideRole(role) -> "2%"
+                role == "ENDS_OUTSIDE" -> "2.5%"
                 isRecoveryExecution -> "0.6%"
                 isLegacyThreeStakeExecution(ob) -> "LEGACY"
                 else -> "1%"
             }
 
-            fun protectionText(role: String): String =
-                if (isRecoveryExecution) {
+            fun protectionText(role: String): String = when {
+                role == "ENDS_OUTSIDE_BULLISH" ->
+                    "TRAILING INDEPENDENT · TRIGGERS WHEN PRICE REACHES UPPER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGERING PROFIT (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%) · OTHER LEG NOT CONTROLLED"
+                role == "ENDS_OUTSIDE_BEARISH" ->
+                    "TRAILING INDEPENDENT · TRIGGERS WHEN PRICE REACHES LOWER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGERING PROFIT (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%) · OTHER LEG NOT CONTROLLED"
+                role == "ENDS_OUTSIDE" ->
+                    "NO PROFIT PROTECTION · HOLD TO EXPIRY · BARRIERS CALIBRATED TO +60% PROFIT"
+                isRecoveryExecution ->
                     "RECOVERY TRAILING: PEAK +60% PROTECTS +50% · +70% PROTECTS +60% · CLOSE +80% · LOSS -40% · EXPIRY = ORIGINAL EXPIRY · ONE RECOVERY ONLY"
-                } else {
+                else ->
                     "TRAILING: PEAK +30% PROTECTS +20% · EACH +10% PEAK RAISES FLOOR +10% · CLOSE +92% · LOSS -40%"
-                }
+            }
 
             fun submitLeg(role: String): Boolean {
                 val setupKey = "$baseSetupKey|$role"
                 val stakeNo = role.removePrefix("RISE_FALL_")
+                val legDirection = when (role) {
+                    "ENDS_OUTSIDE_BULLISH" -> "RISE"
+                    "ENDS_OUTSIDE_BEARISH" -> "FALL"
+                    else -> ob.direction
+                }
+                val legWord = if (legDirection == "RISE") "BULLISH" else "BEARISH"
                 val submitted = openPosition(
                     symbol = symbol,
-                    direction = ob.direction,
+                    direction = legDirection,
                     role = role,
                     stake = stake,
                     originalId = originalId,
@@ -5839,17 +6305,22 @@ if (currentPercent > position.trailingPeakPercent) {
                     },
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
-                    engineType = if (isRecoveryExecution) {
-                        "MOMENTUM_2H_RECOVERY_0_6PCT"
-                    } else {
-                        "MOMENTUM_2H_1PCT"
+                    engineType = when {
+                        isFixedEndsOutsideRole(role) ->
+                            "ENDS_OUTSIDE_FIXED_2PCT_12H"
+                        role == "ENDS_OUTSIDE" ->
+                            "ENDS_OUTSIDE_60_2_5PCT_12H"
+                        isRecoveryExecution ->
+                            "MOMENTUM_2H_RECOVERY_0_6PCT"
+                        else -> "MOMENTUM_2H_1PCT"
                     },
                     setupKey = setupKey,
                     durationSecondsOverride = remainingDuration
                 )
                 if (!submitted) return false
                 positions.values.firstOrNull { it.setupKey == setupKey }?.apply {
-                    recoveryBasket = isRecoveryExecution
+                    recoveryBasket = isRecoveryExecution &&
+                        role.startsWith("RISE_FALL_")
                     recoveryPending = false
                     recoverySourceOriginalId = recoverySourceId
                     recoveryCloseReason = ""
@@ -5860,13 +6331,27 @@ if (currentPercent > position.trailingPeakPercent) {
                     auditStage3Text = auditStage3
                     auditStage4Text = auditStage4
                     auditStage5Text = auditStage5
-                    auditStage6Text =
+                    auditStage6Text = if (role.startsWith("ENDS_OUTSIDE")) {
+                        val (bHigh, bLow) = endsOutsideBarrierOffsets(symbol, legDirection)
+                        val barrierPart = if (isFixedEndsOutsideRole(role)) {
+                            " · BARRIERS ${formatEndsOutsideBarrier(symbol, bHigh)} / " +
+                                "${formatEndsOutsideBarrier(symbol, bLow)} FIXED $legWord"
+                        } else ""
+                        "6. EXECUTION: $legWord ENDS OUTSIDE " +
+                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (${stakePercentText(role)}) · " +
+                            "DURATION ${durationText(remainingDuration)} · " +
+                            "EXPIRY ${ts(nowSec + remainingDuration)}$barrierPart"
+                    } else {
                         "6. EXECUTION: ${if (isRecoveryExecution) "RECOVERY " else ""}$dirWord $riseFallWord STAKE $stakeNo " +
-                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake ($stakePercentText) · " +
+                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (${stakePercentText(role)}) · " +
                             "DURATION ${durationText(remainingDuration)} · " +
                             "EXPIRY ${ts(nowSec + remainingDuration)}"
-                    auditStage7Text =
+                    }
+                    auditStage7Text = if (role.startsWith("ENDS_OUTSIDE")) {
+                        "7. ${protectionText(role)}"
+                    } else {
                         "7. PROFIT PROTECTION STAKE $stakeNo: ${protectionText(role)}"
+                    }
                     auditStage8Text = ""
                     auditStage9Text = ""
                 }
@@ -5878,11 +6363,6 @@ if (currentPercent > position.trailingPeakPercent) {
                 if (submitLeg(role)) submittedAnyLeg = true
             }
             if (!submittedAnyLeg) continue
-            if (recoverySourceId.isNotBlank()) {
-                positions.values
-                    .filter { it.originalId == recoverySourceId }
-                    .forEach { it.recoveryPending = false }
-            }
 
             if (ob.firstExecutionEpoch <= 0L) {
                 ob.firstExecutionEpoch = nowSec
@@ -5906,11 +6386,11 @@ if (currentPercent > position.trailingPeakPercent) {
         }
     }
 
-    // New execution is RISE/FALL ONLY: CALL/PUT.
-    // Legacy RETEST_TOUCH/ORIGINAL/Ends Outside kept only so old
+    // New execution is ENDS OUTSIDE ONLY: EXPIRYMISS.
+    // Legacy RISE_FALL/RETEST_TOUCH/ORIGINAL kept only so old
     // already-running contracts keep their contract type.
     private fun contractTypeFor(symbol: String, direction: String, role: String): String = when {
-        role == "ENDS_OUTSIDE" || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
+        role.startsWith("ENDS_OUTSIDE") || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
         role.startsWith("RISE_FALL_") && direction == "RISE" -> "CALL"
         role.startsWith("RISE_FALL_") && direction == "FALL" -> "PUT"
         role == "RETEST_RISEFALL" && direction == "RISE" -> "CALL"
@@ -5978,8 +6458,22 @@ if (currentPercent > position.trailingPeakPercent) {
             .put("req_id", req)
         when (position.contractType) {
             "EXPIRYMISS" -> {
-                proposal.put("barrier", String.format(Locale.US, "+%.${dec}f", offset))
-                proposal.put("barrier2", String.format(Locale.US, "-%.${dec}f", offset))
+                if (isFixedEndsOutsidePosition(position)) {
+                    val (bHigh, bLow) = endsOutsideBarrierOffsets(
+                        position.symbol, position.direction
+                    )
+                    proposal.put(
+                        "barrier",
+                        formatEndsOutsideBarrier(position.symbol, bHigh)
+                    )
+                    proposal.put(
+                        "barrier2",
+                        formatEndsOutsideBarrier(position.symbol, bLow)
+                    )
+                } else {
+                    proposal.put("barrier", String.format(Locale.US, "+%.${dec}f", offset))
+                    proposal.put("barrier2", String.format(Locale.US, "-%.${dec}f", offset))
+                }
             }
             "ONETOUCH" -> {
                 val sign = if (position.direction == "RISE") "+" else "-"
@@ -6118,6 +6612,7 @@ if (currentPercent > position.trailingPeakPercent) {
         synchronized(positions) {
             val nowSec = System.currentTimeMillis() / 1000L
             val alreadyOccupied = !role.startsWith("RISE_FALL_") &&
+                !role.startsWith("ENDS_OUTSIDE") &&
                 positions.values.any {
                 it.symbol == symbol &&
                     it.status != "CLOSED" &&
@@ -6130,10 +6625,11 @@ if (currentPercent > position.trailingPeakPercent) {
                     (it.status != "CLOSED" && !it.status.startsWith("ERROR")) ||
                         (it.status.startsWith("ERROR") &&
                             nowSec - maxOf(it.closedAt, it.executionEpoch) <
-                                (if (role.startsWith("RETEST") || role.startsWith("RISE_FALL_")) 60L else 900L))
+                                (if (role.startsWith("RETEST") || role.startsWith("RISE_FALL_") || role.startsWith("ENDS_OUTSIDE")) 60L else 900L))
                     )
             }
             val recentErrorBlocked = !role.startsWith("RISE_FALL_") &&
+                !role.startsWith("ENDS_OUTSIDE") &&
                 isExecutionRole(role) && positions.values.any {
                 it.symbol == symbol && it.direction == direction &&
                     it.status.startsWith("ERROR") &&
@@ -6165,10 +6661,21 @@ if (currentPercent > position.trailingPeakPercent) {
             positions[localId] = p
         }
         val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
-        val defaultPct = touchOffsetPercent(symbol, contractType)
-        val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
-        p.trailingCloseFloorPrice = initialOffset
-        p.trailingCloseAttempts = 1
+        if (isFixedEndsOutsidePosition(p)) {
+            val (bHigh, bLow) = endsOutsideBarrierOffsets(symbol, direction)
+            p.endsOutsideHighOffset = bHigh
+            p.endsOutsideLowOffset = bLow
+            p.endsOutsideEntrySpot = refPrice
+            p.endsOutsideTriggerPrice = refPrice +
+                if (direction == "FALL") bLow else bHigh
+            p.trailingCloseFloorPrice = 0.0
+            p.trailingCloseAttempts = 0
+        } else {
+            val defaultPct = touchOffsetPercent(symbol, contractType)
+            val initialOffset = (refPrice * defaultPct).coerceAtLeast(0.0001)
+            p.trailingCloseFloorPrice = initialOffset
+            p.trailingCloseAttempts = 1
+        }
 
         val cachedDuration = cachedContractDurationSeconds(symbol, contractType)
         val submitted = if (durationSecondsOverride > 0L) {
@@ -6648,7 +7155,13 @@ if (currentPercent > position.trailingPeakPercent) {
                 .put("auditStage9Text", p.auditStage9Text)
                 .put("setupKey", p.setupKey)
                 .put("contractType", p.contractType)
-                .put("durationSeconds", p.durationSeconds))
+                .put("durationSeconds", p.durationSeconds)
+                .put("endsOutsideEntrySpot", p.endsOutsideEntrySpot)
+                .put("endsOutsideHighOffset", p.endsOutsideHighOffset)
+                .put("endsOutsideLowOffset", p.endsOutsideLowOffset)
+                .put("endsOutsideTriggerPrice", p.endsOutsideTriggerPrice)
+                .put("endsOutsideTriggerPercent", p.endsOutsideTriggerPercent)
+                .put("endsOutsideTriggerReached", p.endsOutsideTriggerReached))
         }
         tradePrefs.edit()
             .putString("positions", array.toString())
@@ -6731,6 +7244,12 @@ auditStage9Text = o.optString("auditStage9Text", "")
 setupKey = o.optString("setupKey", "")
 contractType = o.optString("contractType", "")
 durationSeconds = o.optLong("durationSeconds", 0L)
+endsOutsideEntrySpot = o.optDouble("endsOutsideEntrySpot", 0.0)
+endsOutsideHighOffset = o.optDouble("endsOutsideHighOffset", 0.0)
+endsOutsideLowOffset = o.optDouble("endsOutsideLowOffset", 0.0)
+endsOutsideTriggerPrice = o.optDouble("endsOutsideTriggerPrice", 0.0)
+endsOutsideTriggerPercent = o.optDouble("endsOutsideTriggerPercent", 0.0)
+endsOutsideTriggerReached = o.optBoolean("endsOutsideTriggerReached", false)
 }
 val auditDirection = when {
     p.auditStage6Text.contains("BEARISH TOUCH BARRIER -") || p.auditStage5Text.contains("BEARISH TOUCH BARRIER -") -> "FALL"
