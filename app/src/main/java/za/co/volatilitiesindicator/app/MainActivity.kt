@@ -403,10 +403,9 @@ class MainActivity : Activity() {
         val matching = livePositions.filter {
             it.originalId == ob.firstOriginalId
         }
-            return matching.isNotEmpty() &&
+        return matching.isNotEmpty() &&
             matching.all { it.status == "CLOSED" || it.status.startsWith("ERROR") } &&
-            (matching.any { it.status == "CLOSED" } ||
-                matching.all { it.status.startsWith("ERROR") })
+            matching.any { it.status == "CLOSED" }
     }
 
     private fun twinGroupKey(p: Position): String =
@@ -1887,6 +1886,41 @@ render()
         }
         fun execution1BlockText(ob: OrderBlockState?): String =
             lateExecutionGuardBlockReason(ob)
+        fun momentumPercent(direction: String): Double {
+            val svcMomentum = svc?.momentumPercent(symbol, direction, nowSec)
+            if (svcMomentum != null && svcMomentum > 0.0) return svcMomentum
+            val h1 = candlesByIndex[symbol]?.takeIf { it.isNotEmpty() }
+                ?: svc?.candlesByIndex?.get(symbol)
+                ?: emptyList()
+            val closedH2 = h1.sortedBy { it.epoch }
+                .filter { it.epoch + 3600L <= nowSec }
+                .groupBy { it.epoch / 7200L }
+                .values.filter { it.size == 2 }
+                .map { bucket ->
+                    DerivApiClient.Candle(
+                        bucket.first().epoch, bucket.first().open,
+                        bucket.maxOf { it.high }, bucket.minOf { it.low },
+                        bucket.last().close
+                    )
+                }.sortedBy { it.epoch }.takeLast(20)
+            if (closedH2.size < 20) return 0.0
+            var bullish = 0
+            var bearish = 0
+            closedH2.forEach { candle ->
+                val range = candle.high - candle.low
+                val body = kotlin.math.abs(candle.close - candle.open)
+                if (range > 0.0 && body >= range * 0.50) {
+                    if (candle.close > candle.open) bullish++
+                    else if (candle.close < candle.open) bearish++
+                }
+            }
+            val total = bullish + bearish
+            if (total <= 0) return 0.0
+            val directional = if (direction == "RISE") bullish else bearish
+            return directional.toDouble() / total.toDouble() * 100.0
+        }
+        fun momentumReady(direction: String): Boolean =
+            momentumPercent(direction) > 50.0
         fun executionReady(ob: OrderBlockState?): Boolean {
             if (ob == null || !hasM15Ob(ob)) return false
             val closeBeyond = if (ob.direction == "RISE") {
@@ -1900,11 +1934,12 @@ render()
                 closeBeyond &&
                 ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
+                momentumReady(ob.direction) &&
                 nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
         }
         fun isLegacyThreeStakeExecution(ob: OrderBlockState?): Boolean =
-            ob != null && ob.firstExecutionEpoch > 0L && dailyCapital > 0.0 &&
-                ob.firstStake > dailyCapital * 0.025 * 1.10
+            ob != null && ob.firstExecutionEpoch > 0L && !ob.recoveryExecution &&
+                dailyCapital > 0.0 && ob.firstStake > dailyCapital * 0.011
         fun recoveryPending(direction: String): Boolean =
             svc?.pendingRecoverySourceId(symbol, direction)?.isNotBlank() == true
         fun recoveryClosing(direction: String): Boolean =
@@ -1915,14 +1950,23 @@ render()
             recoveryPending: Boolean = false
         ): String = when {
             ob?.recoveryExecution == true || recoveryPending ->
-                "RECOVERY 4 x $riseFallWord 1.25%"
-            isLegacyThreeStakeExecution(ob) -> "3 x $riseFallWord 3%"
-            else -> "4 x $riseFallWord 2.5%"
+                "RECOVERY 1 x $riseFallWord 0.6%"
+            isLegacyThreeStakeExecution(ob) -> "LEGACY $riseFallWord"
+            else -> "1 x $riseFallWord 1%"
         }
-        fun combinedStakeCount(ob: OrderBlockState?): Int =
-            if (isLegacyThreeStakeExecution(ob)) 3 else 4
-        fun executionDurationLabel(ob: OrderBlockState?): String =
-            "${(ob?.firstDurationSeconds?.takeIf { it > 0L } ?: 24L * 3600L) / 3600L}H"
+        fun combinedStakeCount(ob: OrderBlockState?): Int = 1
+        fun executionDurationLabel(ob: OrderBlockState?): String {
+            val seconds = ob?.firstDurationSeconds?.takeIf { it > 0L }
+                ?: 24L * 3600L
+            return if (seconds % 3600L == 0L) {
+                "${seconds / 3600L}H"
+            } else {
+                String.format(
+                    Locale.US, "%d:%02dH",
+                    seconds / 3600L, (seconds % 3600L) / 60L
+                )
+            }
+        }
         fun lateTrailingBlockUntil(direction: String): Long =
             svc?.lateTrailingCloseBlockUntil(symbol, direction, nowSec) ?: 0L
         fun atStage5(ob: OrderBlockState?): Boolean =
@@ -1942,6 +1986,8 @@ render()
                     "6. $dirWord ${ob.obType} RECOVERY WAITING ORIGINAL BASKET TO CLOSE"
                 executionReady(ob) ->
                     "6. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))} · UNTIL ${formatDateTime(executionDeadline(ob))}"
+                ob.m15ConfirmationEpoch > 0L && !momentumReady(ob.direction) ->
+                    "6. $dirWord ${ob.obType} EXECUTION BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(ob.direction))}% NOT >50% · NO EXECUTION"
                 ob.m15ConfirmationEpoch > 0L &&
                     guardReason.startsWith("WAITING") ->
                     "6. $dirWord ${ob.obType} CHoCH COMPLETED · $guardReason · GRACE UNTIL ${formatDateTime(executionDeadline(ob))}"
@@ -2011,7 +2057,9 @@ render()
             append(bullExtremeGuard).append('|').append(bullRegularGuard).append('|')
             append(bearExtremeGuard).append('|').append(bearRegularGuard).append('|')
             append(dailyLevels[symbol]).append('|')
-            append(currentH4).append('|').append(currentH1)
+            append(currentH4).append('|').append(currentH1).append('|')
+            append(momentumPercent("RISE")).append('|')
+            append(momentumPercent("FALL"))
         }
 
         // Audit line is cheap enough at the throttled rate and is not part of
@@ -2039,7 +2087,9 @@ render()
         }
         lastIndexCardSignature[symbol] = signature
 
-        val bullS1 = currentH4 == "BULLISH"
+        val bullMomentum = momentumPercent("RISE")
+        val bearMomentum = momentumPercent("FALL")
+        val bullS1 = currentH4 == "BULLISH" && bullMomentum > 50.0
         val bullExtremeS2 = bullExtremeOb != null
         val bullExtremeS3 = obMitigated(bullExtremeOb)
         val bullExtremeS4 = hasM15Ob(bullExtremeOb)
@@ -2057,7 +2107,7 @@ render()
             bullRegularOb.firstExecutionEpoch > 0L
         val bullRegularS7 = bullRegularS6
 
-        val bearS1 = currentH4 == "BEARISH"
+        val bearS1 = currentH4 == "BEARISH" && bearMomentum > 50.0
         val bearExtremeS2 = bearExtremeOb != null
         val bearExtremeS3 = obMitigated(bearExtremeOb)
         val bearExtremeS4 = hasM15Ob(bearExtremeOb)
@@ -2083,7 +2133,7 @@ render()
             readyObs.isNotEmpty() -> readyObs.joinToString(" | ") { ob ->
                 val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
                 val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
-                "6. $dirWord ${ob.obType} EXECUTION READY · 4 x $riseFallWord 2.5%"
+                "6. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))}"
             }
             visibleObs.size > 1 ->
                 "PIPELINES · " + visibleObs.joinToString(" | ") { stageText(it) }
@@ -2105,7 +2155,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · DISPLACEMENT FVG · RISE/FALL ONLY · 4 x 2.5% EACH · 24H · LATE TRAILING CLOSE >8H BLOCKS SAME DIRECTION UNTIL EXPIRY · RECOVERY -50% CLOSE THEN 4 x 1.25%"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · MOMENTUM >50% · 1H PINK + 1H CHoCH · RISE/FALL ONLY · 1 x 1% · 24H · TRAILING +30→+20 EACH +10→+10 CLOSE +92 · LOSS -40 · RECOVERY 1 x 0.6% EITHER DIRECTION TO ORIGINAL EXPIRY"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2170,7 +2220,10 @@ render()
                 ob != null && ob.m15ConfirmationEpoch > 0L ->
                     "CHoCH COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
                 recoveryPendingSide ->
-                    "RECOVERY WAITING NEW SETUP · 4 x $sideDirection 1.25% AFTER PINK + CHoCH"
+                    "RECOVERY WAITING NEW SETUP · 1 x $sideDirection 0.6% AFTER PINK + CHoCH · EXPIRY = ORIGINAL EXPIRY"
+                ob != null && ob.m15ConfirmationEpoch > 0L &&
+                    !momentumReady(sideDirection) ->
+                    "MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(sideDirection))}% NOT >50% · NO EXECUTION"
                 hasM15Ob(ob) -> "WAITING 1H CHoCH"
                 ob != null && obMitigated(ob) -> "WAITING PREVIOUS STAGES"
                 else -> "WAITING"
@@ -2178,8 +2231,9 @@ render()
             val dirWord = directionWord
             val riseFallWord = if (dirWord == "BULLISH") "RISE" else "FALL"
             val stageLines = mutableListOf<Pair<String, Boolean>>()
+            val sideMomentum = momentumPercent(sideDirection)
             stageLines.add(
-                "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] ${if (s1) "4H $dirWord" else "4H ${currentH4.ifBlank { "--" }} · NO $dirWord DIRECTION"}" to s1
+                "1. MARKET STRUCTURE + MOMENTUM [${if (s1) "✓" else " "}] 4H ${currentH4.ifBlank { "--" }} · MOMENTUM ${String.format(Locale.US, "%.1f", sideMomentum)}% ${if (sideMomentum > 50.0) ">50%" else "NOT >50% · NO OPERATION"}" to s1
             )
             stageLines.add(
                 "2. $obType 4H ORDER BLOCK [${if (s2) "✓" else " "}] ${if (ob != null) "$obType OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · DISPLACEMENT FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING $obType 4H OB + DISPLACEMENT FVG" else "WAITING"}" to s2
@@ -2201,8 +2255,8 @@ render()
             stageLines.add(
                 "7. PROFIT PROTECTION [${if (s7) "✓" else " "}] ${when {
                     s6 && ob?.recoveryExecution == true ->
-                        "RECOVERY COMBINED 4 STAKES · CLOSE AT +100% OF 1 RECOVERY STAKE · LOSS CAP -50% · ONE RECOVERY ONLY"
-                    s6 -> "COMBINED ${combinedStakeCount(ob)} STAKES · CLOSE AT +104% OF 1 STAKE · AVERAGE +26% EACH · BANK +100% AFTER CLOSING"
+                        "RECOVERY TRAILING · PEAK +60% PROTECTS +50% · +70% PROTECTS +60% · CLOSE +80% · LOSS -40% · ONE RECOVERY ONLY"
+                    s6 -> "TRAILING · PEAK +30% PROTECTS +20% · EACH +10% PEAK RAISES FLOOR +10% · CLOSE +92% · LOSS -40%"
                     else -> "WAITING EXECUTION"
                 }}" to s7
             )
@@ -2918,7 +2972,7 @@ render()
                     val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
                     hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
                     if (p.status.startsWith("ERROR")) {
-                        hc.addView(text(p.status.removePrefix("ERROR: ").ifBlank { "Proposal rejected. No contract was bought." }, 13f, red, true))
+                        hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
                     } else {
                         hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                     }
@@ -3040,7 +3094,7 @@ render()
                             "Leg 2+3 Basket Exit: PENDING · Closing both legs · Basket net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
                         }
                     } else if (p.role.startsWith("RISE_FALL_")) {
-                        "Combined Basket Exit: PENDING · Closing all $basketStakeCount stakes · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                        "Trailing / Loss Exit: PENDING · Closing $basketStakeCount stake(s) · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
                     } else if (!p.canSell) {
                         "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
                     } else {
@@ -3052,10 +3106,10 @@ render()
                 } else if (p.role.startsWith("RISE_FALL_")) {
                     if (p.basketTrailingActivated) {
                         setTextColor(green)
-                        text = "Combined Basket Protection: ON · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}"
+                        text = "${if (p.recoveryBasket) "Recovery Trailing" else "Trailing"} Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · Close ${if (p.recoveryBasket) "+80%" else "+92%"} · Loss -40%"
                     } else {
                         setTextColor(yellow)
-                        text = "Combined Basket Protection: ON · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} of 1 stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Waiting combined +104% close, average +26% each"
+                        text = "${if (p.recoveryBasket) "Recovery Trailing" else "Trailing"} Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · ${if (p.recoveryBasket) "Waiting peak +60% protects +50% · Close +80%" else "Waiting peak +30% protects +20% · Close +92%"} · Loss -40%"
                     }
                 } else if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
                     if (p.basketTrailingActivated) {
@@ -3109,8 +3163,8 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction → 2 Extreme 4H OB + displacement FVG only → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 4 x Rise/Fall 2.5% · 24H · Trailing close after 8H blocks same direction until expiry; close at 8H or earlier may search new pink and execute · Recovery: new same-direction OB mitigated while combined basket -50% of 1 stake closes basket, wait pink + CHoCH, then one recovery 4 x 1.25% closing at +100% or -50% of 1 recovery stake") {})
-sCard.addView(settingRow("Profit Protection", "Combined 4 stakes close at +104% of 1 stake · Average +26% each · Bank +100% after closing") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 1 x Rise/Fall 1% · 24H · Loss -40% then one recovery either direction 1 x 0.6% to original expiry") {})
+sCard.addView(settingRow("Profit Protection", "Main trailing peak +30% protects +20%, each +10% peak raises floor +10%, close +92% · Recovery peak +60% protects +50%, +70% protects +60%, close +80%") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
