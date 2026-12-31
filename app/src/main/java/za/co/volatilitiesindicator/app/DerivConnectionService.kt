@@ -122,20 +122,10 @@ class DerivConnectionService : Service() {
                 client.refreshHistoricalCandles()
             }
             candleRefreshTickCount++
-                        if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
+            if (!accountConnected && !client.isConnected() && !client.isConnecting() && !client.isManuallyDisconnected()) {
                 reconnectStoredSessionIfAllowed()
-            } else if (client.isConnected()) {
-                if (!accountConnected) {
-                    accountConnected = true
-                    client.requestOpenTrades()
-                }
+            } else if (accountConnected) {
                 val nowEpoch = System.currentTimeMillis() / 1000L
-                val stalePending = positions.values.any {
-                    it.contractId <= 0L &&
-                        it.status in setOf("CHECKING DURATION", "REQUESTING PROPOSAL", "BUYING") &&
-                        it.executionEpoch > 0L && nowEpoch - it.executionEpoch > 60L
-                }
-                if (stalePending) client.requestOpenTrades()
                 positions.values
                     .filter { it.status == "CLOSING" && it.lastSellAttemptEpoch > 0L && nowEpoch - it.lastSellAttemptEpoch > 30L }
                     .forEach { pos ->
@@ -184,11 +174,13 @@ class DerivConnectionService : Service() {
     private val h1ObWindowSec = 8L * 3600L
     private val executionDurationSec = 24L * 3600L
     private val lateTrailingCloseWindowSec = 8L * 3600L
-    private val riseFallStakeFraction = 0.025
-    private val recoveryStakeFraction = 0.0125
-    private val recoveryLossCapPercent = -50.0
-    private val recoveryTargetPercent = 100.0
-    private val basketTargetPercent = 104.0
+    private val riseFallStakeFraction = 0.01
+    private val recoveryStakeFraction = 0.006
+    private val mainLossCapPercent = -40.0
+    private val recoveryLossCapPercent = -40.0
+    private val recoveryTargetPercent = 80.0
+    private val basketTargetPercent = 92.0
+    private val momentumCandleCount = 20
     private val riseFallRoles = listOf(
         "RISE_FALL_1", "RISE_FALL_2", "RISE_FALL_3", "RISE_FALL_4"
     )
@@ -267,8 +259,12 @@ class DerivConnectionService : Service() {
     private val entryCandleRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // Required sequence (RISE/FALL ONLY). Every step stands alone:
-    // 1) 4H market structure direction.
-    // 2) Extreme 4H Order Block only, with displacement FVG only.
+    // 1) 4H market structure direction and 2H momentum count >50%:
+    //    last 20 completed 2H candles, momentum candle body >=50%
+    //    of range, directional momentum candles / all momentum
+    //    candles >50%. Exactly 50% does not operate.
+    // 2) Extreme and Regular 4H Order Blocks, independent, with
+    //    displacement FVG only.
     // 3) 4H OB mitigated: price taps, penetrates or goes beyond it.
     //    Mitigation of the OTHER side OB closes ALL open trades on
     //    that index.
@@ -277,21 +273,16 @@ class DerivConnectionService : Service() {
     // 5) Completed 1H CHoCH: same completed 1H candle taps pink and
     //    closes beyond pink, directional body at least 50%. If price
     //    moves more than one pink height beyond pink without execution,
-    //    cancel that setup and search for the next extreme OB.
-    // 6) Execution: 4 separate RISE/FALL stakes of 2.5% each, 24 hours.
-    //    No limit on number of trades or buildings, except risk rule:
-    //    if a basket closes by trailing/profit protection after 8 hours,
-    //    no new same-direction execution on that index until its expiry.
-    //    Close at 8 hours or earlier may search new pink and execute.
-    //    Recovery: when each leg is at -50%, so the basket is at
-    //    -50% average (combined -200% of 1 stake for 4 legs), close
-    //    the basket immediately. Then wait for a fresh new setup,
-    //    opposite direction or same direction, pink + completed 1H
-    //    CHoCH, then one recovery execution of 4 x 1.25% for 24H.
-    //    Recovery closes at combined +100% of 1 recovery stake, or
-    //    at -50% per recovery leg with no second recovery.
-    // 7) Combined basket: close at +104% of 1 stake, average +26%
-    //    per leg, allowing 4 points closing movement to bank +100%.
+    //    cancel that setup and search for the next OB.
+    // 6) Execution: 1 RISE/FALL contract at 1% of daily capital,
+    //    24 hours. Trailing: peak +30% protects +20%, each +10%
+    //    peak raises floor +10%, close at +92%. Loss close -40%.
+    //    Recovery: one fresh qualified setup, either direction,
+    //    1 contract at 0.6% of daily capital, expiry = original
+    //    expiry (remainder of original 24H). Recovery trailing:
+    //    peak +60% protects +50%, +70% protects +60%, close +80%,
+    //    loss close -40%, no second recovery.
+    // 7) Profit protection is the trailing floor above.
     @Volatile private var lastPositionsSaveAt = 0L
     private val positionsSaveLock = Any()
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -902,10 +893,12 @@ class DerivConnectionService : Service() {
             lateTrailingBlockUntil > nowSec
         val recoveryPendingSource = pendingRecoverySourceId(symbol, direction)
         val recoveryClosing = recoveryCloseInProgress(symbol, direction)
-        // Execution requires 4H structure direction for this side. H1 is entry only.
+        val momentumPct = momentumPercent(symbol, direction, nowSec)
+        val momentumReady = momentumPct > 50.0
+        // Execution requires 4H structure and 2H momentum >50%.
         val firstExecutionReady = ob != null && structureAgrees && !lateTrailingBlocked &&
             !(recoveryClosing && ob.firstExecutionEpoch <= 0L) &&
-            ((m15ExecutionReady(ob, nowSec) && execution1BlockReason.isBlank()) ||
+            ((m15ExecutionReady(symbol, ob, nowSec) && execution1BlockReason.isBlank()) ||
                 (missingRiseFallLegs(symbol, ob) &&
                     nowSec <= m15ExecutionDeadlineEpoch(ob)))
         val executionReady = firstExecutionReady
@@ -918,7 +911,9 @@ class DerivConnectionService : Service() {
             .put("setup_mode", ob?.setupMode ?: "")
             .put("ob_type", ob?.obType ?: obType ?: "")
             .put("running", running)
-            .put("stage1", structureAgrees)
+            .put("stage1", structureAgrees && momentumReady)
+            .put("momentum_percent", momentumPct)
+            .put("momentum_ready", momentumReady)
             .put("stage2", ob != null)
             .put("stage3", ob != null && ob.touched)
             .put("stage4", ob != null && hasValidM15OrderBlock(ob))
@@ -994,6 +989,8 @@ class DerivConnectionService : Service() {
                         "6. EXECUTION: WAITING · ${ob?.obType ?: ""} 1H CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
                         "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL", recoveryPendingSource.isNotBlank())}"
+                    ob != null && ob.m15ConfirmationEpoch > 0L && !momentumReady ->
+                        "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
                     ob != null && ob.m15ConfirmationEpoch > 0L &&
                         execution1BlockReason.startsWith("WAITING") ->
                         "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · $execution1BlockReason"
@@ -1011,9 +1008,10 @@ class DerivConnectionService : Service() {
                         "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
                     ob != null -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
                     recoveryPendingSource.isNotBlank() ->
-                        "6. EXECUTION: RECOVERY WAITING NEW SETUP · 4 x ${if (direction == "RISE") "RISE" else "FALL"} 1.25% AFTER PINK + CHoCH"
+                        "6. EXECUTION: RECOVERY WAITING NEW SETUP · 1 x ${if (direction == "RISE") "RISE" else "FALL"} 0.6% AFTER PINK + CHoCH · EXPIRY = ORIGINAL EXPIRY"
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
-                    structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · WAITING ${obType ?: "EXTREME / REGULAR"} 4H OB"
+                    structureAgrees && !momentumReady -> "1. MARKET STRUCTURE: 4H $dirWord · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO OPERATION"
+                    structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% >50% · WAITING ${obType ?: "EXTREME / REGULAR"} 4H OB"
                     else -> "1. MARKET STRUCTURE: WAITING · 4H ${currentH4.ifBlank { "--" }} · NO $dirWord DIRECTION"
                 }
             )
@@ -1585,14 +1583,8 @@ class DerivConnectionService : Service() {
         val echoSellContractId = json.optJSONObject("echo_req")?.optLong("sell", 0L) ?: 0L
         val localId = pendingRequests[reqId] ?: pendingContractsForRequests[reqId]
             ?: positions.values.firstOrNull { echoSellContractId > 0L && it.contractId == echoSellContractId }?.localId
-                val error = json.optJSONObject("error")
+        val error = json.optJSONObject("error")
         if (error != null) {
-            if (localId == null) {
-                val echoContractId = json.optJSONObject("echo_req")?.optLong("contract_id", 0L) ?: 0L
-                positions.values.firstOrNull { echoContractId > 0L && it.contractId == echoContractId }
-                    ?.lastSellError = error.optString("message", "Deriv request failed")
-                savePositions()
-            }
             if (localId != null) {
                 pendingRequests.remove(reqId)
                 pendingContractsForRequests.remove(reqId)
@@ -1865,7 +1857,7 @@ class DerivConnectionService : Service() {
                 }
                 val nowSec2 = System.currentTimeMillis() / 1000L
                 positions.values.filter {
-                it.status in setOf("RECONCILING", "CHECKING DURATION", "REQUESTING PROPOSAL", "BUYING") && it.contractId <= 0L &&
+                    it.status == "RECONCILING" && it.contractId <= 0L &&
                         it.executionEpoch > 0L && (nowSec2 - it.executionEpoch) > 180L
                 }.forEach { failedPosition ->
                     failedPosition.status = "ERROR: Buy never confirmed by Deriv"
@@ -1901,8 +1893,9 @@ class DerivConnectionService : Service() {
     private fun handleOpenContract(contract: JSONObject) {
         val contractId = contract.optLong("contract_id", 0L)
         if (contractId <= 0L) return
-                // No is_virtual gate: the OTP socket is already account-specific,
-        // and the new API does not return is_virtual on this message.
+        val isVirtualFlag = contract.optInt("is_virtual", -1)
+        if (isVirtualFlag == 1 && !executionMode.equals("DEMO", true)) return
+        if (isVirtualFlag == 0 && !executionMode.equals("REAL", true)) return
         var position = positions.values.firstOrNull { it.contractId == contractId }
         if (position == null) {
             val symbol = contract.optString("underlying_symbol", contract.optString("symbol", ""))
@@ -1972,7 +1965,7 @@ class DerivConnectionService : Service() {
             is Boolean -> validToSell
             is Number -> validToSell.toInt() == 1
             is String -> validToSell.equals("true", true) || validToSell == "1"
-            else -> position.canSell
+            else -> false
         }
         val isSold = listOf(contract.opt("is_sold"), contract.opt("is_expired")).any { v ->
             when (v) {
@@ -2473,7 +2466,8 @@ class DerivConnectionService : Service() {
         reason: String,
         pending: Boolean,
         combinedPercent: Double,
-        profitProtectionLatched: Boolean = false
+        profitProtectionLatched: Boolean = false,
+        stopPercent: Double? = null
     ) {
         allTwins.forEach { leg ->
             leg.recoveryCloseReason = reason
@@ -2485,8 +2479,10 @@ class DerivConnectionService : Service() {
             leg.basketStopPercent = when (reason) {
                 "BASKET_TARGET" -> basketTargetPercent
                 "RECOVERY_TARGET" -> recoveryTargetPercent
-                else -> recoveryLossCapPercent *
-                    allTwins.map { it.role }.distinct().size.coerceIn(1, 4)
+                "TRAILING_FLOOR", "RECOVERY_TRAILING_FLOOR" ->
+                    stopPercent ?: leg.basketStopPercent
+                "LOSS_CAP" -> mainLossCapPercent
+                else -> recoveryLossCapPercent
             }
         }
         group.forEach { leg ->
@@ -2499,34 +2495,48 @@ class DerivConnectionService : Service() {
             leg.basketCloseAtMarket = true
             if (leg.status == "OPEN" && leg.canSell && !leg.trailingClosePending) {
                 requestPositionClose(leg, 0.0)
-            } else if (leg.status == "OPEN" && !leg.canSell &&
-                leg.contractId > 0L
-            ) {
-                pollPositionSnapshot(leg.contractId)
             }
         }
         savePositions()
     }
 
-    // Recovery waits for a fresh new setup in either direction:
-    // opposite to the closed basket, or same direction on a new setup.
+    private fun recoverySourceExpiryEpoch(sourceOriginalId: String): Long {
+        val legs = positions.values.filter { leg ->
+            leg.role.startsWith("RISE_FALL_") &&
+                leg.originalId.ifBlank { leg.localId } == sourceOriginalId
+        }
+        val expiry = legs.map { it.expiryEpoch }.filter { it > 0L }.maxOrNull()
+        if (expiry != null) return expiry
+        val execution = legs.map {
+            it.executionEpoch.takeIf { epoch -> epoch > 0L } ?: it.openedAtEpoch
+        }.filter { it > 0L }.minOrNull() ?: return 0L
+        val duration = legs.map { it.durationSeconds }
+            .filter { it > 0L }.maxOrNull() ?: executionDurationSec
+        return execution + duration
+    }
+
+    // Recovery is either direction: direction parameter is kept for
+    // callers, but a pending recovery from a FALL original can be
+    // taken by a fresh RISE setup and vice versa. Recovery must
+    // execute before original expiry; after that it cancels.
     fun pendingRecoverySourceId(symbol: String, direction: String): String {
+        val nowSec = System.currentTimeMillis() / 1000L
         val sources = positions.values.filter { leg ->
             leg.symbol == symbol &&
                 leg.role.startsWith("RISE_FALL_") &&
                 leg.recoveryPending && !leg.recoveryBasket
         }.groupBy { it.originalId.ifBlank { it.localId } }
         return sources.entries
-            .filter { (_, marked) ->
+            .filter { (sourceId, _) ->
                 val legs = positions.values.filter { leg ->
                     leg.symbol == symbol &&
                         leg.role.startsWith("RISE_FALL_") &&
-                        leg.originalId.ifBlank { leg.localId } ==
-                        marked.first().originalId.ifBlank { marked.first().localId }
+                        leg.originalId.ifBlank { leg.localId } == sourceId
                 }
                 legs.isNotEmpty() &&
                     legs.all { it.status == "CLOSED" || it.status.startsWith("ERROR") } &&
-                    legs.any { it.status == "CLOSED" }
+                    legs.any { it.status == "CLOSED" } &&
+                    recoverySourceExpiryEpoch(sourceId) > nowSec
             }
             .minByOrNull { (_, marked) ->
                 marked.map { it.closedAt }.filter { it > 0L }.minOrNull() ?: Long.MAX_VALUE
@@ -2541,9 +2551,30 @@ class DerivConnectionService : Service() {
                 leg.status != "CLOSED" && !leg.status.startsWith("ERROR")
         }
 
-    // Combined basket: all 4 stakes contribute towards 104% of 1 stake.
-    // Combined % = total profit of 4 stakes / 1 stake x 100.
-    // Close at +104, average +26 per leg, to bank +100 after closing.
+    private fun expirePendingRecoveries(symbol: String, nowSec: Long) {
+        var changed = false
+        positions.values.filter { leg ->
+            leg.symbol == symbol && leg.recoveryPending && !leg.recoveryBasket
+        }.groupBy { it.originalId.ifBlank { it.localId } }
+            .forEach { (sourceId, legs) ->
+                val expiry = recoverySourceExpiryEpoch(sourceId)
+                if (expiry > 0L && expiry <= nowSec &&
+                    legs.all { it.status == "CLOSED" || it.status.startsWith("ERROR") }
+                ) {
+                    legs.forEach { it.recoveryPending = false }
+                    changed = true
+                }
+            }
+        if (changed) savePositions()
+    }
+
+    // New system: 1 contract. Percent = profit / stake x 100.
+    // Legacy multi-stake groups use average percent:
+    // total profit / total stake x 100.
+    // Main: trailing peak +30 protects +20, each +10 peak raises
+    // floor +10, close +92, loss close -40 then recovery pending.
+    // Recovery: peak +60 protects +50, +70 protects +60,
+    // close +80, loss close -40, no second recovery.
     private fun evaluateRiseFallCombinedBasket(position: Position) {
         val groupKey = position.originalId.ifBlank { position.localId }
         val allTwins = positions.values.filter { leg ->
@@ -2552,128 +2583,138 @@ class DerivConnectionService : Service() {
                 leg.direction == position.direction &&
                 leg.originalId.ifBlank { leg.localId } == groupKey
         }
-        // Closed twin stays in the basket: its final profit still
-        // contributes towards 100% of 1 stake until all twins close.
         val group = allTwins.filter { leg ->
             (leg.status == "OPEN" || leg.status == "CLOSING" ||
                 leg.status == "CLOSED") &&
                 leg.contractId > 0L
         }
         if (group.isEmpty()) return
-        val nowSecBasket = System.currentTimeMillis() / 1000L
-        // Only a FRESH pending twin (under 180 seconds) may delay the
-        // basket decision. A stuck or ghost leg older than that must
-        // never freeze peak recording or the -50% recovery close.
+        val distinctGroup = group.sortedBy { leg ->
+            when (leg.status) {
+                "OPEN" -> 0
+                "CLOSING" -> 1
+                else -> 2
+            }
+        }.distinctBy { it.role }
         val pendingTwin = allTwins.any { leg ->
-            (leg.status in setOf(
+            leg.status in setOf(
                 "REQUESTING PROPOSAL", "CHECKING DURATION",
                 "BUYING", "RECONCILING"
             ) || (leg.contractId <= 0L && leg.status != "CLOSED" &&
-                !leg.status.startsWith("ERROR"))) &&
-                leg.executionEpoch > 0L &&
-                (nowSecBasket - leg.executionEpoch) < 180L
+                !leg.status.startsWith("ERROR"))
         }
-        val youngestOpened = group.map { it.openedAtEpoch }
+        val youngestOpened = distinctGroup.map { it.openedAtEpoch }
             .filter { it > 0L }.maxOrNull() ?: 0L
         val tooYoung = youngestOpened > 0L &&
             (System.currentTimeMillis() / 1000L - youngestOpened) < 60L
-        val oneStake = group.firstOrNull { it.role == "RISE_FALL_1" }?.stake
-            ?.takeIf { it > 0.0 } ?: position.stake
-        if (oneStake <= 0.0 || !oneStake.isFinite()) return
-        val combinedPercent = (group.sumOf { it.profit } / oneStake) * 100.0
-        if (!combinedPercent.isFinite()) return
-        // Wait until all twins are bought and 60 seconds old before
-        // recording peak or closing. Closing only the twins that
-        // happened to be bought first was the VIX 30 fault.
+        val totalStake = distinctGroup.sumOf { it.stake }
+        if (totalStake <= 0.0 || !totalStake.isFinite()) return
+        val percent = (distinctGroup.sumOf { it.profit } / totalStake) * 100.0
+        if (!percent.isFinite()) return
+
+        // Convert legacy combined-of-1-stake peak/stop to average
+        // percent once. New executions carry MOMENTUM_2H engine.
+        if (allTwins.none { it.engineType.contains("MOMENTUM_2H") }) {
+            val divisor = distinctGroup.size.coerceAtLeast(1).toDouble()
+            allTwins.forEach { leg ->
+                leg.basketPeakPercent /= divisor
+                leg.basketStopPercent /= divisor
+                leg.engineType = leg.engineType + "|MOMENTUM_2H"
+            }
+        }
+
         if (pendingTwin || tooYoung) {
             group.forEach { leg ->
-                leg.basketNetPercent = combinedPercent
-                if (!tooYoung) {
-                    // Peak is recorded even while a twin is pending.
-                    leg.basketPeakPercent = maxOf(
-                        leg.basketPeakPercent, combinedPercent, 0.0
-                    )
+                leg.basketNetPercent = percent
+                if (tooYoung) {
+                    leg.basketPeakPercent = 0.0
+                    leg.basketStopPercent = 0.0
+                    leg.basketTrailingActivated = false
+                    leg.trailingActivated = false
+                    leg.basketClosePending = false
+                    leg.basketCloseAtMarket = false
                 }
             }
-            val capWhileWaiting = recoveryLossCapPercent *
-                group.map { it.role }.distinct().size.coerceIn(1, 4)
-            // Waiting for twins never blocks the -50% per leg close.
-            if (combinedPercent > capWhileWaiting) return
+            return
         }
+
         val isRecoveryBasket = group.any { it.recoveryBasket }
+        val hasOpen = group.any { it.status == "OPEN" || it.status == "CLOSING" }
         val latchedRecoveryReason = group.firstOrNull {
             it.recoveryCloseReason.isNotBlank()
         }?.recoveryCloseReason ?: ""
-        if (latchedRecoveryReason.isNotBlank() &&
-            group.any { it.status == "OPEN" || it.status == "CLOSING" }
-        ) {
+        if (latchedRecoveryReason.isNotBlank() && hasOpen) {
             closeRiseFallBasketForRecovery(
                 allTwins, group, latchedRecoveryReason,
                 pending = latchedRecoveryReason == "LOSS_CAP",
-                combinedPercent = combinedPercent,
-                profitProtectionLatched = latchedRecoveryReason == "BASKET_TARGET"
+                combinedPercent = percent,
+                profitProtectionLatched =
+                    latchedRecoveryReason == "BASKET_TARGET" ||
+                        latchedRecoveryReason == "TRAILING_FLOOR",
+                stopPercent = group.maxOf { it.basketStopPercent }
             )
             return
         }
-        if (isRecoveryBasket && combinedPercent >= recoveryTargetPercent &&
-            group.any { it.status == "OPEN" || it.status == "CLOSING" }
-        ) {
+
+        if (hasOpen && isRecoveryBasket && percent >= recoveryTargetPercent) {
             closeRiseFallBasketForRecovery(
                 allTwins, group, "RECOVERY_TARGET",
-                pending = false, combinedPercent = combinedPercent
+                pending = false, combinedPercent = percent
             )
             return
         }
-        if (!isRecoveryBasket && combinedPercent >= basketTargetPercent &&
-            group.any { it.status == "OPEN" || it.status == "CLOSING" }
-        ) {
+        if (hasOpen && !isRecoveryBasket && percent >= basketTargetPercent) {
             closeRiseFallBasketForRecovery(
                 allTwins, group, "BASKET_TARGET",
-                pending = false, combinedPercent = combinedPercent,
+                pending = false, combinedPercent = percent,
                 profitProtectionLatched = true
             )
             return
         }
-        // -50% per leg = basket -50% average.
-        // For 4 legs that is combined -200% of 1 stake.
-        // Close immediately. No new OB condition.
-        val basketLossCapPercent = recoveryLossCapPercent *
-            group.map { it.role }.distinct().size.coerceIn(1, 4)
-        if (combinedPercent <= basketLossCapPercent &&
-            group.any { it.status == "OPEN" || it.status == "CLOSING" }
-        ) {
+        if (hasOpen && percent <= mainLossCapPercent) {
             if (isRecoveryBasket) {
                 closeRiseFallBasketForRecovery(
                     allTwins, group, "RECOVERY_FAILED",
-                    pending = false, combinedPercent = combinedPercent
+                    pending = false, combinedPercent = percent
                 )
             } else {
                 closeRiseFallBasketForRecovery(
                     allTwins, group, "LOSS_CAP",
-                    pending = true, combinedPercent = combinedPercent
+                    pending = true, combinedPercent = percent
                 )
             }
             return
         }
+
         val oldPeak = group.maxOf { it.basketPeakPercent }
         val oldFloor = group.maxOf { it.basketStopPercent }
-        val peakPercent = maxOf(oldPeak, combinedPercent, 0.0)
-        // No profit-protection close before combined +104. The old
-        // peak +100 / floor +90 trailing close is replaced by the
-        // +104 basket target above.
-        val activated = peakPercent >= basketTargetPercent
-        val floorPercent = if (activated) basketTargetPercent else 0.0
+        val peakPercent = maxOf(oldPeak, percent, 0.0)
+        val floorPercent = if (isRecoveryBasket) {
+            when {
+                peakPercent >= 70.0 -> 60.0
+                peakPercent >= 60.0 -> 50.0
+                else -> 0.0
+            }
+        } else if (peakPercent >= 30.0) {
+            minOf(
+                80.0,
+                floor((peakPercent - 30.0) / 10.0) * 10.0 + 20.0
+            )
+        } else {
+            0.0
+        }
+        val activated = floorPercent > 0.0
         group.forEach { leg ->
-            leg.basketNetPercent = combinedPercent
+            leg.basketNetPercent = percent
             leg.basketPeakPercent = peakPercent
             leg.basketStopPercent = floorPercent
             leg.basketTrailingActivated = activated
             leg.basketFloorMissed = false
             leg.trailingActivated = activated
-            leg.trailingStopPercent = 0.0
+            leg.trailingStopPercent = floorPercent
             leg.trailingFloorMissed = false
         }
-        if (!activated || combinedPercent > floorPercent) {
+        if (!activated || percent > floorPercent) {
             if (floor(peakPercent) != floor(oldPeak) || floorPercent != oldFloor) {
                 savePositions()
             }
@@ -2681,38 +2722,31 @@ class DerivConnectionService : Service() {
         }
         // Floor reached. Never force a loss close if price gapped
         // through floor to below zero; wait profit above zero.
-        if (combinedPercent <= 0.0) {
-            group.forEach { leg ->
-                if (!leg.trailingClosePending) {
-                    leg.basketClosePending = false
-                    leg.basketCloseAtMarket = false
+        if (percent <= 0.0 || !hasOpen) {
+            if (percent <= 0.0) {
+                group.forEach { leg ->
+                    if (!leg.trailingClosePending) {
+                        leg.basketClosePending = false
+                        leg.basketCloseAtMarket = false
+                    }
                 }
+                savePositions()
             }
-            savePositions()
             return
         }
-        group.forEach { leg ->
-            leg.profitProtectionCloseLatched = true
-            leg.profitProtectionCloseKnown = true
-            if (leg.status == "CLOSED") {
-                leg.basketClosePending = false
-                leg.basketCloseAtMarket = false
-                return@forEach
-            }
-            leg.basketClosePending = true
-            leg.basketCloseAtMarket = true
-            if (leg.status == "OPEN" && leg.canSell && !leg.trailingClosePending) {
-                requestPositionClose(leg, 0.0)
-            }
-        }
-        savePositions()
+        closeRiseFallBasketForRecovery(
+            allTwins, group,
+            if (isRecoveryBasket) "RECOVERY_TRAILING_FLOOR" else "TRAILING_FLOOR",
+            pending = false, combinedPercent = percent,
+            profitProtectionLatched = !isRecoveryBasket,
+            stopPercent = floorPercent
+        )
     }
 
         private fun evaluateContractTrailingStop(position: Position) {
         if (position.status != "OPEN" || position.contractId <= 0L ||
             position.stake <= 0.0 || !position.stake.isFinite() ||
-            (position.trailingClosePending &&
-                !position.role.startsWith("RISE_FALL_"))) return
+            position.trailingClosePending) return
 
         val nowEpoch = System.currentTimeMillis() / 1000L
         val currentPercent = (position.profit / position.stake) * 100.0
@@ -3293,7 +3327,14 @@ if (currentPercent > position.trailingPeakPercent) {
     private fun executionDurationLabel(ob: OrderBlockState?): String {
         val seconds = ob?.firstDurationSeconds?.takeIf { it > 0L }
             ?: executionDurationSec
-        return "${seconds / 3600L}H"
+        return if (seconds % 3600L == 0L) {
+            "${seconds / 3600L}H"
+        } else {
+            String.format(
+                Locale.US, "%d:%02dH",
+                seconds / 3600L, (seconds % 3600L) / 60L
+            )
+        }
     }
 
     private fun formatDateTime(epochSec: Long): String =
@@ -3387,7 +3428,11 @@ if (currentPercent > position.trailingPeakPercent) {
             .maxOfOrNull { maxOf(it.closedAt, it.executionEpoch) } ?: 0L
     }
 
-    private fun m15ExecutionReady(ob: OrderBlockState, nowSec: Long): Boolean {
+    private fun m15ExecutionReady(
+        symbol: String,
+        ob: OrderBlockState,
+        nowSec: Long
+    ): Boolean {
         val closeBeyond = if (ob.direction == "RISE") {
             ob.m15ConfirmationClose > ob.entryObHigh
         } else {
@@ -3399,6 +3444,7 @@ if (currentPercent > position.trailingPeakPercent) {
             closeBeyond &&
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
+            momentumAbove50(symbol, ob.direction, nowSec) &&
             nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
     }
 
@@ -3496,7 +3542,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
     private fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
         ob.firstExecutionEpoch > 0L -> 6
-        m15ExecutionReady(ob, nowSec) && ob.execution1BlockReason.isBlank() -> 6
+        m15ExecutionReady(symbol, ob, nowSec) && ob.execution1BlockReason.isBlank() -> 6
         ob.m15ConfirmationEpoch > 0L -> 5
         hasValidM15OrderBlock(ob) -> 5
         ob.touched -> 4
@@ -3510,6 +3556,7 @@ if (currentPercent > position.trailingPeakPercent) {
         val lateTrailingBlockUntil =
             lateTrailingCloseBlockUntil(symbol, ob.direction, nowSec)
         val recoveryPendingSource = pendingRecoverySourceId(symbol, ob.direction)
+        val momentumPct = momentumPercent(symbol, ob.direction, nowSec)
         return when {
             ob.firstExecutionEpoch > 0L ->
                 "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
@@ -3518,8 +3565,10 @@ if (currentPercent > position.trailingPeakPercent) {
             recoveryCloseInProgress(symbol, ob.direction) &&
                 ob.m15ConfirmationEpoch > 0L ->
                 "6. EXECUTION: RECOVERY WAITING ORIGINAL BASKET TO CLOSE"
-            m15ExecutionReady(ob, nowSec) && guardReason.isBlank() ->
+            m15ExecutionReady(symbol, ob, nowSec) && guardReason.isBlank() ->
                 "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord, recoveryPendingSource.isNotBlank())}"
+            ob.m15ConfirmationEpoch > 0L && momentumPct <= 50.0 ->
+                "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
             ob.m15ConfirmationEpoch > 0L && guardReason.startsWith("WAITING") ->
                 "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · $guardReason"
             ob.m15ConfirmationEpoch > 0L && guardReason.isNotBlank() ->
@@ -3555,13 +3604,13 @@ if (currentPercent > position.trailingPeakPercent) {
         if (legs.any { it.profitProtectionCloseLatched }) return true
         if (legs.any { it.profitProtectionCloseKnown }) return false
         // Baskets closed before the latch existed: protection had
-        // activated, peak reached +100%, and net reversed to the floor.
+        // activated, peak reached +30%, and net reversed to the floor.
         val peak = legs.maxOfOrNull { it.basketPeakPercent } ?: 0.0
         val stop = legs.maxOfOrNull { it.basketStopPercent } ?: 0.0
         val net = legs.maxByOrNull { it.basketStopPercent }
             ?.basketNetPercent ?: 0.0
         return legs.any { it.basketTrailingActivated || it.trailingActivated } &&
-            peak >= 100.0 && stop > 0.0 && net > 0.0 && net <= stop + 0.5
+            peak >= 30.0 && stop > 0.0 && net > 0.0 && net <= stop + 0.5
     }
 
     // Risk rule: basket closed by trailing/profit protection after
@@ -3657,8 +3706,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
         // Pink is identified ONCE, on expiry of the mitigated 4H candle.
         // It is the latest opposing 1H candle inside that mitigated 4H
-        // candle, preferring one touching the 4H OB / FVG. Pink does not
-        // move and is not replaced by later candles.
+        // candle. Pink does not move and is not replaced by later candles.
         val closed = candles.sortedBy { it.epoch }
             .filter { it.epoch + 3600L <= nowSec }
         if (closed.isEmpty()) return false
@@ -3834,23 +3882,31 @@ if (currentPercent > position.trailingPeakPercent) {
             "${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
     }
 
-    // An execution already opened as 3 x 3% stays 3 x 3%. The
-    // 4 x 2.5% change applies to new executions only, so stake 4 is
-    // never added late to an old basket.
+    // New executions are 1 contract. An already executed legacy
+    // multi-stake setup keeps only its existing roles; no new
+    // legacy legs are added.
+    private fun existingRiseFallRoles(ob: OrderBlockState?): List<String> {
+        if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
+        return positions.values.filter {
+            it.originalId == ob.firstOriginalId &&
+                it.role.startsWith("RISE_FALL_")
+        }.map { it.role }.distinct().sorted()
+    }
+
     private fun isLegacyThreeStakeExecution(ob: OrderBlockState?): Boolean {
-        if (ob == null || ob.firstExecutionEpoch <= 0L ||
-            dailyCapital <= 0.0 || ob.firstStake <= 0.0
-        ) return false
-        val hasFourthStake = positions.values.any {
-            it.role == "RISE_FALL_4" && ob.firstOriginalId.isNotBlank() &&
-                it.originalId == ob.firstOriginalId
+        if (ob == null || ob.firstExecutionEpoch <= 0L || ob.recoveryExecution) {
+            return false
         }
-        return !hasFourthStake &&
-            ob.firstStake > dailyCapital * riseFallStakeFraction * 1.10
+        return existingRiseFallRoles(ob).size > 1 ||
+            (dailyCapital > 0.0 && ob.firstStake > dailyCapital * 0.011)
     }
 
     private fun riseFallRolesFor(ob: OrderBlockState): List<String> =
-        if (isLegacyThreeStakeExecution(ob)) legacyRiseFallRoles else riseFallRoles
+        if (ob.firstExecutionEpoch > 0L) {
+            existingRiseFallRoles(ob).ifEmpty { listOf("RISE_FALL_1") }
+        } else {
+            listOf("RISE_FALL_1")
+        }
 
     private fun riseFallExecutionLabel(
         ob: OrderBlockState?,
@@ -3858,9 +3914,10 @@ if (currentPercent > position.trailingPeakPercent) {
         recoveryPending: Boolean = false
     ): String = when {
         ob?.recoveryExecution == true || recoveryPending ->
-            "RECOVERY 4 x $riseFallWord 1.25%"
-        isLegacyThreeStakeExecution(ob) -> "3 x $riseFallWord 3%"
-        else -> "4 x $riseFallWord 2.5%"
+            "RECOVERY 1 x $riseFallWord 0.6%"
+        isLegacyThreeStakeExecution(ob) ->
+            "LEGACY ${existingRiseFallRoles(ob).size.coerceAtLeast(1)} x $riseFallWord"
+        else -> "1 x $riseFallWord 1%"
     }
 
     private fun missingRiseFallLegs(symbol: String, ob: OrderBlockState): Boolean {
@@ -3938,7 +3995,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     pinkExpiredAny = true
                     continue
                 }
-                if (m15ExecutionReady(ob, nowSec)) {
+                if (m15ExecutionReady(symbol, ob, nowSec)) {
                     val guardReason =
                         lateExecutionGuardBlockReason(symbol, ob, quote, nowSec)
                     if (latchLateExecutionGuardBlock(ob, guardReason, quote)) {
@@ -4334,6 +4391,58 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             .sortedBy { it.epoch }
     }
+
+    private fun aggregateH2(h1: List<DerivApiClient.Candle>): List<DerivApiClient.Candle> {
+        return h1.sortedBy { it.epoch }
+            .groupBy { it.epoch / 7200L }
+            .values
+            .filter { it.size == 2 }
+            .map { bucket ->
+                DerivApiClient.Candle(
+                    epoch = bucket.first().epoch,
+                    open = bucket.first().open,
+                    high = bucket.maxOf { it.high },
+                    low = bucket.minOf { it.low },
+                    close = bucket.last().close
+                )
+            }
+            .sortedBy { it.epoch }
+    }
+
+    // Momentum count: last 20 completed 2H candles. A momentum
+    // candle has body at least 50% of its range. Directional
+    // momentum percent must be more than 50% to operate.
+    fun momentumPercent(
+        symbol: String,
+        direction: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L
+    ): Double {
+        val closedH2 = aggregateH2(
+            candlesByIndex[symbol].orEmpty()
+                .filter { it.epoch + 3600L <= nowSec }
+        ).takeLast(momentumCandleCount)
+        if (closedH2.size < momentumCandleCount) return 0.0
+        var bullish = 0
+        var bearish = 0
+        closedH2.forEach { candle ->
+            val range = candle.high - candle.low
+            val body = kotlin.math.abs(candle.close - candle.open)
+            if (range > 0.0 && body >= range * 0.50) {
+                if (candle.close > candle.open) bullish++
+                else if (candle.close < candle.open) bearish++
+            }
+        }
+        val total = bullish + bearish
+        if (total <= 0) return 0.0
+        val directional = if (direction == "RISE") bullish else bearish
+        return directional.toDouble() / total.toDouble() * 100.0
+    }
+
+    fun momentumAbove50(
+        symbol: String,
+        direction: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L
+    ): Boolean = momentumPercent(symbol, direction, nowSec) > 50.0
 
     // Current step-1 structure. Computed from the latest closed H1
     // candles only, never from the time an old OB was identified.
@@ -5485,7 +5594,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     pinkExpiredAny = true
                     continue
                 }
-                if (m15ExecutionReady(ob, nowSec) &&
+                if (m15ExecutionReady(symbol, ob, nowSec) &&
                     lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank() &&
                     lateTrailingCloseBlockUntil(symbol, ob.direction, nowSec) <= nowSec &&
                     !recoveryCloseInProgress(symbol, ob.direction)
@@ -5519,10 +5628,11 @@ if (currentPercent > position.trailingPeakPercent) {
         if (!autoTradingEnabled || !accountConnected || quote <= 0.0) return
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
         val nowSec = System.currentTimeMillis() / 1000L
+        expirePendingRecoveries(symbol, nowSec)
         activeList.forEach { syncExecutionState(it) }
 
         var guardStateChanged = false
-        activeList.filter { m15ExecutionReady(it, nowSec) }.forEach { ob ->
+        activeList.filter { m15ExecutionReady(symbol, it, nowSec) }.forEach { ob ->
             val guardReason =
                 lateExecutionGuardBlockReason(symbol, ob, quote, nowSec)
             if (latchLateExecutionGuardBlock(ob, guardReason, quote)) {
@@ -5534,19 +5644,17 @@ if (currentPercent > position.trailingPeakPercent) {
             saveOrderBlockState(symbol)
         }
 
-        // RISE/FALL ONLY: every ready building executes. No limit on
-        // number of trades or buildings, and running trades on the
-        // index do not block a new building. Only exception: late
-        // trailing close >8H blocks new same-direction execution
-        // until that basket's original expiry. Completing missing
-        // legs of an already executed basket is not blocked. A new
-        // same-direction setup also waits while the original basket
-        // is closing for recovery, then executes at recovery size.
+        // RISE/FALL ONLY: every ready building executes 1 contract.
+        // Extreme and Regular independent. Momentum >50% is inside
+        // m15ExecutionReady. Late trailing close >8H blocks new
+        // same-direction execution until original expiry. A fresh
+        // setup either direction waits while original is closing
+        // for recovery, then executes recovery 0.6% to original expiry.
         val recoveryClosingDirections = listOf("RISE", "FALL")
             .filter { recoveryCloseInProgress(symbol, it) }.toSet()
         val readyCandidates = activeList.filter { ob ->
             setupMatchesCurrentStructure(symbol, ob) &&
-                ((m15ExecutionReady(ob, nowSec) &&
+                ((m15ExecutionReady(symbol, ob, nowSec) &&
                     (ob.firstExecutionEpoch > 0L ||
                         ob.direction !in recoveryClosingDirections) &&
                     lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank() &&
@@ -5609,12 +5717,25 @@ if (currentPercent > position.trailingPeakPercent) {
                 (stake * neededRoles.size) + reservedStake()
             ) return
 
-            val remainingDuration = if (ob.firstExecutionEpoch > 0L) {
-                firstExpiryEpoch(ob) - nowSec
+            val recoveryExpiryEpoch = if (recoverySourceId.isNotBlank()) {
+                recoverySourceExpiryEpoch(recoverySourceId)
             } else {
-                executionDurationSec
+                0L
             }
-            if (remainingDuration <= 0L) continue
+            val remainingDuration = when {
+                ob.firstExecutionEpoch > 0L -> firstExpiryEpoch(ob) - nowSec
+                recoveryExpiryEpoch > 0L -> recoveryExpiryEpoch - nowSec
+                else -> executionDurationSec
+            }
+            if (remainingDuration <= 0L) {
+                if (recoverySourceId.isNotBlank()) {
+                    positions.values
+                        .filter { it.originalId == recoverySourceId }
+                        .forEach { it.recoveryPending = false }
+                    savePositions()
+                }
+                continue
+            }
 
             val originalId = ob.firstOriginalId.ifBlank {
                 "SMC-M15-$today-$symbol-${UUID.randomUUID()}"
@@ -5632,7 +5753,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 )
             }
             val auditStage1 =
-                "1. MARKET STRUCTURE: 4H $dirWord · H4 ${ob.h4Structure}"
+                "1. MARKET STRUCTURE: 4H $dirWord · H4 ${ob.h4Structure} · " +
+                    "MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(symbol, ob.direction, nowSec))}% >50%"
             val auditStage2 =
                 "2. EXTREME 4H ORDER BLOCK: $dirWord OB ${ob.low}-${ob.high} " +
                     "(${ts(ob.originEpoch)}) · IDENTIFIED (${ts(ob.identifiedEpoch)}) · " +
@@ -5648,16 +5770,16 @@ if (currentPercent > position.trailingPeakPercent) {
                     "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)})"
 
             val stakePercentText = when {
-                isRecoveryExecution -> "1.25%"
-                isLegacyThreeStakeExecution(ob) -> "3%"
-                else -> "2.5%"
+                isRecoveryExecution -> "0.6%"
+                isLegacyThreeStakeExecution(ob) -> "LEGACY"
+                else -> "1%"
             }
 
             fun protectionText(role: String): String =
                 if (isRecoveryExecution) {
-                    "RECOVERY COMBINED ${roles.size} STAKES: CLOSE AT +100% OF 1 RECOVERY STAKE · LOSS CAP -50% PER LEG · ONE RECOVERY ONLY"
+                    "RECOVERY TRAILING: PEAK +60% PROTECTS +50% · +70% PROTECTS +60% · CLOSE +80% · LOSS -40% · EXPIRY = ORIGINAL EXPIRY · ONE RECOVERY ONLY"
                 } else {
-                    "COMBINED ${roles.size} STAKES: CLOSE AT +104% OF 1 STAKE, AVERAGE +26% EACH, TO BANK +100% AFTER CLOSING"
+                    "TRAILING: PEAK +30% PROTECTS +20% · EACH +10% PEAK RAISES FLOOR +10% · CLOSE +92% · LOSS -40%"
                 }
 
             fun submitLeg(role: String): Boolean {
@@ -5682,9 +5804,9 @@ if (currentPercent > position.trailingPeakPercent) {
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
                     engineType = if (isRecoveryExecution) {
-                        "RECOVERY_24H_STAKE_$stakeNo"
+                        "MOMENTUM_2H_RECOVERY_0_6PCT"
                     } else {
-                        "RISE_FALL_ONLY_24H_STAKE_$stakeNo"
+                        "MOMENTUM_2H_1PCT"
                     },
                     setupKey = setupKey,
                     durationSecondsOverride = remainingDuration
@@ -5731,8 +5853,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.firstEntryPrice = quote
                 ob.firstOriginalId = originalId
                 ob.firstStake = stake
-                ob.firstDurationSeconds = executionDurationSec
-                ob.firstExpiryEpoch = nowSec + executionDurationSec
+                ob.firstDurationSeconds = remainingDuration
+                ob.firstExpiryEpoch = nowSec + remainingDuration
             } else if (ob.firstOriginalId.isBlank()) {
                 ob.firstOriginalId = originalId
             }
