@@ -2155,7 +2155,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · MOMENTUM >50% · 1H PINK + 1H CHoCH · RISE/FALL ONLY · 1 x 1% · 24H · TRAILING +30→+20 EACH +10→+10 CLOSE +92 · LOSS -40 · RECOVERY 1 x 0.6% EITHER DIRECTION TO ORIGINAL EXPIRY"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · MOMENTUM >50% · 1H PINK + 1H CHoCH · RISE/FALL ONLY · 1 x 1% · 2H · TRAILING +30→+20 EACH +10→+10 CLOSE +92 · LOSS -40 · RECOVERY 1 x 0.6% EITHER DIRECTION TO ORIGINAL EXPIRY"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -3163,7 +3163,7 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 1 x Rise/Fall 1% · 24H · Loss -40% then one recovery either direction 1 x 0.6% to original expiry") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution 1 x Rise/Fall 1% · 2H · Loss -40% then one recovery either direction 1 x 0.6% to original expiry") {})
 sCard.addView(settingRow("Profit Protection", "Main trailing peak +30% protects +20%, each +10% peak raises floor +10%, close +92% · Recovery peak +60% protects +50%, +70% protects +60%, close +80%") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
