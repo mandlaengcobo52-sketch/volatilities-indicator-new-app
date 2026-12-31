@@ -172,7 +172,7 @@ class DerivConnectionService : Service() {
     val orderBlockPool get() = activeOrderBlocksByIndex
     private val activeSetupWindowSec = 30L * 24L * 3600L
     private val h1ObWindowSec = 8L * 3600L
-    private val executionDurationSec = 24L * 3600L
+    private val executionDurationSec = 2L * 3600L
     private val lateTrailingCloseWindowSec = 8L * 3600L
     private val riseFallStakeFraction = 0.01
     private val recoveryStakeFraction = 0.006
@@ -275,11 +275,11 @@ class DerivConnectionService : Service() {
     //    moves more than one pink height beyond pink without execution,
     //    cancel that setup and search for the next OB.
     // 6) Execution: 1 RISE/FALL contract at 1% of daily capital,
-    //    24 hours. Trailing: peak +30% protects +20%, each +10%
+    //    2 hours. Trailing: peak +30% protects +20%, each +10%
     //    peak raises floor +10%, close at +92%. Loss close -40%.
     //    Recovery: one fresh qualified setup, either direction,
     //    1 contract at 0.6% of daily capital, expiry = original
-    //    expiry (remainder of original 24H). Recovery trailing:
+    //    expiry (remainder of original 2H). Recovery trailing:
     //    peak +60% protects +50%, +70% protects +60%, close +80%,
     //    loss close -40%, no second recovery.
     // 7) Profit protection is the trailing floor above.
@@ -3054,28 +3054,22 @@ if (currentPercent > position.trailingPeakPercent) {
         clearFvgBalanceEpisode(ob)
     }
 
-    // The FVG must come from the same displacement candles as the OB.
-    // fvgEpoch is the middle FVG candle; it must be the OB candle itself
-    // or within two H1 candles of the OB origin candle.
-    private fun fvgMatchesObCandles(ob: OrderBlockState): Boolean {
-        if (ob.originEpoch <= 0L || ob.fvgEpoch <= 0L) return false
-        val diff = if (ob.fvgEpoch >= ob.originEpoch) {
-            ob.fvgEpoch - ob.originEpoch
-        } else {
-            ob.originEpoch - ob.fvgEpoch
-        }
-        return diff <= 2L * 14400L
-    }
-
-    // An OB qualifies only with a real FVG: width at least 10% of the
-    // OB height, overlapping the OB, formed beside the OB candle.
+    // An OB qualifies only with a real FVG from its displacement leg:
+    // width at least 10% of the OB height. The FVG does not need to
+    // overlap the OB, and there is no limit on how many H4 candles
+    // after the OB it forms, provided it is in that displacement leg.
+    // It must not be completely on the wrong side of the OB.
     private fun hasQualifiedFvg(ob: OrderBlockState): Boolean {
         val obHeight = ob.high - ob.low
         val fvgHeight = ob.fvgHigh - ob.fvgLow
+        val correctSide = if (ob.direction == "RISE") {
+            ob.fvgHigh >= ob.low
+        } else {
+            ob.fvgLow <= ob.high
+        }
         return obHeight > 0.0 && ob.fvgLow > 0.0 && fvgHeight > 0.0 &&
             fvgHeight + 0.000000001 >= obHeight * 0.10 &&
-            ob.fvgLow <= ob.high && ob.fvgHigh >= ob.low &&
-            fvgMatchesObCandles(ob)
+            correctSide
     }
 
     // Displacement proof from the H1 candles themselves, not from stored
@@ -3521,7 +3515,7 @@ if (currentPercent > position.trailingPeakPercent) {
     }
 
     // A permanent guard failure blocks this CHoCH. It must wait for a
-    // fresh completed 1H tap + close beyond pink instead of executing
+    // fresh completed 2H tap + close beyond pink instead of executing
     // later if price merely returns inside the limit.
     private fun latchLateExecutionGuardBlock(
         ob: OrderBlockState,
@@ -3727,7 +3721,7 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.entryObIdentifiedEpoch.takeIf { it > 0L } ?: h1End
         }
 
-        // Step 5: the SAME completed 1H candle must tap pink and
+        // Step 5: the SAME completed 2H candle must tap pink and
         // close beyond pink, with directional body at least 50% of
         // candle range. No pink-height percentage band.
         var confirmation: DerivApiClient.Candle? = null
@@ -4484,10 +4478,11 @@ if (currentPercent > position.trailingPeakPercent) {
         return directionMatchesCurrentStructure(symbol, ob.direction)
     }
 
-    // FVG from the displacement that produced the OB. It must overlap or
-    // touch the OB, be at least 10% of the OB width, and its middle candle
-    // must match the OB origin/displacement candles. An overlapping FVG
-    // from another day does not qualify.
+    // FVG from the displacement leg that produced the OB, up to the
+    // candle that breaks the swing. It must be at least 10% of the OB
+    // width. It does not need to overlap the OB, and there is no limit
+    // on how many H4 candles after the OB it forms within that leg.
+    // A gap completely on the wrong side of the OB does not qualify.
     private fun findDisplacementFvg(
         direction: String,
         closed: List<DerivApiClient.Candle>,
@@ -4505,7 +4500,7 @@ if (currentPercent > position.trailingPeakPercent) {
         // Displacement only: FVG middle candle is after the extreme OB
         // candle, in the leg that breaks structure.
         val start = maxOf(sweepIndex, originIndex + 1, 1)
-        val end = minOf(breakIndex, closed.lastIndex - 1, originIndex + 2)
+        val end = minOf(breakIndex, closed.lastIndex - 1)
         if (end < start) return null
         for (i in start..end) {
             val prev = closed[i - 1]
@@ -4525,7 +4520,8 @@ if (currentPercent > position.trailingPeakPercent) {
             val fvgLow = zone.first
             val fvgHigh = zone.second
             if (fvgHigh - fvgLow < minWidth) continue
-            if (fvgLow > obHigh || fvgHigh < obLow) continue
+            if (direction == "RISE" && fvgHigh < obLow) continue
+            if (direction == "FALL" && fvgLow > obHigh) continue
             val distance = when {
                 fvgHigh < obLow -> obLow - fvgHigh
                 fvgLow > obHigh -> fvgLow - obHigh
@@ -5042,20 +5038,27 @@ if (currentPercent > position.trailingPeakPercent) {
 
             // Important thing is to get an OB on both sides. If the
             // 96H sweep + CHoCH route produced nothing for a direction,
-            // take the range-extreme opposing 4H candle for that side:
-            // local swing extreme + displacement FVG beside it, and not
-            // closed through after formation. No sweep/CHoCH gate here;
-            // mitigation, pink and 1H CHoCH still gate execution.
+            // take the latest swing-extreme opposing 4H candle for that
+            // side: local swing extreme + displacement FVG in its leg,
+            // and not closed through after formation. Never choose the
+            // farthest OB in history over a later ripe extreme. If the
+            // latest extreme is far from price, it stays. No
+            // sweep/CHoCH gate here; mitigation, pink and 1H CHoCH
+            // still gate execution. A preserved range-extreme OB from
+            // the old farthest selection does not block this search.
             for (direction in listOf("RISE", "FALL")) {
-                if (rebuiltObs.any {
-                        it.direction == direction && it.obType == "EXTREME"
-                    }
+                val existingExtreme = rebuiltObs.firstOrNull {
+                    it.direction == direction && it.obType == "EXTREME"
+                }
+                if (existingExtreme != null &&
+                    (!existingExtreme.marketStructure.contains("RANGE EXTREME") ||
+                        existingExtreme.touched ||
+                        existingExtreme.entryObLow > 0.0 ||
+                        existingExtreme.firstExecutionEpoch > 0L)
                 ) continue
                 val currentClose = closed.last().close
                 var best: OrderBlockState? = null
-                var bestExtreme = if (direction == "RISE") Double.MAX_VALUE else -Double.MAX_VALUE
-                val firstIndex = 2
-                for (j in firstIndex until closed.size - 2) {
+                for (j in closed.size - 3 downTo 2) {
                     val candidate = closed[j]
                     val opposing = if (direction == "FALL") {
                         candidate.close > candidate.open
@@ -5084,8 +5087,32 @@ if (currentPercent > position.trailingPeakPercent) {
                     if (existingCandidate != null &&
                         (existingCandidate.consumed || existingCandidate.invalidated)
                     ) continue
+                    // Displacement leg: from the OB until price, after
+                    // leaving the OB zone, first returns to it. The FVG
+                    // may form anywhere in that leg; no candle-count
+                    // formation limit.
+                    var leftObZone = false
+                    var legEnd = closed.lastIndex - 1
+                    for (idx in j + 1..closed.lastIndex) {
+                        val legCandle = closed[idx]
+                        if (direction == "RISE") {
+                            if (!leftObZone && legCandle.low > candidate.high) {
+                                leftObZone = true
+                            } else if (leftObZone && legCandle.low <= candidate.high) {
+                                legEnd = idx - 2
+                                break
+                            }
+                        } else {
+                            if (!leftObZone && legCandle.high < candidate.low) {
+                                leftObZone = true
+                            } else if (leftObZone && legCandle.high >= candidate.low) {
+                                legEnd = idx - 2
+                                break
+                            }
+                        }
+                    }
                     val fvg = findDisplacementFvg(
-                        direction, closed, j, j + 2,
+                        direction, closed, j, legEnd,
                         candidate.low, candidate.high, candidate.epoch
                     ) ?: continue
                     val identifiedEpoch = fvg.third + 14400L
@@ -5104,12 +5131,6 @@ if (currentPercent > position.trailingPeakPercent) {
                     }
                     if (closedThrough) continue
                     val extreme = if (direction == "RISE") candidate.low else candidate.high
-                    val better = if (direction == "RISE") {
-                        extreme < bestExtreme
-                    } else {
-                        extreme > bestExtreme
-                    }
-                    if (!better) continue
                     val expectedStructure = if (direction == "RISE") "BULLISH" else "BEARISH"
                     val created = OrderBlockState(
                         direction = direction,
@@ -5138,22 +5159,35 @@ if (currentPercent > position.trailingPeakPercent) {
                     refreshMitigationAndValidClose(created, closed, nowSec)
                     if (!isValidH1OrderBlock(created, nowSec)) continue
                     if (!hasFvgDisplacementProof(created, closed)) continue
+                    // Candidates are scanned latest first, so the first
+                    // valid one is the latest swing-extreme OB.
                     best = created
-                    bestExtreme = extreme
+                    break
                 }
-                if (best != null) {
-                    rebuiltObs.add(best)
+                val latestExtreme = best
+                if (latestExtreme != null &&
+                    (existingExtreme == null ||
+                        latestExtreme.originEpoch > existingExtreme.originEpoch)
+                ) {
+                    if (existingExtreme != null) {
+                        rebuiltObs.remove(existingExtreme)
+                        rebuiltSweeps.removeAll {
+                            it.direction == direction && it.obType == "EXTREME" &&
+                                it.sweepEpoch == existingExtreme.h1SweepEpoch
+                        }
+                    }
+                    rebuiltObs.add(latestExtreme)
                     rebuiltSweeps.add(
                         LiquiditySweepState(
                             direction = direction,
-                            level = best.h1SweepPrice,
-                            sweepEpoch = best.h1SweepEpoch,
-                            extremePrice = best.h1SweepPrice,
-                            chochPrice = best.h1ChochPrice,
-                            chochEpoch = best.h1ChochEpoch,
-                            status = orderBlockStageText(symbol, best, nowSec),
-                            mode = best.setupMode,
-                            obType = best.obType
+                            level = latestExtreme.h1SweepPrice,
+                            sweepEpoch = latestExtreme.h1SweepEpoch,
+                            extremePrice = latestExtreme.h1SweepPrice,
+                            chochPrice = latestExtreme.h1ChochPrice,
+                            chochEpoch = latestExtreme.h1ChochEpoch,
+                            status = orderBlockStageText(symbol, latestExtreme, nowSec),
+                            mode = latestExtreme.setupMode,
+                            obType = latestExtreme.obType
                         )
                     )
                 }
@@ -5163,8 +5197,10 @@ if (currentPercent > position.trailingPeakPercent) {
             // REGULAR 4H OB, independent from EXTREME on the same side:
             // latest decisional opposing 4H candle before displacement.
             // Displacement must start on the next 4H candle, leave a
-            // qualified FVG beside the OB, and close beyond the governing
-            // swing within six 4H candles. It must not close through the
+            // qualified FVG in its leg, and close beyond the governing
+            // swing within six 4H candles. The governing swing is the
+            // latest swing before the OB, with no previous-30-H4 limit.
+            // It must not close through the
             // OB after formation. Mitigation, pink and completed 1H
             // CHoCH then gate execution exactly as for EXTREME. Either
             // type may execute first; execution of one does not block
@@ -5210,9 +5246,9 @@ if (currentPercent > position.trailingPeakPercent) {
                         }
                     ) continue
                     val targetSwing = if (direction == "RISE") {
-                        swingHighs.lastOrNull { it.first in maxOf(1, j - 30) until j }
+                        swingHighs.lastOrNull { it.first in 1 until j }
                     } else {
-                        swingLows.lastOrNull { it.first in maxOf(1, j - 30) until j }
+                        swingLows.lastOrNull { it.first in 1 until j }
                     } ?: continue
                     val breakLimit = minOf(j + 6, closed.lastIndex)
                     val breakIndex = (j + 1..breakLimit).firstOrNull { idx ->
@@ -5231,7 +5267,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     }
                     if (failedBeforeBreak) continue
                     val fvg = findDisplacementFvg(
-                        direction, closed, j, minOf(breakIndex, j + 2),
+                        direction, closed, j, breakIndex,
                         candidate.low, candidate.high, candidate.epoch
                     ) ?: continue
                     val breakEpoch = closed[breakIndex].epoch
