@@ -2198,11 +2198,18 @@ render()
             stageLines.add(
                 "3. $obType 4H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED 4H EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND $obType 4H OB" else "WAITING"}" to s3
             )
-            if (ob != null && hasM15Ob(ob)) {
-                stageLines.add(
+            // Pink is stage 4 only, after Extreme or Regular OB
+            // mitigation (stage 3), before CHoCH (stage 5). Always
+            // show stage 4 so sequence never jumps 3 to 5.
+            stageLines.add(
+                if (ob != null && hasM15Ob(ob)) {
                     "4. 1H OB (PINK) [✓] PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} IDENTIFIED @ ${formatDateTime(ob.entryObIdentifiedEpoch)}" to true
-                )
-            }
+                } else if (ob != null && obMitigated(ob)) {
+                    "4. 1H OB (PINK) [ ] WAITING MITIGATED 4H EXPIRY ${formatDateTime(h1TouchEnd(ob))}" to false
+                } else {
+                    "4. 1H OB (PINK) [ ] WAITING $obType 4H OB MITIGATION FIRST" to false
+                }
+            )
             stageLines.add(
                 "5. 1H CHoCH TAP PINK + CLOSE BEYOND PINK [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "${if (ob.entrySweepEpoch > 0L) "SWEEP ${formatPrice(symbol, ob.entrySweepExtreme)} THROUGH ${formatPrice(symbol, ob.entrySweepPrice)} @ ${formatDateTime(ob.entrySweepEpoch)} · " else "NO SWEEP REQUIRED · "}CHoCH COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)} · TARGET ${if (ob.liquidityTargetPrice > 0.0) formatPrice(symbol, ob.liquidityTargetPrice) else "NONE"}" else if (s4) "NOT COMPLETED · WAITING TAP PINK + COMPLETED 1H CLOSE BEYOND PINK" else "WAITING"}" to s5
             )
@@ -2587,7 +2594,11 @@ render()
                 val h1End = if (ob.touched && ob.touchedEpoch > 0L) {
                     (ob.touchedEpoch / 14400L) * 14400L + 14400L
                 } else 0L
-                ob.touched && h1End > 0L && !ob.h1ObRearmRequired &&
+                // Pink on chart only after that same Extreme or
+                // Regular OB is mitigated and mitigated 4H expired.
+                ob.touched && ob.touchedEpoch >= ob.identifiedEpoch + 14400L &&
+                    h1End > 0L && h1End <= System.currentTimeMillis() / 1000L &&
+                    !ob.h1ObRearmRequired &&
                     ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
                     ob.entryObEpoch >= h1End - 14400L && ob.entryObEpoch < h1End &&
                     ob.entryObIdentifiedEpoch == h1End
