@@ -3276,8 +3276,8 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction only, no momentum → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Tap pink + completed 1H close beyond pink, execute after that candle closes within 2H, pink height no value (sweep recorded, not required) → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
-sCard.addView(settingRow("Profit Protection", "Each Ends Outside leg independent · Bullish triggers at upper barrier, bearish at lower barrier · Protects 10% reversal from trigger (trigger +60% protects +50%) · Grows and protects with +10% (grow +70% protects +60%, grow +80% protects +70%) · Other leg not controlled") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction only, no momentum → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Tap pink + completed 1H close beyond pink, execute after that candle closes within 2H, pink height no value (sweep recorded, not required) → 6 Execution Ends Basket simultaneous · Main Ends Outside 3% + Ends Between 2% + Small opposite Ends Outside 1% = 6% · 12H · Fixed barriers") {})
+sCard.addView(settingRow("Profit Protection", "Basket trailing · Arms only after price reaches main near barrier AND combined reaches +10% on total 6% stake · Barrier touch while combined negative does not arm or close · Floor = combined peak -10% · All 3 legs close together at floor while combined positive") {})
 sCard.addView(settingRow("Market feed", if (isMarketFeedLive()) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
