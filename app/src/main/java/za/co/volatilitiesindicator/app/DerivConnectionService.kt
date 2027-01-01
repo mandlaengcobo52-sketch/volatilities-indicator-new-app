@@ -306,10 +306,7 @@ class DerivConnectionService : Service() {
     //    price reaches its upper barrier, bearish when price
     //    reaches its lower barrier. It then protects a 10%
     //    reversal from its triggering profit (trigger +60%
-    //    protects +50%) and also grows and protects with +10%:
-    //    each further +10% growth raises the floor +10%
-    //    (grow +70% protects +60%, grow +80% protects +70%).
-    //    The other leg is not controlled by the
+    //    protects +50%). The other leg is not controlled by the
     //    other leg. Stage 3 other-side mitigation still closes
     //    all open trades on the index. Legacy contracts already
     //    running keep their old rules until they finish.
@@ -395,7 +392,18 @@ class DerivConnectionService : Service() {
         var secondTouchStake: Double = 0.0,
         var secondRiseFallStake: Double = 0.0,
         var secondDurationSeconds: Long = 0L,
-        var secondExpiryEpoch: Long = 0L
+        var secondExpiryEpoch: Long = 0L,
+        var dealingRangeLow: Double = 0.0,
+        var dealingRangeHigh: Double = 0.0,
+        var equilibriumPrice: Double = 0.0,
+        var premiumDiscountOk: Boolean = true,
+        var entrySweepPrice: Double = 0.0,
+        var entrySweepEpoch: Long = 0L,
+        var entrySweepExtreme: Double = 0.0,
+        var breakerBlock: Boolean = false,
+        var breakerEpoch: Long = 0L,
+        var breakerOriginalDirection: String = "",
+        var liquidityTargetPrice: Double = 0.0
     )
 
     data class LiquiditySweepState(
@@ -484,7 +492,9 @@ class DerivConnectionService : Service() {
         var endsOutsideLowOffset: Double = 0.0,
         var endsOutsideTriggerPrice: Double = 0.0,
         var endsOutsideTriggerPercent: Double = 0.0,
-        var endsOutsideTriggerReached: Boolean = false
+        var endsOutsideTriggerReached: Boolean = false,
+        var liquidityTargetPrice: Double = 0.0,
+        var liquidityTargetReached: Boolean = false
     )
     fun getPlatformUserId(): String = activePlatformUserId
 
@@ -728,7 +738,6 @@ class DerivConnectionService : Service() {
                 marketFeedConnected = true
                 lastMarketDataWallMs = System.currentTimeMillis()
                 checkIntraHourOrderBlockTouch(symbol, quote, epoch)
-                evaluateFixedEndsOutsideTick(symbol, quote)
                 if (accountConnected && autoTradingEnabled) {
                     evaluateOriginalEntries(symbol, quote)
                 }
@@ -1240,12 +1249,6 @@ class DerivConnectionService : Service() {
                             .put("can_sell", p.canSell)
                             .put("contract_type", p.contractType)
                             .put("duration_seconds", p.durationSeconds)
-                            .put("ends_outside_entry_spot", p.endsOutsideEntrySpot)
-                            .put("ends_outside_high_offset", p.endsOutsideHighOffset)
-                            .put("ends_outside_low_offset", p.endsOutsideLowOffset)
-                            .put("ends_outside_trigger_price", p.endsOutsideTriggerPrice)
-                            .put("ends_outside_trigger_percent", p.endsOutsideTriggerPercent)
-                            .put("ends_outside_trigger_reached", p.endsOutsideTriggerReached)
                             .put("trailing_activated", p.trailingActivated)
                             .put("trailing_peak_percent", p.trailingPeakPercent)
                             .put("trailing_stop_percent", p.trailingStopPercent)
@@ -3059,12 +3062,13 @@ class DerivConnectionService : Service() {
 
             // Fixed Ends Outside trailing, each leg independent:
     // bullish triggers at its upper barrier, bearish at its
-    // lower barrier. From the triggering profit it protects a
-    // 10% reversal (trigger +60% protects +50%) and also
-    // grows and protects with +10%: each further +10% growth
-    // from the trigger raises the protected floor +10%
-    // (grow +70% protects +60%, grow +80% protects +70%).
+    // lower barrier. Stepped floor: trigger +60% protects
+    // +50%, grow +70% protects +60%, grow +80% protects +70%.
+    // Directional leg also closes alone when opposite
+    // liquidity target is reached in profit.
     // Closing this leg never closes the other leg.
+    private fun steppedFloorPercent(peakPercent: Double): Double =
+        kotlin.math.floor((peakPercent - 10.0) / 10.0) * 10.0
     private fun evaluateFixedEndsOutsideTrailing(
         position: Position,
         quote: Double
@@ -3078,6 +3082,33 @@ class DerivConnectionService : Service() {
         if (position.basketClosePending) {
             if (position.canSell) requestPositionClose(position, 0.0)
             return
+        }
+        // Opposite liquidity target: directional leg only.
+        if (position.liquidityTargetPrice > 0.0 && quote > 0.0) {
+            val targetReachedNow =
+                if (position.direction == "FALL") {
+                    quote <= position.liquidityTargetPrice
+                } else {
+                    quote >= position.liquidityTargetPrice
+                }
+            if (targetReachedNow) position.liquidityTargetReached = true
+        }
+        if (position.liquidityTargetReached && currentPercent > 0.0) {
+            val nowEpoch = System.currentTimeMillis() / 1000L
+            if (position.openedAtEpoch <= 0L ||
+                nowEpoch - position.openedAtEpoch >= 60L
+            ) {
+                position.basketClosePending = true
+                position.basketCloseAtMarket = true
+                position.profitProtectionCloseLatched = true
+                position.profitProtectionCloseKnown = true
+                if (position.canSell) {
+                    requestPositionClose(position, 0.0)
+                } else {
+                    savePositions()
+                }
+                return
+            }
         }
         if (!position.trailingActivated) {
             if (currentPercent > position.trailingPeakPercent) {
@@ -3112,35 +3143,16 @@ class DerivConnectionService : Service() {
             position.trailingActivated = true
             position.endsOutsideTriggerPercent = currentPercent
             position.trailingPeakPercent = currentPercent
-            position.trailingStopPercent = currentPercent - 10.0
+            position.trailingStopPercent =
+                steppedFloorPercent(currentPercent)
             position.trailingFloorMissed = false
             savePositions()
             return
         }
-        if (position.endsOutsideTriggerPercent == 0.0 &&
-            position.trailingStopPercent != 0.0
-        ) {
-            // Activated before trigger percent was saved:
-            // keep the existing floor as the current step.
-            position.endsOutsideTriggerPercent =
-                position.trailingStopPercent + 10.0
-        }
         if (currentPercent > position.trailingPeakPercent) {
             position.trailingPeakPercent = currentPercent
-        }
-        // Grow and protect with +10% steps from the trigger:
-        // trigger +60% -> floor +50%; peak +70% -> floor +60%;
-        // peak +80% -> floor +70%. Floor never moves down.
-        val triggerPercent = position.endsOutsideTriggerPercent
-        if (triggerPercent != 0.0) {
-            val growthSteps = kotlin.math.floor(
-                (position.trailingPeakPercent - triggerPercent) / 10.0
-            ).toInt().coerceAtLeast(0)
-            val steppedFloor = triggerPercent - 10.0 + growthSteps * 10.0
-            if (steppedFloor > position.trailingStopPercent) {
-                position.trailingStopPercent = steppedFloor
-                savePositions()
-            }
+            position.trailingStopPercent =
+                steppedFloorPercent(currentPercent)
         }
         position.basketPeakPercent = maxOf(
             position.basketPeakPercent, position.trailingPeakPercent
@@ -3165,8 +3177,9 @@ class DerivConnectionService : Service() {
         if (quote <= 0.0) return
         positions.values.filter {
             it.symbol == symbol && isFixedEndsOutsidePosition(it) &&
-                it.status == "OPEN" && !it.trailingActivated &&
-                it.peakProfitRecorded
+                it.status == "OPEN" &&
+                (it.liquidityTargetPrice > 0.0 ||
+                    (!it.trailingActivated && it.peakProfitRecorded))
         }.forEach { evaluateFixedEndsOutsideTrailing(it, quote) }
     }
 
@@ -3542,6 +3555,86 @@ if (currentPercent > position.trailingPeakPercent) {
             correctSide
     }
 
+    // Premium/discount of the dealing range that produced the
+    // OB: range from OB origin/sweep to identification.
+    // Bullish zone midpoint must be at/below equilibrium
+    // (discount); bearish at/above equilibrium (premium).
+    // Breaker range is set at flip time and not overwritten.
+    private fun refreshPremiumDiscount(
+        ob: OrderBlockState,
+        h4Candles: List<DerivApiClient.Candle>
+    ): Boolean {
+        if (ob.breakerBlock && ob.equilibriumPrice > 0.0) return false
+        val startEpoch = minOf(
+            ob.originEpoch,
+            ob.h1SweepEpoch.takeIf { it > 0L } ?: ob.originEpoch
+        )
+        val window = h4Candles.filter {
+            it.epoch in startEpoch..ob.identifiedEpoch
+        }
+        if (window.isEmpty()) return false
+        val rangeLow = window.minOf { it.low }
+        val rangeHigh = window.maxOf { it.high }
+        if (rangeHigh <= rangeLow) return false
+        val equilibrium = (rangeLow + rangeHigh) / 2.0
+        val zoneMid = (ob.low + ob.high) / 2.0
+        val ok = if (ob.direction == "RISE") {
+            zoneMid <= equilibrium
+        } else {
+            zoneMid >= equilibrium
+        }
+        val changed = ob.dealingRangeLow != rangeLow ||
+            ob.dealingRangeHigh != rangeHigh ||
+            ob.equilibriumPrice != equilibrium ||
+            ob.premiumDiscountOk != ok
+        ob.dealingRangeLow = rangeLow
+        ob.dealingRangeHigh = rangeHigh
+        ob.equilibriumPrice = equilibrium
+        ob.premiumDiscountOk = ok
+        return changed
+    }
+
+    private fun premiumDiscountLabel(ob: OrderBlockState): String =
+        if (ob.direction == "RISE") {
+            if (ob.premiumDiscountOk) "DISCOUNT" else "PREMIUM · BLOCKED"
+        } else {
+            if (ob.premiumDiscountOk) "PREMIUM" else "DISCOUNT · BLOCKED"
+        }
+
+    // Opposite liquidity target: nearest untaken 4H swing high
+    // above price for bullish qualification, nearest swing low
+    // below price for bearish. Falls back to dealing-range edge.
+    private fun oppositeLiquidityTarget(
+        symbol: String,
+        ob: OrderBlockState,
+        quote: Double
+    ): Double {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val closedH1 = candlesByIndex[symbol].orEmpty()
+            .sortedBy { it.epoch }
+            .filter { it.epoch + 3600L <= nowSec }
+        if (closedH1.isEmpty()) return 0.0
+        val closedH4 = aggregateH4(closedH1)
+        val (swingHighs, swingLows) = structuralSwings(closedH4, radius = 2)
+        return if (ob.direction == "RISE") {
+            val reference = maxOf(quote, ob.m15ConfirmationClose)
+            swingHighs.map { it.second }.filter { it > reference }
+                .minOrNull()
+                ?: ob.dealingRangeHigh.takeIf { it > reference }
+                ?: 0.0
+        } else {
+            val reference = minOf(
+                quote.takeIf { it > 0.0 } ?: Double.MAX_VALUE,
+                ob.m15ConfirmationClose.takeIf { it > 0.0 }
+                    ?: Double.MAX_VALUE
+            )
+            swingLows.map { it.second }.filter { it < reference }
+                .maxOrNull()
+                ?: ob.dealingRangeLow.takeIf { it > 0.0 && it < reference }
+                ?: 0.0
+        }
+    }
+
     // Displacement proof from the H1 candles themselves, not from stored
     // fields alone: the stored FVG must be the exact three-candle gap,
     // its middle candle must close in the setup direction, and that
@@ -3553,6 +3646,7 @@ if (currentPercent > position.trailingPeakPercent) {
         closedCandles: List<DerivApiClient.Candle>
     ): Boolean {
         if (ob.firstExecutionEpoch > 0L) return true
+        if (ob.breakerBlock) return true
         if (!hasQualifiedFvg(ob)) return false
         val earliestClosedEpoch = closedCandles.minOfOrNull { it.epoch } ?: return false
         if (ob.fvgEpoch < earliestClosedEpoch) return true
@@ -3624,9 +3718,12 @@ if (currentPercent > position.trailingPeakPercent) {
                         (ob.obType == "REGULAR" &&
                             ob.marketStructure.contains("REGULAR 4H"))))) &&
             ob.h4Structure == expectedStructure &&
-            (ob.firstExecutionEpoch > 0L || hasQualifiedFvg(ob)) &&
-            ob.h1SweepEpoch > 0L && ob.h1ChochEpoch > ob.h1SweepEpoch &&
-            ob.identifiedEpoch >= ob.h1ChochEpoch &&
+            (ob.firstExecutionEpoch > 0L || ob.breakerBlock ||
+                hasQualifiedFvg(ob)) &&
+            ((ob.breakerBlock && ob.breakerEpoch > 0L) ||
+                (ob.h1SweepEpoch > 0L &&
+                    ob.h1ChochEpoch > ob.h1SweepEpoch &&
+                    ob.identifiedEpoch >= ob.h1ChochEpoch)) &&
             ((ob.firstExecutionEpoch > 0L && nowSec <= firstExpiryEpoch(ob)) ||
                 ob.identifiedEpoch <= nowSec)
     }
@@ -3652,6 +3749,9 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.m15ObRearmRequired = false
         ob.m15ConfirmationEpoch = 0L
         ob.m15ConfirmationClose = 0.0
+        ob.entrySweepPrice = 0.0
+        ob.entrySweepEpoch = 0L
+        ob.entrySweepExtreme = 0.0
         ob.pinkRevisitConfirmationEpoch = 0L
         clearExecution1Block(ob)
     }
@@ -3909,6 +4009,9 @@ if (currentPercent > position.trailingPeakPercent) {
             closeBeyond &&
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
+            ob.premiumDiscountOk &&
+            ob.entrySweepEpoch > 0L &&
+            ob.entrySweepEpoch <= ob.m15ObTouchEpoch &&
             momentumAbove50(symbol, ob.direction, nowSec) &&
             nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
     }
@@ -4026,6 +4129,10 @@ if (currentPercent > position.trailingPeakPercent) {
                 "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
             m15ExecutionReady(symbol, ob, nowSec) && guardReason.isBlank() ->
                 "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
+            ob.m15ConfirmationEpoch > 0L && !ob.premiumDiscountOk ->
+                "6. EXECUTION: BLOCKED · $dirWord OB IN ${premiumDiscountLabel(ob)} OF DEALING RANGE · EQUILIBRIUM ${ob.equilibriumPrice} · ONLY ${if (ob.direction == "RISE") "DISCOUNT BUYS" else "PREMIUM SELLS"}"
+            ob.m15ConfirmationEpoch > 0L && ob.entrySweepEpoch <= 0L ->
+                "6. EXECUTION: BLOCKED · NO 1H LIQUIDITY SWEEP + RECLAIM BEFORE CHoCH"
             ob.m15ConfirmationEpoch > 0L && momentumPct <= 50.0 ->
                 "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
             ob.m15ConfirmationEpoch > 0L && guardReason.startsWith("WAITING") ->
@@ -4038,10 +4145,12 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ConfirmationEpoch > 0L ->
                 "5. 1H CHoCH: ${ob.obType} COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
             hasValidM15OrderBlock(ob) ->
-                "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
+                "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING 1H LIQUIDITY SWEEP + RECLAIM THEN COMPLETED 1H CLOSE BEYOND PINK"
             ob.touched ->
-                "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
-            else -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
+                "3. ${ob.obType} 4H ${if (ob.breakerBlock) "BREAKER RETEST" else "OB"} MITIGATED · WAITING MITIGATED 4H EXPIRY"
+            ob.breakerBlock ->
+                "3. ${ob.obType} 4H BREAKER BLOCK: WAITING RETEST OF FLIPPED ZONE ${ob.low}-${ob.high}"
+            else -> "3. ${ob.obType} 4H OB MITIGATION: WAITING · ${premiumDiscountLabel(ob)}"
         }
     }
 
@@ -4186,10 +4295,15 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.entryObIdentifiedEpoch.takeIf { it > 0L } ?: h1End
         }
 
-        // Step 5: the SAME completed 2H candle must tap pink and
-        // close beyond pink, with directional body at least 50% of
-        // candle range. No pink-height percentage band.
+        // Step 5: liquidity sweep first, then CHoCH. A completed
+        // 1H candle after the pink candle must wick through pink
+        // (below pink low for bullish, above pink high for
+        // bearish) and reclaim back inside pink, before or on
+        // the CHoCH candle. The CHoCH candle itself must tap
+        // pink and close beyond pink, directional body at
+        // least 50% of candle range.
         var confirmation: DerivApiClient.Candle? = null
+        var confirmationSweep: DerivApiClient.Candle? = null
         for (candle in closed) {
             if (candle.epoch < h1End) continue
             if (!candleTouchesZone(candle, chosenLow, chosenHigh)) continue
@@ -4208,7 +4322,21 @@ if (currentPercent > position.trailingPeakPercent) {
             if (range > 0.0 && directionalBody && closeBeyond &&
                 body >= range * 0.50
             ) {
-                confirmation = candle
+                val sweep = closed.lastOrNull { sweepCandle ->
+                    sweepCandle.epoch > chosenEpoch &&
+                        sweepCandle.epoch <= candle.epoch &&
+                        if (ob.direction == "RISE") {
+                            sweepCandle.low < chosenLow &&
+                                sweepCandle.close >= chosenLow
+                        } else {
+                            sweepCandle.high > chosenHigh &&
+                                sweepCandle.close <= chosenHigh
+                        }
+                }
+                if (sweep != null) {
+                    confirmation = candle
+                    confirmationSweep = sweep
+                }
             }
         }
         // An old CHoCH close only means wait for the next completed 1H
@@ -4219,6 +4347,7 @@ if (currentPercent > position.trailingPeakPercent) {
             nowSec > confirmation.epoch + 3600L + m15ExecutionGraceSec
         ) {
             confirmation = null
+            confirmationSweep = null
         }
         val confirmationEpoch = confirmation?.let { it.epoch + 3600L } ?: 0L
 
@@ -4235,6 +4364,10 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ObTouchPrice != (confirmation?.close ?: 0.0) ||
             ob.m15ConfirmationEpoch != confirmationEpoch ||
             ob.m15ConfirmationClose != (confirmation?.close ?: 0.0) ||
+            ob.entrySweepEpoch != (confirmationSweep?.epoch ?: 0L) ||
+            ob.entrySweepExtreme != (confirmationSweep?.let {
+                if (ob.direction == "RISE") it.low else it.high
+            } ?: 0.0) ||
             ob.pinkRevisitConfirmationEpoch != 0L ||
             ob.m15ExpiredIdentifiedEpoch != 0L ||
             (ob.execution1BlockReason.isNotBlank() && !preservedGuardBlock)
@@ -4250,6 +4383,13 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.m15ObRearmRequired = false
         ob.m15ConfirmationEpoch = confirmationEpoch
         ob.m15ConfirmationClose = confirmation?.close ?: 0.0
+        ob.entrySweepEpoch = confirmationSweep?.epoch ?: 0L
+        ob.entrySweepPrice = if (confirmationSweep != null) {
+            if (ob.direction == "RISE") chosenLow else chosenHigh
+        } else 0.0
+        ob.entrySweepExtreme = confirmationSweep?.let {
+            if (ob.direction == "RISE") it.low else it.high
+        } ?: 0.0
         ob.pinkRevisitConfirmationEpoch = 0L
         ob.m15ExpiredIdentifiedEpoch = 0L
         if (!preservedGuardBlock) {
@@ -5887,6 +6027,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 )
             }
 
+            rebuiltObs.forEach { refreshPremiumDiscount(it, closed) }
+
             val rebuiltKeys = rebuiltObs.map {
                 "${it.direction}|${it.obType}|${it.h1SweepEpoch}"
             }.toSet()
@@ -5902,20 +6044,100 @@ if (currentPercent > position.trailingPeakPercent) {
                 // an executed setup before Execution 1 expiry.
                 if (existing.firstExecutionEpoch > 0L) return@forEach
                 val dirWord = if (existing.direction == "RISE") "BULLISH" else "BEARISH"
-                val closedThrough = closed.any { candle ->
+                val failureCandle = closed.firstOrNull { candle ->
                     candle.epoch >= obMitigationStartEpoch(existing) &&
                         if (existing.direction == "RISE") candle.close < existing.low
                         else candle.close > existing.high
                 }
-                if (closedThrough) {
+                if (failureCandle != null) {
                     existing.invalidated = true
                     invalidatedSweepEpochs[
                         "$symbol|${existing.direction}|${existing.obType}"
                     ] = existing.h1SweepEpoch
+                    // Breaker block: a failed OB flips. The same
+                    // zone becomes the opposite-direction breaker
+                    // and must be retested, then pink + sweep +
+                    // CHoCH, before execution. One flip only: a
+                    // failed breaker is invalidated, not flipped
+                    // back.
+                    val breaker = if (!existing.breakerBlock) {
+                        val breakerDirection =
+                            if (existing.direction == "RISE") "FALL" else "RISE"
+                        val breakerWord =
+                            if (breakerDirection == "RISE") "BULLISH" else "BEARISH"
+                        val rangeLow = minOf(existing.low, failureCandle.low)
+                        val rangeHigh = maxOf(existing.high, failureCandle.high)
+                        val equilibrium = (rangeLow + rangeHigh) / 2.0
+                        val zoneMid = (existing.low + existing.high) / 2.0
+                        OrderBlockState(
+                            direction = breakerDirection,
+                            low = existing.low,
+                            high = existing.high,
+                            identifiedEpoch = failureCandle.epoch,
+                            originEpoch = existing.originEpoch,
+                            setupMode = "REVERSAL",
+                            marketStructure = "$breakerWord ${existing.obType} 4H BREAKER BLOCK (FAILED $dirWord OB FLIPPED · RETEST)",
+                            obType = existing.obType,
+                            h1SweepPrice = if (breakerDirection == "RISE") {
+                                existing.low
+                            } else {
+                                existing.high
+                            },
+                            h1SweepEpoch = failureCandle.epoch,
+                            h1ChochPrice = failureCandle.close,
+                            h1ChochEpoch = failureCandle.epoch,
+                            h1BosPrice = failureCandle.close,
+                            h1BosEpoch = failureCandle.epoch,
+                            h4Structure = breakerWord,
+                            h1Structure = breakerWord,
+                            fvgLow = existing.fvgLow,
+                            fvgHigh = existing.fvgHigh,
+                            fvgEpoch = existing.fvgEpoch,
+                            dealingRangeLow = rangeLow,
+                            dealingRangeHigh = rangeHigh,
+                            equilibriumPrice = equilibrium,
+                            premiumDiscountOk = if (breakerDirection == "RISE") {
+                                zoneMid <= equilibrium
+                            } else {
+                                zoneMid >= equilibrium
+                            },
+                            breakerBlock = true,
+                            breakerEpoch = failureCandle.epoch,
+                            breakerOriginalDirection = existing.direction
+                        )
+                    } else {
+                        null
+                    }
+                    if (breaker != null &&
+                        rebuiltObs.none {
+                            it.direction == breaker.direction &&
+                                it.obType == breaker.obType &&
+                                it.h1SweepEpoch == breaker.h1SweepEpoch
+                        }
+                    ) {
+                        rebuiltObs.add(breaker)
+                        rebuiltSweeps.add(
+                            LiquiditySweepState(
+                                direction = breaker.direction,
+                                level = breaker.h1SweepPrice,
+                                sweepEpoch = breaker.h1SweepEpoch,
+                                extremePrice = breaker.h1SweepPrice,
+                                chochPrice = breaker.h1ChochPrice,
+                                chochEpoch = breaker.h1ChochEpoch,
+                                status = orderBlockStageText(symbol, breaker, nowSec),
+                                mode = breaker.setupMode,
+                                obType = breaker.obType
+                            )
+                        )
+                    }
                     reportInvalidation(
                         symbol,
                         "$dirWord 4H OB ${existing.low}-${existing.high}",
-                        "4H candle closed through the order block"
+                        if (breaker != null) {
+                            "4H candle closed through the order block · zone flipped to ${if (breaker.direction == "RISE") "BULLISH" else "BEARISH"} ${existing.obType} BREAKER BLOCK · waiting retest"
+                        } else {
+                            "4H candle closed through the breaker block"
+                        }
                     )
                 }
             }
@@ -6021,6 +6243,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.h1ObRearmRequired = false
                 ob.m15ConfirmationEpoch = 0L
                 ob.m15ConfirmationClose = 0.0
+                ob.entrySweepPrice = 0.0
+                ob.entrySweepEpoch = 0L
+                ob.entrySweepExtreme = 0.0
                 ob.pinkRevisitConfirmationEpoch = 0L
                 clearExecution1Block(ob)
                 ob.m15ExpiredIdentifiedEpoch = 0L
@@ -6066,6 +6291,22 @@ if (currentPercent > position.trailingPeakPercent) {
                 }
             }
             val h1Candles = candlesByIndex[symbol].orEmpty()
+            if (h1Candles.isNotEmpty() &&
+                refreshPremiumDiscount(ob, aggregateH4(h1Candles))
+            ) {
+                anyStateChanged = true
+            }
+            if (ob.m15ConfirmationEpoch > 0L &&
+                ob.liquidityTargetPrice <= 0.0
+            ) {
+                val target = oppositeLiquidityTarget(
+                    symbol, ob, latestPrices[symbol] ?: 0.0
+                )
+                if (target > 0.0) {
+                    ob.liquidityTargetPrice = target
+                    anyStateChanged = true
+                }
+            }
             if (h1Candles.isNotEmpty() &&
                 refreshMitigationAndValidClose(ob, aggregateH4(h1Candles), nowSec)
             ) {
@@ -6240,12 +6481,17 @@ if (currentPercent > position.trailingPeakPercent) {
                     safe / 3600L, (safe % 3600L) / 60L, safe % 60L
                 )
             }
+            if (ob.liquidityTargetPrice <= 0.0) {
+                ob.liquidityTargetPrice =
+                    oppositeLiquidityTarget(symbol, ob, quote)
+            }
             val auditStage1 =
                 "1. MARKET STRUCTURE: 4H $dirWord · H4 ${ob.h4Structure} · " +
                     "MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(symbol, ob.direction, nowSec))}% >50%"
             val auditStage2 =
-                "2. EXTREME 4H ORDER BLOCK: $dirWord OB ${ob.low}-${ob.high} " +
+                "2. ${ob.obType} 4H ${if (ob.breakerBlock) "BREAKER BLOCK" else "ORDER BLOCK"}: $dirWord ${if (ob.breakerBlock) "BREAKER" else "OB"} ${ob.low}-${ob.high} " +
                     "(${ts(ob.originEpoch)}) · IDENTIFIED (${ts(ob.identifiedEpoch)}) · " +
+                    "${premiumDiscountLabel(ob)} · EQUILIBRIUM ${ob.equilibriumPrice} · " +
                     "FVG ${ob.fvgLow}-${ob.fvgHigh}"
             val auditStage3 =
                 "3. 4H OB MITIGATION: MITIGATED (${ts(ob.touchedEpoch)}) · " +
@@ -6254,8 +6500,11 @@ if (currentPercent > position.trailingPeakPercent) {
                 "4. 1H OB (PINK): ${ob.entryObLow}-${ob.entryObHigh} " +
                     "IDENTIFIED (${ts(ob.entryObIdentifiedEpoch)})"
             val auditStage5 =
-                "5. 1H CHoCH: COMPLETED · CLOSE BEYOND PINK " +
-                    "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)})"
+                "5. LIQUIDITY SWEEP + 1H CHoCH: SWEEP ${ob.entrySweepExtreme} " +
+                    "THROUGH ${ob.entrySweepPrice} (${ts(ob.entrySweepEpoch)}) · " +
+                    "CHoCH COMPLETED · CLOSE BEYOND PINK " +
+                    "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)}) · " +
+                    "OPPOSITE LIQUIDITY TARGET ${if (ob.liquidityTargetPrice > 0.0) ob.liquidityTargetPrice.toString() else "NONE FOUND"}"
 
             fun stakePercentText(role: String): String = when {
                 isFixedEndsOutsideRole(role) -> "2%"
@@ -6326,6 +6575,12 @@ if (currentPercent > position.trailingPeakPercent) {
                     recoveryCloseReason = ""
                     initialStake = stake
                     originalSignalDirection = ob.direction
+                    liquidityTargetPrice = if (legDirection == ob.direction) {
+                        ob.liquidityTargetPrice
+                    } else {
+                        0.0
+                    }
+                    liquidityTargetReached = false
                     auditStage1Text = auditStage1
                     auditStage2Text = auditStage2
                     auditStage3Text = auditStage3
@@ -6340,7 +6595,14 @@ if (currentPercent > position.trailingPeakPercent) {
                         "6. EXECUTION: $legWord ENDS OUTSIDE " +
                             "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (${stakePercentText(role)}) · " +
                             "DURATION ${durationText(remainingDuration)} · " +
-                            "EXPIRY ${ts(nowSec + remainingDuration)}$barrierPart"
+                            "EXPIRY ${ts(nowSec + remainingDuration)}$barrierPart" +
+                            if (legDirection == ob.direction &&
+                                ob.liquidityTargetPrice > 0.0
+                            ) {
+                                " · OPPOSITE LIQUIDITY TARGET ${ob.liquidityTargetPrice} · CLOSE THIS LEG AT TARGET IN PROFIT"
+                            } else {
+                                ""
+                            }
                     } else {
                         "6. EXECUTION: ${if (isRecoveryExecution) "RECOVERY " else ""}$dirWord $riseFallWord STAKE $stakeNo " +
                             "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (${stakePercentText(role)}) · " +
@@ -6808,6 +7070,17 @@ if (currentPercent > position.trailingPeakPercent) {
         .put("secondRiseFallStake", ob.secondRiseFallStake)
         .put("secondDurationSeconds", ob.secondDurationSeconds)
         .put("secondExpiryEpoch", ob.secondExpiryEpoch)
+        .put("dealingRangeLow", ob.dealingRangeLow)
+        .put("dealingRangeHigh", ob.dealingRangeHigh)
+        .put("equilibriumPrice", ob.equilibriumPrice)
+        .put("premiumDiscountOk", ob.premiumDiscountOk)
+        .put("entrySweepPrice", ob.entrySweepPrice)
+        .put("entrySweepEpoch", ob.entrySweepEpoch)
+        .put("entrySweepExtreme", ob.entrySweepExtreme)
+        .put("breakerBlock", ob.breakerBlock)
+        .put("breakerEpoch", ob.breakerEpoch)
+        .put("breakerOriginalDirection", ob.breakerOriginalDirection)
+        .put("liquidityTargetPrice", ob.liquidityTargetPrice)
             private fun deserializeOrderBlock(j: JSONObject): OrderBlockState? {
         val savedStructure = j.optString("marketStructure")
         val savedMode = j.optString("setupMode", "REVERSAL")
@@ -6895,7 +7168,19 @@ if (currentPercent > position.trailingPeakPercent) {
             secondTouchStake = j.optDouble("secondTouchStake", 0.0),
             secondRiseFallStake = j.optDouble("secondRiseFallStake", 0.0),
             secondDurationSeconds = j.optLong("secondDurationSeconds", 0L),
-            secondExpiryEpoch = j.optLong("secondExpiryEpoch", 0L)
+            secondExpiryEpoch = j.optLong("secondExpiryEpoch", 0L),
+            dealingRangeLow = j.optDouble("dealingRangeLow", 0.0),
+            dealingRangeHigh = j.optDouble("dealingRangeHigh", 0.0),
+            equilibriumPrice = j.optDouble("equilibriumPrice", 0.0),
+            premiumDiscountOk = j.optBoolean("premiumDiscountOk", true),
+            entrySweepPrice = j.optDouble("entrySweepPrice", 0.0),
+            entrySweepEpoch = j.optLong("entrySweepEpoch", 0L),
+            entrySweepExtreme = j.optDouble("entrySweepExtreme", 0.0),
+            breakerBlock = j.optBoolean("breakerBlock", false),
+            breakerEpoch = j.optLong("breakerEpoch", 0L),
+            breakerOriginalDirection =
+                j.optString("breakerOriginalDirection", ""),
+            liquidityTargetPrice = j.optDouble("liquidityTargetPrice", 0.0)
         )
     }
 
@@ -7155,13 +7440,15 @@ if (currentPercent > position.trailingPeakPercent) {
                 .put("auditStage9Text", p.auditStage9Text)
                 .put("setupKey", p.setupKey)
                 .put("contractType", p.contractType)
-                .put("durationSeconds", p.durationSeconds)
                 .put("endsOutsideEntrySpot", p.endsOutsideEntrySpot)
                 .put("endsOutsideHighOffset", p.endsOutsideHighOffset)
                 .put("endsOutsideLowOffset", p.endsOutsideLowOffset)
                 .put("endsOutsideTriggerPrice", p.endsOutsideTriggerPrice)
                 .put("endsOutsideTriggerPercent", p.endsOutsideTriggerPercent)
-                .put("endsOutsideTriggerReached", p.endsOutsideTriggerReached))
+                .put("endsOutsideTriggerReached", p.endsOutsideTriggerReached)
+                .put("liquidityTargetPrice", p.liquidityTargetPrice)
+                .put("liquidityTargetReached", p.liquidityTargetReached)
+                .put("durationSeconds", p.durationSeconds))
         }
         tradePrefs.edit()
             .putString("positions", array.toString())
@@ -7243,13 +7530,15 @@ auditStage8Text = o.optString("auditStage8Text", "")
 auditStage9Text = o.optString("auditStage9Text", "")
 setupKey = o.optString("setupKey", "")
 contractType = o.optString("contractType", "")
-durationSeconds = o.optLong("durationSeconds", 0L)
 endsOutsideEntrySpot = o.optDouble("endsOutsideEntrySpot", 0.0)
 endsOutsideHighOffset = o.optDouble("endsOutsideHighOffset", 0.0)
 endsOutsideLowOffset = o.optDouble("endsOutsideLowOffset", 0.0)
 endsOutsideTriggerPrice = o.optDouble("endsOutsideTriggerPrice", 0.0)
 endsOutsideTriggerPercent = o.optDouble("endsOutsideTriggerPercent", 0.0)
 endsOutsideTriggerReached = o.optBoolean("endsOutsideTriggerReached", false)
+liquidityTargetPrice = o.optDouble("liquidityTargetPrice", 0.0)
+liquidityTargetReached = o.optBoolean("liquidityTargetReached", false)
+durationSeconds = o.optLong("durationSeconds", 0L)
 }
 val auditDirection = when {
     p.auditStage6Text.contains("BEARISH TOUCH BARRIER -") || p.auditStage5Text.contains("BEARISH TOUCH BARRIER -") -> "FALL"
