@@ -3174,7 +3174,11 @@ render()
                     val triggerPart = if (triggerPrice > 0.0) {
                         " @ ${formatPrice(p.symbol, triggerPrice)}"
                     } else ""
-                    text = "Basket Trailing: WAITING PRICE TO REACH MAIN NEAR BARRIER$triggerPart · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Then floor = combined peak -10%"
+                    text = if (mainLeg?.endsOutsideTriggerReached == true) {
+                        "Basket Trailing: MAIN BARRIER REACHED$triggerPart · WAITING COMBINED +10% TO ARM · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · No close while combined negative · Then floor = combined peak -10%"
+                    } else {
+                        "Basket Trailing: WAITING PRICE TO REACH MAIN NEAR BARRIER$triggerPart · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Arms only at combined +10% · Then floor = combined peak -10%"
+                    }
                 } else if (isFixedEndsOutside && p.basketClosePending) {
                     setTextColor(red)
                     text = "Trailing Exit: PENDING · Closing this leg only · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" +
