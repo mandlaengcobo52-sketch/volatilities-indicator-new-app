@@ -1956,6 +1956,9 @@ render()
                 closeBeyond &&
                 ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
+                ob.premiumDiscountOk &&
+                ob.entrySweepEpoch > 0L &&
+                ob.entrySweepEpoch <= ob.m15ObTouchEpoch &&
                 momentumReady(ob.direction) &&
                 nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
         }
@@ -2033,6 +2036,10 @@ render()
                     "6. $dirWord ${ob.obType} RECOVERY WAITING ORIGINAL BASKET TO CLOSE"
                 executionReady(ob) ->
                     "6. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))} · UNTIL ${formatDateTime(executionDeadline(ob))}"
+                ob.m15ConfirmationEpoch > 0L && !ob.premiumDiscountOk ->
+                    "6. $dirWord ${ob.obType} EXECUTION BLOCKED · OB NOT IN ${if (ob.direction == "RISE") "DISCOUNT" else "PREMIUM"} · EQUILIBRIUM ${ob.equilibriumPrice}"
+                ob.m15ConfirmationEpoch > 0L && ob.entrySweepEpoch <= 0L ->
+                    "6. $dirWord ${ob.obType} EXECUTION BLOCKED · NO 1H LIQUIDITY SWEEP + RECLAIM BEFORE CHoCH"
                 ob.m15ConfirmationEpoch > 0L && !momentumReady(ob.direction) ->
                     "6. $dirWord ${ob.obType} EXECUTION BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(ob.direction))}% NOT >50% · NO EXECUTION"
                 ob.m15ConfirmationEpoch > 0L &&
@@ -2046,10 +2053,12 @@ render()
                 ob.m15ConfirmationEpoch > 0L ->
                     "5. $dirWord ${ob.obType} CHoCH COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
                 hasM15Ob(ob) ->
-                    "5. $dirWord ${ob.obType} 1H CHoCH NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
+                    "5. $dirWord ${ob.obType} 1H CHoCH NOT COMPLETED · WAITING 1H LIQUIDITY SWEEP + RECLAIM THEN COMPLETED 1H CLOSE BEYOND PINK"
                 obMitigated(ob) ->
-                    "3. $dirWord ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
-                else -> "3. $dirWord ${ob.obType} 4H OB MITIGATION WAITING"
+                    "3. $dirWord ${ob.obType} 4H ${if (ob.breakerBlock) "BREAKER RETEST" else "OB"} MITIGATED · WAITING MITIGATED 4H EXPIRY"
+                ob.breakerBlock ->
+                    "3. $dirWord ${ob.obType} 4H BREAKER BLOCK · WAITING RETEST OF FLIPPED ZONE"
+                else -> "3. $dirWord ${ob.obType} 4H OB MITIGATION WAITING · ${if (ob.direction == "RISE") { if (ob.premiumDiscountOk) "DISCOUNT" else "PREMIUM · BLOCKED" } else { if (ob.premiumDiscountOk) "PREMIUM" else "DISCOUNT · BLOCKED" }}"
             }
         }
 
@@ -2068,7 +2077,11 @@ render()
             ob.fvgMitigatedEpoch, ob.h1ValidCloseEpoch, ob.h1ValidClosePrice,
             ob.firstExecutionEpoch, ob.retestSweepEpoch, ob.retestSweepPrice,
             ob.retestConfirmationEpoch, ob.retestConfirmationClose,
-            ob.secondExecutionEpoch
+            ob.secondExecutionEpoch,
+            ob.dealingRangeLow, ob.dealingRangeHigh, ob.equilibriumPrice,
+            ob.premiumDiscountOk, ob.entrySweepPrice, ob.entrySweepEpoch,
+            ob.entrySweepExtreme, ob.breakerBlock, ob.breakerEpoch,
+            ob.liquidityTargetPrice
         ).joinToString(",")
 
         val bullReady = executionReady(bullExtremeOb) ||
@@ -2202,7 +2215,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · MOMENTUM >50% · 1H PINK + 1H CHoCH · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · MOMENTUM >50% · 1H PINK + LIQUIDITY SWEEP + 1H CHoCH · OPPOSITE LIQUIDITY TARGET · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2256,6 +2269,12 @@ render()
                 executionReady(ob) ->
                     "EXECUTION READY · ${executionStakeLabel(ob, sideDirection, recoveryPendingSide)} UNTIL ${formatDateTime(executionDeadline(ob))}"
                 ob != null && ob.m15ConfirmationEpoch > 0L &&
+                    !ob.premiumDiscountOk ->
+                    "EXECUTION BLOCKED · OB NOT IN ${if (ob.direction == "RISE") "DISCOUNT" else "PREMIUM"} · EQUILIBRIUM ${formatPrice(symbol, ob.equilibriumPrice)}"
+                ob != null && ob.m15ConfirmationEpoch > 0L &&
+                    ob.entrySweepEpoch <= 0L ->
+                    "EXECUTION BLOCKED · NO 1H LIQUIDITY SWEEP + RECLAIM BEFORE CHoCH"
+                ob != null && ob.m15ConfirmationEpoch > 0L &&
                     guardReason.startsWith("WAITING") ->
                     "CHoCH COMPLETED · $guardReason · GRACE UNTIL ${formatDateTime(executionDeadline(ob))}"
                 ob != null && ob.m15ConfirmationEpoch > 0L &&
@@ -2271,7 +2290,7 @@ render()
                 ob != null && ob.m15ConfirmationEpoch > 0L &&
                     !momentumReady(sideDirection) ->
                     "MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(sideDirection))}% NOT >50% · NO EXECUTION"
-                hasM15Ob(ob) -> "WAITING 1H CHoCH"
+                hasM15Ob(ob) -> "WAITING 1H LIQUIDITY SWEEP + CHoCH"
                 ob != null && obMitigated(ob) -> "WAITING PREVIOUS STAGES"
                 else -> "WAITING"
             }
@@ -2283,7 +2302,7 @@ render()
                 "1. MARKET STRUCTURE + MOMENTUM [${if (s1) "✓" else " "}] 4H ${currentH4.ifBlank { "--" }} · MOMENTUM ${String.format(Locale.US, "%.1f", sideMomentum)}% ${if (sideMomentum > 50.0) ">50%" else "NOT >50% · NO OPERATION"}" to s1
             )
             stageLines.add(
-                "2. $obType 4H ORDER BLOCK [${if (s2) "✓" else " "}] ${if (ob != null) "$obType OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · DISPLACEMENT FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING $obType 4H OB + DISPLACEMENT FVG" else "WAITING"}" to s2
+                "2. $obType 4H ${if (ob?.breakerBlock == true) "BREAKER BLOCK" else "ORDER BLOCK"} [${if (s2) "✓" else " "}] ${if (ob != null) "$obType ${if (ob.breakerBlock) "BREAKER" else "OB"} ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · ${if (ob.direction == "RISE") { if (ob.premiumDiscountOk) "DISCOUNT" else "PREMIUM · BLOCKED" } else { if (ob.premiumDiscountOk) "PREMIUM" else "DISCOUNT · BLOCKED" }} · EQUILIBRIUM ${formatPrice(symbol, ob.equilibriumPrice)} · DISPLACEMENT FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING $obType 4H OB + DISPLACEMENT FVG" else "WAITING"}" to s2
             )
             stageLines.add(
                 "3. $obType 4H OB MITIGATION [${if (s3) "✓" else " "}] ${if (ob != null && obMitigated(ob)) "MITIGATED @ ${formatDateTime(ob.touchedEpoch)} · MITIGATED 4H EXPIRY ${formatDateTime(h1TouchEnd(ob))}" else if (s2) "WAITING PRICE TO TAP / PENETRATE / GO BEYOND $obType 4H OB" else "WAITING"}" to s3
@@ -2294,7 +2313,7 @@ render()
                 )
             }
             stageLines.add(
-                "5. 1H CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)}" else if (s4) "NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK" else "WAITING"}" to s5
+                "5. LIQUIDITY SWEEP + 1H CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "SWEEP ${formatPrice(symbol, ob.entrySweepExtreme)} THROUGH ${formatPrice(symbol, ob.entrySweepPrice)} @ ${formatDateTime(ob.entrySweepEpoch)} · CHoCH COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)} · TARGET ${if (ob.liquidityTargetPrice > 0.0) formatPrice(symbol, ob.liquidityTargetPrice) else "NONE"}" else if (s4) "NOT COMPLETED · WAITING 1H LIQUIDITY SWEEP + RECLAIM THEN COMPLETED 1H CLOSE BEYOND PINK" else "WAITING"}" to s5
             )
             stageLines.add(
                 "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "$obType EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)} · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6
@@ -3172,14 +3191,16 @@ render()
                         if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
                 } else if (isFixedEndsOutside && p.trailingActivated) {
                     setTextColor(green)
-                    text = "Trailing Protection: ON · Independent leg · Triggered @ ${String.format(Locale.US, "+%.1f%%", p.endsOutsideTriggerPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)} · Grow +10% raises floor +10%"
+                    text = "Trailing Protection: ON · Independent leg · Triggered @ ${String.format(Locale.US, "+%.1f%%", p.endsOutsideTriggerPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)} · Grow +10% raises floor +10%" +
+                        if (p.liquidityTargetPrice > 0.0) " · Liquidity target ${formatPrice(p.symbol, p.liquidityTargetPrice)}" else ""
                 } else if (isFixedEndsOutside) {
                     setTextColor(yellow)
                     val barrierWord = if (p.direction == "FALL") "LOWER" else "UPPER"
                     val triggerPart = if (p.endsOutsideTriggerPrice > 0.0) {
                         " @ ${formatPrice(p.symbol, p.endsOutsideTriggerPrice)}"
                     } else ""
-                    text = "Trailing Protection: WAITING PRICE TO REACH $barrierWord BARRIER$triggerPart · Then protects 10% reversal from trigger · Grows and protects with +10%"
+                    text = "Trailing Protection: WAITING PRICE TO REACH $barrierWord BARRIER$triggerPart · Then protects 10% reversal from trigger · Grows and protects with +10%" +
+                        if (p.liquidityTargetPrice > 0.0) " · Liquidity target ${formatPrice(p.symbol, p.liquidityTargetPrice)} · Close this leg at target in profit" else ""
                 } else if (isOldEndsOutside && p.basketClosePending) {
                     setTextColor(red)
                     text = "Ends Outside Exit: PENDING · Closing contract" +
@@ -3265,7 +3286,7 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Completed 1H CHoCH tap pink + close beyond pink → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 1H liquidity sweep + reclaim then completed 1H CHoCH tap pink + close beyond pink → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
 sCard.addView(settingRow("Profit Protection", "Each Ends Outside leg independent · Bullish triggers at upper barrier, bearish at lower barrier · Protects 10% reversal from trigger (trigger +60% protects +50%) · Grows and protects with +10% (grow +70% protects +60%, grow +80% protects +70%) · Other leg not controlled") {})
 sCard.addView(settingRow("Market feed", if (isMarketFeedLive()) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
