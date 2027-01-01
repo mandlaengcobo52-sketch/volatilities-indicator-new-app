@@ -296,19 +296,21 @@ class DerivConnectionService : Service() {
     //    used as a gate. Execution takes place after that 1H candle
     //    closes, within 2 hours, while price is still beyond pink.
     //    Older confirmation expires and waits for a new tap + close.
-    // 6) Execution: 2 ENDS OUTSIDE (EXPIRYMISS) contracts execute
-    //    simultaneously, one BULLISH and one BEARISH, each at 2%
-    //    of daily capital, 12 hours, with the fixed upper/lower
-    //    barriers for that index. Bullish upper/lower are swapped
-    //    for bearish. Qualification direction does not change.
-    // 7) Each leg trails independently: bullish triggers when
-    //    price reaches its upper barrier, bearish when price
-    //    reaches its lower barrier. It then protects a 10%
-    //    reversal from its triggering profit (trigger +60%
-    //    protects +50%). The other leg is not controlled by the
-    //    other leg. Stage 3 other-side mitigation still closes
-    //    all open trades on the index. Legacy contracts already
-    //    running keep their old rules until they finish.
+    // 6) Execution: one ENDS BASKET, 12 hours, total 6% of daily
+    //    capital. Main Ends Outside 3% in qualification direction
+    //    (+near / -far bullish, swapped bearish). Ends Between 2%
+    //    same direction: near barrier on qualification side and
+    //    near + 40% of (far-near) on opposite side. Small opposite
+    //    Ends Outside 1%: far barrier on qualification side and
+    //    near + 40% of (far-near) on opposite side. All three
+    //    proposals must be ready before any leg is bought.
+    // 7) Basket trailing arms when price reaches the main near
+    //    barrier. Combined profit is measured on total 6% stake.
+    //    Floor is combined peak -10%. When combined profit falls
+    //    to the floor while still positive, all three legs close
+    //    together. Stage 3 other-side mitigation still closes all
+    //    open trades on the index. Legacy contracts already running
+    //    keep their old rules until they finish.
     @Volatile private var lastPositionsSaveAt = 0L
     private val positionsSaveLock = Any()
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -492,6 +494,7 @@ class DerivConnectionService : Service() {
         var endsOutsideTriggerPrice: Double = 0.0,
         var endsOutsideTriggerPercent: Double = 0.0,
         var endsOutsideTriggerReached: Boolean = false,
+        var pendingProposalId: String = "",
         var liquidityTargetPrice: Double = 0.0,
         var liquidityTargetReached: Boolean = false
     )
@@ -1248,6 +1251,7 @@ class DerivConnectionService : Service() {
                             .put("basket_stop_percent", p.basketStopPercent)
                             .put("basket_trailing_activated", p.basketTrailingActivated)
                             .put("basket_floor_missed", p.basketFloorMissed)
+                            .put("pending_proposal_id", p.pendingProposalId)
                             .put("profit_protection_close_latched", p.profitProtectionCloseLatched)
                             .put("profit_protection_close_known", p.profitProtectionCloseKnown)
                             .put("recovery_basket", p.recoveryBasket)
@@ -1656,6 +1660,7 @@ class DerivConnectionService : Service() {
             contractType == "CALL" || contractType == "HIGHER" -> "RISE"
             contractType == "PUT" || contractType == "LOWER" -> "FALL"
             contractType.startsWith("EXPIRYMISS") -> "ENDS OUTSIDE"
+            contractType.startsWith("EXPIRYRANGE") -> "ENDS BETWEEN"
             contractType == "ONETOUCH" -> {
                 val barrierRaw = contract.optString("barrier", "").trim()
                 val barrier = barrierRaw.toDoubleOrNull()
@@ -1717,6 +1722,7 @@ class DerivConnectionService : Service() {
                         failedPosition.trailingCloseRejected = true
                     }
                     closePairedExecution2LegIfOtherFailed(failedPosition)
+                    handleEndsBasketLegFailure(failedPosition)
                 }
                 savePositions()
             }
@@ -1730,7 +1736,12 @@ class DerivConnectionService : Service() {
                 val proposalObj = json.optJSONObject("proposal")
                 val proposalId = proposalObj?.optString("id", "").orEmpty()
                 val position = positions[localId] ?: return
+                if (position.status == "CLOSED" || position.status.startsWith("ERROR")) {
+                    position.pendingProposalId = ""
+                    return
+                }
                 if (position.basketClosePending && position.contractId <= 0L) {
+                    position.pendingProposalId = ""
                     position.status = "CLOSED"
                     position.closedAt = System.currentTimeMillis() / 1000L
                     position.canSell = false
@@ -1747,14 +1758,17 @@ class DerivConnectionService : Service() {
                 }
                 if (proposalId.isBlank() || proposalObj == null) {
                     position.status = "ERROR: Proposal failed"
+                    position.pendingProposalId = ""
                     position.closedAt = System.currentTimeMillis() / 1000L
                     position.canSell = false
                     closePairedExecution2LegIfOtherFailed(position)
+                    handleEndsBasketLegFailure(position)
                     savePositions()
                     return
                 }
                 val isEndsOutside = position.role.startsWith("ENDS_OUTSIDE") || position.direction == "ENDS OUTSIDE"
-                val isFixedEndsOutside = isFixedEndsOutsidePosition(position)
+                val isFixedEndsOutside = isFixedEndsOutsidePosition(position) ||
+                    isEndsBasketPosition(position)
                 val isTouchContract = position.contractType == "ONETOUCH"
                 val isRiseFallContract = position.contractType == "CALL" || position.contractType == "PUT"
                 if (isRiseFallContract) {
@@ -1776,7 +1790,7 @@ class DerivConnectionService : Service() {
                     // already carries this leg's fixed upper/lower
                     // barriers; record them in the audit only.
                     val barrierText = endsOutsideBarrierText(position)
-                    val barrierRegex = Regex("ENDS OUTSIDE BARRIERS [^·]+")
+                    val barrierRegex = Regex("(MAIN ENDS OUTSIDE|SMALL OPPOSITE ENDS OUTSIDE|ENDS BETWEEN|ENDS OUTSIDE) BARRIERS [^·]+")
                     position.auditStage6Text = if (barrierRegex.containsMatchIn(position.auditStage6Text)) {
                         barrierRegex.replace(position.auditStage6Text, barrierText)
                     } else {
@@ -1897,20 +1911,35 @@ class DerivConnectionService : Service() {
                     position.trailingCloseAttempts = 0
                     position.trailingCloseFloorPrice = 0.0
                 }
-                position.status = "BUYING"
-                val buyReq = ++requestCounter
-                pendingRequests[buyReq] = localId
-                val buy = JSONObject()
-                    .put("buy", proposalId)
-                    .put("price", roundStake(position.stake))
-                    .put("req_id", buyReq)
-                if (!client.send(buy)) {
-                    pendingRequests.remove(buyReq)
-                    position.status = "ERROR: Buy request could not be sent"
-                    position.closedAt = System.currentTimeMillis() / 1000L
-                    position.canSell = false
-                    closePairedExecution2LegIfOtherFailed(position)
+                if (isEndsBasketPosition(position)) {
+                    position.pendingProposalId = proposalId
+                    val group = endsBasketGroup(position).filter {
+                        !it.status.startsWith("ERROR")
+                    }
+                    val activeRoles = group.map { it.role }.distinct()
+                    val allRolesPresent = endsBasketRoles.all { it in activeRoles }
+                    val allReady = allRolesPresent && group.all { leg ->
+                        leg.contractId > 0L ||
+                            leg.status == "BUYING" ||
+                            leg.status == "OPEN" ||
+                            leg.status == "CLOSING" ||
+                            leg.pendingProposalId.isNotBlank()
+                    }
+                    if (!allReady) {
+                        position.status = "WAITING BASKET PROPOSALS"
+                        savePositions()
+                        return
+                    }
+                    group.filter {
+                        it.contractId <= 0L &&
+                            it.pendingProposalId.isNotBlank() &&
+                            it.status != "BUYING"
+                    }.forEach { leg ->
+                        sendBuyForPosition(leg, leg.pendingProposalId)
+                    }
                     savePositions()
+                } else {
+                    sendBuyForPosition(position, proposalId)
                 }
             }
             "buy" -> {
@@ -1919,11 +1948,13 @@ class DerivConnectionService : Service() {
                 val buy = json.optJSONObject("buy") ?: return
                 val position = positions[localId] ?: return
                 position.contractId = buy.optLong("contract_id", 0L)
+                position.pendingProposalId = ""
                 if (position.contractId <= 0L) {
                     position.status = "ERROR: Buy failed"
                     position.closedAt = System.currentTimeMillis() / 1000L
                     position.canSell = false
                     closePairedExecution2LegIfOtherFailed(position)
+                    handleEndsBasketLegFailure(position)
                     savePositions()
                     return
                 }
@@ -1985,7 +2016,8 @@ class DerivConnectionService : Service() {
                     if (symbol !in indexes) continue
                     val ctUpper = c.optString("contract_type", "").uppercase(Locale.US)
                     if (ctUpper !in setOf("CALL", "HIGHER", "PUT", "LOWER", "ONETOUCH") &&
-                        !ctUpper.startsWith("EXPIRYMISS")) continue
+                        !ctUpper.startsWith("EXPIRYMISS") &&
+                        !ctUpper.startsWith("EXPIRYRANGE")) continue
                     val direction = deriveContractDirection(c)
                     val stake = c.optDouble("buy_price", c.optDouble("purchase_price", 0.0))
                     val portfolioExpiry = c.optLong("date_expiry", 0L)
@@ -2004,9 +2036,11 @@ class DerivConnectionService : Service() {
                         }?.also { it.contractId = id }
                     if (existing != null) {
                         if (ctUpper.isNotBlank()) existing.contractType = ctUpper
-                        if (direction != null && direction != "ENDS OUTSIDE") {
+                        if (direction != null && direction != "ENDS OUTSIDE" &&
+                            direction != "ENDS BETWEEN"
+                        ) {
                             existing.direction = direction
-                        } else if (direction == "ENDS OUTSIDE" &&
+                        } else if ((direction == "ENDS OUTSIDE" || direction == "ENDS BETWEEN") &&
                             existing.direction != "RISE" && existing.direction != "FALL"
                         ) {
                             existing.direction =
@@ -2014,7 +2048,7 @@ class DerivConnectionService : Service() {
                                     it == "RISE" || it == "FALL"
                                 } ?: existing.entryChochDirection.takeIf {
                                     it == "RISE" || it == "FALL"
-                                } ?: "ENDS OUTSIDE"
+                                } ?: direction
                         }
                         if (existing.originalSignalDirection.isBlank()) {
                             existing.originalSignalDirection =
@@ -2051,7 +2085,9 @@ class DerivConnectionService : Service() {
                     failedPosition.status = "ERROR: Buy never confirmed by Deriv"
                     failedPosition.closedAt = nowSec2
                     failedPosition.canSell = false
+                    failedPosition.pendingProposalId = ""
                     closePairedExecution2LegIfOtherFailed(failedPosition)
+                    handleEndsBasketLegFailure(failedPosition)
                 }
                 reconcileRestoredOriginalPairs(null)
                 savePositions()
@@ -2090,7 +2126,8 @@ class DerivConnectionService : Service() {
             if (symbol !in indexes) return
             val ctUpper = contract.optString("contract_type", "").uppercase(Locale.US)
             if (ctUpper !in setOf("CALL", "HIGHER", "PUT", "LOWER", "ONETOUCH") &&
-                !ctUpper.startsWith("EXPIRYMISS")) return
+                !ctUpper.startsWith("EXPIRYMISS") &&
+                !ctUpper.startsWith("EXPIRYRANGE")) return
             val direction = deriveContractDirection(contract) ?: "UNKNOWN"
             val actualPurchaseTime = contract.optLong("purchase_time", 0L).takeIf { it > 0L }
                 ?: contract.optLong("date_start", 0L).takeIf { it > 0L } ?: 0L
@@ -2109,9 +2146,11 @@ class DerivConnectionService : Service() {
         val derivedDirection = deriveContractDirection(contract)
         val openContractType = contract.optString("contract_type", "").uppercase(Locale.US)
         if (openContractType.isNotBlank()) position.contractType = openContractType
-        if (derivedDirection != null && derivedDirection != "ENDS OUTSIDE") {
+        if (derivedDirection != null && derivedDirection != "ENDS OUTSIDE" &&
+            derivedDirection != "ENDS BETWEEN"
+        ) {
             position.direction = derivedDirection
-        } else if (derivedDirection == "ENDS OUTSIDE" &&
+        } else if ((derivedDirection == "ENDS OUTSIDE" || derivedDirection == "ENDS BETWEEN") &&
             position.direction != "RISE" && position.direction != "FALL"
         ) {
             position.direction =
@@ -2119,7 +2158,7 @@ class DerivConnectionService : Service() {
                     it == "RISE" || it == "FALL"
                 } ?: position.entryChochDirection.takeIf {
                     it == "RISE" || it == "FALL"
-                } ?: "ENDS OUTSIDE"
+                } ?: derivedDirection
         }
         if (position.originalSignalDirection.isBlank()) {
             position.originalSignalDirection =
@@ -2205,14 +2244,119 @@ class DerivConnectionService : Service() {
         savePositionsThrottled()
     }
         private fun isEndsOutsidePosition(position: Position): Boolean =
-        position.role.startsWith("ENDS_OUTSIDE") || position.direction == "ENDS OUTSIDE"
+        position.role.startsWith("ENDS_OUTSIDE") ||
+            position.role == "ENDS_BASKET_MAIN" ||
+            position.role == "ENDS_BASKET_SMALL" ||
+            position.direction == "ENDS OUTSIDE"
+
+    private val endsBasketRoles = listOf(
+        "ENDS_BASKET_MAIN", "ENDS_BETWEEN", "ENDS_BASKET_SMALL"
+    )
+
+    private fun isEndsBasketRole(role: String): Boolean =
+        role in endsBasketRoles
+
+    private fun isEndsBasketPosition(position: Position): Boolean =
+        isEndsBasketRole(position.role) &&
+            position.engineType.contains("ENDS_BASKET")
+
+    private fun isEndsBetweenPosition(position: Position): Boolean =
+        position.role == "ENDS_BETWEEN" &&
+            position.engineType.contains("ENDS_BASKET")
+
+    private fun endsBasketStakeUnits(role: String): Double = when (role) {
+        "ENDS_BASKET_MAIN" -> 3.0
+        "ENDS_BETWEEN" -> 2.0
+        "ENDS_BASKET_SMALL" -> 1.0
+        else -> 1.0
+    }
+
+    private fun endsBasketGroup(position: Position): List<Position> {
+        if (position.originalId.isBlank()) return listOf(position)
+        return positions.values.filter {
+            it.originalId == position.originalId &&
+                it.symbol == position.symbol &&
+                isEndsBasketPosition(it)
+        }.sortedBy { endsBasketRoles.indexOf(it.role) }
+    }
+
+    private fun cancelEndsBasketSiblingsIfNoContract(
+        originalId: String,
+        symbol: String,
+        exceptLocalId: String = ""
+    ) {
+        if (originalId.isBlank()) return
+        val group = positions.values.filter {
+            it.originalId == originalId && it.symbol == symbol &&
+                isEndsBasketPosition(it) && !it.status.startsWith("ERROR")
+        }
+        if (group.any {
+                it.contractId > 0L || it.status == "BUYING" ||
+                    it.status == "OPEN" || it.status == "CLOSING"
+            }
+        ) return
+        group.filter { it.localId != exceptLocalId }.forEach { leg ->
+            leg.pendingProposalId = ""
+            leg.status = "ERROR: Basket leg rejected before contract"
+            leg.closedAt = System.currentTimeMillis() / 1000L
+            leg.canSell = false
+            leg.basketClosePending = false
+            leg.basketCloseAtMarket = false
+        }
+    }
+
+    private fun handleEndsBasketLegFailure(failedPosition: Position) {
+        if (!isEndsBasketPosition(failedPosition)) return
+        if (failedPosition.contractId > 0L) return
+        cancelEndsBasketSiblingsIfNoContract(
+            failedPosition.originalId,
+            failedPosition.symbol,
+            failedPosition.localId
+        )
+    }
+
+    private fun sendBuyForPosition(position: Position, proposalId: String): Boolean {
+        if (proposalId.isBlank()) return false
+        if (position.basketClosePending && position.contractId <= 0L) {
+            position.pendingProposalId = ""
+            position.status = "CLOSED"
+            position.closedAt = System.currentTimeMillis() / 1000L
+            position.canSell = false
+            position.basketClosePending = false
+            position.basketCloseAtMarket = false
+            position.profit = 0.0
+            savePositions()
+            return false
+        }
+        position.pendingProposalId = ""
+        position.status = "BUYING"
+        val buyReq = ++requestCounter
+        pendingRequests[buyReq] = position.localId
+        val buy = JSONObject()
+            .put("buy", proposalId)
+            .put("price", roundStake(position.stake))
+            .put("req_id", buyReq)
+        if (!client.send(buy)) {
+            pendingRequests.remove(buyReq)
+            position.status = "ERROR: Buy request could not be sent"
+            position.closedAt = System.currentTimeMillis() / 1000L
+            position.canSell = false
+            closePairedExecution2LegIfOtherFailed(position)
+            handleEndsBasketLegFailure(position)
+            savePositions()
+            return false
+        }
+        return true
+    }
 
     private fun isFixedEndsOutsideRole(role: String): Boolean =
-        role == "ENDS_OUTSIDE_BULLISH" || role == "ENDS_OUTSIDE_BEARISH"
+        role == "ENDS_OUTSIDE_BULLISH" || role == "ENDS_OUTSIDE_BEARISH" ||
+            role == "ENDS_BASKET_MAIN" || role == "ENDS_BASKET_SMALL"
 
     private fun isFixedEndsOutsidePosition(position: Position): Boolean =
         isFixedEndsOutsideRole(position.role) &&
-            position.engineType.contains("ENDS_OUTSIDE_FIXED")
+            (position.engineType.contains("ENDS_OUTSIDE_FIXED") ||
+                position.engineType.contains("ENDS_BASKET"))
 
     private fun isLegacyCalibratedEndsOutsidePosition(position: Position): Boolean =
         position.role == "ENDS_OUTSIDE" &&
@@ -2223,14 +2367,21 @@ class DerivConnectionService : Service() {
     // upper +far, lower -near.
     private fun endsOutsideBarrierOffsets(
         symbol: String,
-        direction: String
+        direction: String,
+        role: String = ""
     ): Pair<Double, Double> {
         val (near, far) = endsOutsideFixedBarriers[symbol]
             ?: (0.0001 to 0.0001)
-        return if (direction == "FALL") {
-            far to -near
-        } else {
-            near to -far
+        val adjustedNear = near + (far - near) * 0.40
+        return when {
+            role == "ENDS_BETWEEN" ->
+                if (direction == "FALL") adjustedNear to -near
+                else near to -adjustedNear
+            role == "ENDS_BASKET_SMALL" ->
+                if (direction == "FALL") far to -adjustedNear
+                else adjustedNear to -far
+            direction == "FALL" -> far to -near
+            else -> near to -far
         }
     }
 
@@ -2248,10 +2399,16 @@ class DerivConnectionService : Service() {
 
     private fun endsOutsideBarrierText(position: Position): String {
         val (high, low) = endsOutsideBarrierOffsets(
-            position.symbol, position.direction
+            position.symbol, position.direction, position.role
         )
         val legWord = if (position.direction == "FALL") "BEARISH" else "BULLISH"
-        return "ENDS OUTSIDE BARRIERS " +
+        val label = when (position.role) {
+            "ENDS_BASKET_MAIN" -> "MAIN ENDS OUTSIDE"
+            "ENDS_BETWEEN" -> "ENDS BETWEEN"
+            "ENDS_BASKET_SMALL" -> "SMALL OPPOSITE ENDS OUTSIDE"
+            else -> "ENDS OUTSIDE"
+        }
+        return "$label BARRIERS " +
             "${formatEndsOutsideBarrier(position.symbol, high)} / " +
             "${formatEndsOutsideBarrier(position.symbol, low)} (FIXED $legWord)"
     }
@@ -2263,9 +2420,11 @@ class DerivConnectionService : Service() {
         position: Position,
         contract: JSONObject? = null
     ) {
-        if (!isFixedEndsOutsidePosition(position)) return
+        if (!isFixedEndsOutsidePosition(position) &&
+            !isEndsBetweenPosition(position)
+        ) return
         val (high, low) = endsOutsideBarrierOffsets(
-            position.symbol, position.direction
+            position.symbol, position.direction, position.role
         )
         position.endsOutsideHighOffset = high
         position.endsOutsideLowOffset = low
@@ -2317,7 +2476,8 @@ class DerivConnectionService : Service() {
     // already-running contracts.
     private fun isExecutionRole(role: String): Boolean =
         role == "ORIGINAL" || role.startsWith("RETEST") ||
-            role.startsWith("RISE_FALL_") || role.startsWith("ENDS_OUTSIDE")
+            role.startsWith("RISE_FALL_") || role.startsWith("ENDS_OUTSIDE") ||
+            isEndsBasketRole(role)
 
     private fun setupKeyAlreadyExecuted(setupKey: String): Boolean {
         if (setupKey.isBlank() || setupKey !in consumedEngineSignals) return false
@@ -2434,6 +2594,19 @@ class DerivConnectionService : Service() {
 
     private fun requestBasketLegClose(position: Position) {
         if (position.status == "CLOSED" || position.status.startsWith("ERROR")) return
+        if (isEndsBasketPosition(position) && position.contractId <= 0L &&
+            position.pendingProposalId.isNotBlank()
+        ) {
+            position.pendingProposalId = ""
+            position.status = "CLOSED"
+            position.closedAt = System.currentTimeMillis() / 1000L
+            position.canSell = false
+            position.basketClosePending = false
+            position.basketCloseAtMarket = false
+            position.profit = 0.0
+            savePositions()
+            return
+        }
 
         // Latch the basket decision. If the pyramid has not been bought yet,
         // the proposal/contracts handlers stop it before buy. If the buy is
@@ -3156,20 +3329,188 @@ class DerivConnectionService : Service() {
         }
     }
 
+    // Ends Basket trailing: arms only when price reaches the main
+    // near barrier. Combined profit uses total 6% stake. Floor is
+    // combined peak -10%. All three legs close together at floor
+    // while combined profit is still positive.
+    private fun evaluateEndsBasketTrailing(position: Position, quote: Double) {
+        if (!isEndsBasketPosition(position)) return
+        val group = endsBasketGroup(position).filter {
+            !it.status.startsWith("ERROR")
+        }
+        if (group.isEmpty()) return
+        val main = group.firstOrNull { it.role == "ENDS_BASKET_MAIN" } ?: return
+        val openLegs = group.filter {
+            it.contractId > 0L &&
+                (it.status == "OPEN" || it.status == "CLOSING")
+        }
+        if (openLegs.isEmpty()) return
+
+        if (main.liquidityTargetPrice > 0.0 && quote > 0.0) {
+            val targetReachedNow = if (main.direction == "FALL") {
+                quote <= main.liquidityTargetPrice
+            } else {
+                quote >= main.liquidityTargetPrice
+            }
+            if (targetReachedNow) main.liquidityTargetReached = true
+        }
+
+        val unitStake = group.mapNotNull { leg ->
+            val stake = leg.initialStake.takeIf { it > 0.0 && it.isFinite() }
+                ?: leg.stake.takeIf { it > 0.0 && it.isFinite() }
+            stake?.let { it / endsBasketStakeUnits(leg.role) }
+        }.firstOrNull() ?: return
+        if (unitStake <= 0.0 || !unitStake.isFinite()) return
+        val totalStake = unitStake * 6.0
+        val combinedProfit = group.sumOf { it.profit }
+        val combinedPercent = (combinedProfit / totalStake) * 100.0
+        if (!combinedPercent.isFinite()) return
+
+        val nowEpoch = System.currentTimeMillis() / 1000L
+        val ageSec = if (main.openedAtEpoch > 0L) {
+            nowEpoch - main.openedAtEpoch
+        } else {
+            999L
+        }
+        if (main.openedAtEpoch <= 0L || ageSec >= 60L) {
+            group.forEach { leg ->
+                leg.peakProfitRecorded = true
+                if (leg.stake > 0.0 && leg.stake.isFinite()) {
+                    val legPercent = (leg.profit / leg.stake) * 100.0
+                    if (legPercent.isFinite() &&
+                        legPercent > leg.trailingPeakPercent
+                    ) {
+                        leg.trailingPeakPercent = legPercent
+                    }
+                }
+            }
+        }
+        group.forEach { it.basketNetPercent = combinedPercent }
+
+        if (group.any { it.basketClosePending }) {
+            group.filter {
+                it.basketClosePending && it.status == "OPEN" &&
+                    it.contractId > 0L && it.canSell &&
+                    !it.trailingClosePending
+            }.forEach { requestPositionClose(it, 0.0) }
+            return
+        }
+
+        if (main.endsOutsideTriggerPrice <= 0.0) {
+            updateEndsOutsideBarrierPrices(main)
+        }
+        val triggerPrice = main.endsOutsideTriggerPrice
+        val reachedNow = quote > 0.0 && triggerPrice > 0.0 &&
+            if (main.direction == "FALL") {
+                quote <= triggerPrice
+            } else {
+                quote >= triggerPrice
+            }
+        if (reachedNow) main.endsOutsideTriggerReached = true
+
+        val armed = group.any { it.basketTrailingActivated }
+        if (!armed) {
+            if (!main.endsOutsideTriggerReached) return
+            if (main.openedAtEpoch > 0L && ageSec < 60L) {
+                savePositions()
+                return
+            }
+            val peakPercent = maxOf(
+                group.maxOf { it.basketPeakPercent },
+                combinedPercent
+            )
+            val floorPercent = peakPercent - 10.0
+            main.endsOutsideTriggerPercent = combinedPercent
+            group.forEach { leg ->
+                leg.basketTrailingActivated = true
+                leg.trailingActivated = true
+                leg.basketPeakPercent = peakPercent
+                leg.basketStopPercent = floorPercent
+                leg.trailingStopPercent = floorPercent
+                leg.basketFloorMissed = false
+                leg.trailingFloorMissed = false
+            }
+            savePositions()
+            return
+        }
+
+        val peakPercent = maxOf(
+            group.maxOf { it.basketPeakPercent },
+            combinedPercent
+        )
+        val floorPercent = peakPercent - 10.0
+        group.forEach { leg ->
+            leg.basketTrailingActivated = true
+            leg.trailingActivated = true
+            leg.basketPeakPercent = peakPercent
+            leg.basketStopPercent = floorPercent
+            leg.trailingStopPercent = floorPercent
+            leg.basketFloorMissed = false
+            leg.trailingFloorMissed = false
+        }
+
+        if (combinedPercent <= floorPercent &&
+            combinedPercent < peakPercent &&
+            combinedPercent > 0.0
+        ) {
+            group.filter {
+                it.contractId > 0L &&
+                    (it.status == "OPEN" || it.status == "CLOSING")
+            }.forEach { leg ->
+                leg.basketClosePending = true
+                leg.basketCloseAtMarket = true
+                leg.profitProtectionCloseLatched = true
+                leg.profitProtectionCloseKnown = true
+                if (leg.status == "OPEN" && leg.canSell &&
+                    !leg.trailingClosePending
+                ) {
+                    requestPositionClose(leg, 0.0)
+                }
+            }
+            savePositions()
+        }
+    }
+
     private fun evaluateFixedEndsOutsideTick(symbol: String, quote: Double) {
         if (quote <= 0.0) return
         positions.values.filter {
             it.symbol == symbol && isFixedEndsOutsidePosition(it) &&
+                !isEndsBasketPosition(it) &&
                 it.status == "OPEN" &&
                 (it.liquidityTargetPrice > 0.0 ||
                     (!it.trailingActivated && it.peakProfitRecorded))
         }.forEach { evaluateFixedEndsOutsideTrailing(it, quote) }
+
+        val basketOriginalIds = positions.values.filter {
+            it.symbol == symbol && isEndsBasketPosition(it) &&
+                it.status == "OPEN" && it.originalId.isNotBlank()
+        }.map { it.originalId }.distinct()
+        basketOriginalIds.forEach { originalId ->
+            val firstOpen = positions.values.firstOrNull {
+                it.symbol == symbol && it.originalId == originalId &&
+                    isEndsBasketPosition(it) && it.status == "OPEN"
+            } ?: return@forEach
+            val group = endsBasketGroup(firstOpen)
+            val main = group.firstOrNull { it.role == "ENDS_BASKET_MAIN" }
+            if ((main?.liquidityTargetPrice ?: 0.0) > 0.0 ||
+                group.any { it.basketClosePending } ||
+                group.none { it.basketTrailingActivated }
+            ) {
+                evaluateEndsBasketTrailing(firstOpen, quote)
+            }
+        }
     }
 
         private fun evaluateContractTrailingStop(
         position: Position,
         contractSpot: Double = 0.0
     ) {
+        if (isEndsBasketPosition(position)) {
+            val quote = contractSpot.takeIf { it > 0.0 }
+                ?: latestPrices[position.symbol] ?: 0.0
+            evaluateEndsBasketTrailing(position, quote)
+            return
+        }
         if (isFixedEndsOutsidePosition(position)) {
             val quote = contractSpot.takeIf { it > 0.0 }
                 ?: latestPrices[position.symbol] ?: 0.0
@@ -3412,6 +3753,27 @@ if (currentPercent > position.trailingPeakPercent) {
         if (!accountConnected || position.contractId <= 0L || !position.canSell || position.status != "OPEN") {
             return false
         }
+        if (isEndsBasketPosition(position)) {
+            val group = endsBasketGroup(position).filter {
+                it.contractId > 0L &&
+                    (it.status == "OPEN" || it.status == "CLOSING") &&
+                    !it.status.startsWith("ERROR")
+            }
+            var sentAny = false
+            group.forEach { leg ->
+                leg.basketClosePending = true
+                leg.basketCloseAtMarket = true
+                leg.profitProtectionCloseLatched = false
+                leg.profitProtectionCloseKnown = true
+                if (leg.status == "OPEN" && leg.canSell &&
+                    !leg.trailingClosePending
+                ) {
+                    if (requestPositionClose(leg, 0.0)) sentAny = true
+                }
+            }
+            savePositions()
+            return sentAny || group.isNotEmpty()
+        }
         position.status = "CLOSING"
         position.profitProtectionCloseLatched = false
         position.profitProtectionCloseKnown = true
@@ -3450,7 +3812,7 @@ if (currentPercent > position.trailingPeakPercent) {
     }
 
     private fun reservedStake(): Double = positions.values
-        .filter { it.status == "CHECKING DURATION" || it.status == "REQUESTING PROPOSAL" || it.status == "BUYING" || it.status == "PROPOSAL" }
+        .filter { it.status == "CHECKING DURATION" || it.status == "REQUESTING PROPOSAL" || it.status == "WAITING BASKET PROPOSALS" || it.status == "BUYING" || it.status == "PROPOSAL" }
         .sumOf { it.stake }
 
     private fun moneyScale(): Int = if (accountCurrency.equals("BTC", true)) 8 else 2
@@ -3877,12 +4239,22 @@ if (currentPercent > position.trailingPeakPercent) {
     private fun syncExecutionState(ob: OrderBlockState): Boolean {
         if (ob.firstExecutionEpoch <= 0L && ob.firstOriginalId.isBlank()) return false
         var changed = false
-        val original = positions.values.firstOrNull {
+        val original = positions.values.filter {
             (it.role == "RISE_FALL_1" || it.role == "ORIGINAL" ||
-                it.role.startsWith("ENDS_OUTSIDE")) &&
+                it.role.startsWith("ENDS_OUTSIDE") ||
+                isEndsBasketPosition(it)) &&
                 ob.firstOriginalId.isNotBlank() &&
                 it.originalId == ob.firstOriginalId
-        }
+        }.sortedBy {
+            when (it.role) {
+                "ENDS_BASKET_MAIN" -> 0
+                "ENDS_BETWEEN" -> 1
+                "ENDS_BASKET_SMALL" -> 2
+                "RISE_FALL_1" -> 3
+                "ORIGINAL" -> 4
+                else -> 5
+            }
+        }.firstOrNull()
         if (original != null) {
             if (ob.firstExecutionEpoch <= 0L && original.executionEpoch > 0L) {
                 ob.firstExecutionEpoch = original.executionEpoch
@@ -3892,8 +4264,13 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.firstEntryPrice = original.entryLastCandleClosePrice
                 changed = true
             }
-            if (original.stake > 0.0 && ob.firstStake != original.stake) {
-                ob.firstStake = original.stake
+            val unitStake = if (isEndsBasketPosition(original)) {
+                original.stake / endsBasketStakeUnits(original.role)
+            } else {
+                original.stake
+            }
+            if (unitStake > 0.0 && ob.firstStake != unitStake) {
+                ob.firstStake = unitStake
                 changed = true
             }
             if (original.durationSeconds > 0L &&
@@ -4374,9 +4751,9 @@ if (currentPercent > position.trailingPeakPercent) {
             "${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
     }
 
-    // New executions are the bullish + bearish Ends Outside
-    // pair. An already executed legacy setup keeps only its
-    // existing roles; no new legs are added to it.
+    // New executions are the Ends Basket. An already executed
+    // legacy setup keeps only its existing roles; no new legs
+    // are added to it.
     private fun existingRiseFallRoles(ob: OrderBlockState?): List<String> {
         if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
         return positions.values.filter {
@@ -4389,7 +4766,8 @@ if (currentPercent > position.trailingPeakPercent) {
         if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
         return positions.values.filter {
             it.originalId == ob.firstOriginalId &&
-                (it.role.startsWith("RISE_FALL_") || it.role.startsWith("ENDS_OUTSIDE"))
+                (it.role.startsWith("RISE_FALL_") || it.role.startsWith("ENDS_OUTSIDE") ||
+                    isEndsBasketPosition(it))
         }.map { it.role }.distinct().sorted()
     }
 
@@ -4405,9 +4783,14 @@ if (currentPercent > position.trailingPeakPercent) {
 
     private fun riseFallRolesFor(ob: OrderBlockState): List<String> {
         if (ob.firstExecutionEpoch <= 0L) {
-            return listOf("ENDS_OUTSIDE_BULLISH", "ENDS_OUTSIDE_BEARISH")
+            return endsBasketRoles
         }
-        return existingExecutionRoles(ob)
+        val existing = existingExecutionRoles(ob)
+        return if (existing.any { isEndsBasketRole(it) }) {
+            endsBasketRoles
+        } else {
+            existing
+        }
     }
 
     private fun riseFallExecutionLabel(
@@ -4417,6 +4800,8 @@ if (currentPercent > position.trailingPeakPercent) {
     ): String = when {
         ob?.recoveryExecution == true ->
             "RECOVERY 1 x $riseFallWord 0.6%"
+        existingExecutionRoles(ob).any { isEndsBasketRole(it) } ->
+            "ENDS BASKET 6% (MAIN 3% + BETWEEN 2% + SMALL 1%)"
         existingExecutionRoles(ob).contains("ENDS_OUTSIDE") ->
             "1 x ENDS OUTSIDE 2.5%"
         existingExecutionRoles(ob).any { isFixedEndsOutsideRole(it) } ->
@@ -4424,7 +4809,7 @@ if (currentPercent > position.trailingPeakPercent) {
         isLegacyThreeStakeExecution(ob) ->
             "LEGACY ${existingRiseFallRoles(ob).size.coerceAtLeast(1)} x $riseFallWord"
         existingRiseFallRoles(ob).isNotEmpty() -> "1 x $riseFallWord 1%"
-        else -> "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
+        else -> "ENDS BASKET 6% (MAIN 3% + BETWEEN 2% + SMALL 1%)"
     }
 
     private fun missingRiseFallLegs(symbol: String, ob: OrderBlockState): Boolean {
@@ -6259,11 +6644,11 @@ if (currentPercent > position.trailingPeakPercent) {
             saveOrderBlockState(symbol)
         }
 
-        // ENDS OUTSIDE ONLY: every ready building executes the
-        // bullish + bearish pair simultaneously, each 2% for
-        // 12H with fixed barriers. Extreme and Regular
-        // independent. No momentum. Execution after 1H pink
-        // candle closes beyond pink, within 2 hours.
+        // ENDS BASKET: every ready building executes main 3% +
+        // between 2% + small opposite 1% for 12H with fixed
+        // barriers. Extreme and Regular independent. No momentum.
+        // Execution after 1H pink candle closes beyond pink,
+        // within 2 hours. All proposals ready before any buy.
         val readyCandidates = activeList.filter { ob ->
             setupMatchesCurrentStructure(symbol, ob) &&
                 ((m15ExecutionReady(symbol, ob, nowSec) &&
@@ -6307,14 +6692,29 @@ if (currentPercent > position.trailingPeakPercent) {
             val isRecoveryExecution = ob.recoveryExecution ||
                 existingRecoveryLeg != null
             if (isRecoveryExecution) ob.recoveryExecution = true
+            val existingBasketLeg = positions.values.firstOrNull { leg ->
+                ob.firstOriginalId.isNotBlank() &&
+                    leg.originalId == ob.firstOriginalId &&
+                    isEndsBasketPosition(leg)
+            }
             val stake = when {
+                existingBasketLeg != null -> roundStake(
+                    (existingBasketLeg.initialStake.takeIf { it > 0.0 }
+                        ?: existingBasketLeg.stake) /
+                        endsBasketStakeUnits(existingBasketLeg.role)
+                )
                 ob.firstExecutionEpoch > 0L && ob.firstStake > 0.0 ->
                     roundStake(ob.firstStake)
+                roles.any { isEndsBasketRole(it) } ->
+                    roundStake(dailyCapital * 0.01)
                 else -> roundStake(dailyCapital * endsOutsideStakeFraction)
+            }
+            val neededStakeTotal = neededRoles.sumOf { role ->
+                stake * endsBasketStakeUnits(role)
             }
             if (stake <= 0.0 ||
                 availableBalance + 0.000001 <
-                (stake * neededRoles.size) + reservedStake()
+                neededStakeTotal + reservedStake()
             ) return
 
             val remainingDuration = when {
@@ -6366,6 +6766,9 @@ if (currentPercent > position.trailingPeakPercent) {
                     "OPPOSITE LIQUIDITY TARGET ${if (ob.liquidityTargetPrice > 0.0) ob.liquidityTargetPrice.toString() else "NONE FOUND"}"
 
             fun stakePercentText(role: String): String = when {
+                role == "ENDS_BASKET_MAIN" -> "3%"
+                role == "ENDS_BETWEEN" -> "2%"
+                role == "ENDS_BASKET_SMALL" -> "1%"
                 isFixedEndsOutsideRole(role) -> "2%"
                 role == "ENDS_OUTSIDE" -> "2.5%"
                 isRecoveryExecution -> "0.6%"
@@ -6374,6 +6777,8 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             fun protectionText(role: String): String = when {
+                isEndsBasketRole(role) ->
+                    "BASKET TRAILING: ARMS WHEN PRICE REACHES MAIN NEAR BARRIER · COMBINED PROFIT ON TOTAL 6% STAKE · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER AT FLOOR WHILE COMBINED PROFIT IS POSITIVE"
                 role == "ENDS_OUTSIDE_BULLISH" ->
                     "TRAILING INDEPENDENT · TRIGGERS WHEN PRICE REACHES UPPER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGERING PROFIT (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%) · OTHER LEG NOT CONTROLLED"
                 role == "ENDS_OUTSIDE_BEARISH" ->
@@ -6389,9 +6794,12 @@ if (currentPercent > position.trailingPeakPercent) {
             fun submitLeg(role: String): Boolean {
                 val setupKey = "$baseSetupKey|$role"
                 val stakeNo = role.removePrefix("RISE_FALL_")
+                val legStake = roundStake(stake * endsBasketStakeUnits(role))
                 val legDirection = when (role) {
                     "ENDS_OUTSIDE_BULLISH" -> "RISE"
                     "ENDS_OUTSIDE_BEARISH" -> "FALL"
+                    "ENDS_BASKET_SMALL" ->
+                        if (ob.direction == "RISE") "FALL" else "RISE"
                     else -> ob.direction
                 }
                 val legWord = if (legDirection == "RISE") "BULLISH" else "BEARISH"
@@ -6399,7 +6807,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     symbol = symbol,
                     direction = legDirection,
                     role = role,
-                    stake = stake,
+                    stake = legStake,
                     originalId = originalId,
                     entryMssDirection = ob.marketStructure,
                     entryMssCloseEpoch = ob.originEpoch,
@@ -6414,6 +6822,8 @@ if (currentPercent > position.trailingPeakPercent) {
                     entryLastCandleClosePrice = quote,
                     entryLastCandleCloseEpoch = nowSec,
                     engineType = when {
+                        isEndsBasketRole(role) ->
+                            "ENDS_BASKET_6PCT_12H"
                         isFixedEndsOutsideRole(role) ->
                             "ENDS_OUTSIDE_FIXED_2PCT_12H"
                         role == "ENDS_OUTSIDE" ->
@@ -6432,9 +6842,12 @@ if (currentPercent > position.trailingPeakPercent) {
                     recoveryPending = false
                     recoverySourceOriginalId = recoverySourceId
                     recoveryCloseReason = ""
-                    initialStake = stake
+                    initialStake = legStake
                     originalSignalDirection = ob.direction
-                    liquidityTargetPrice = if (legDirection == ob.direction) {
+                    liquidityTargetPrice = if (
+                        legDirection == ob.direction &&
+                        (!isEndsBasketRole(role) || role == "ENDS_BASKET_MAIN")
+                    ) {
                         ob.liquidityTargetPrice
                     } else {
                         0.0
@@ -6445,17 +6858,30 @@ if (currentPercent > position.trailingPeakPercent) {
                     auditStage3Text = auditStage3
                     auditStage4Text = auditStage4
                     auditStage5Text = auditStage5
-                    auditStage6Text = if (role.startsWith("ENDS_OUTSIDE")) {
-                        val (bHigh, bLow) = endsOutsideBarrierOffsets(symbol, legDirection)
-                        val barrierPart = if (isFixedEndsOutsideRole(role)) {
+                    auditStage6Text = if (role.startsWith("ENDS_OUTSIDE") ||
+                        isEndsBasketRole(role)
+                    ) {
+                        val (bHigh, bLow) = endsOutsideBarrierOffsets(
+                            symbol, legDirection, role
+                        )
+                        val barrierPart = if (isFixedEndsOutsideRole(role) ||
+                            role == "ENDS_BETWEEN"
+                        ) {
                             " · BARRIERS ${formatEndsOutsideBarrier(symbol, bHigh)} / " +
                                 "${formatEndsOutsideBarrier(symbol, bLow)} FIXED $legWord"
                         } else ""
-                        "6. EXECUTION: $legWord ENDS OUTSIDE " +
-                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $stake (${stakePercentText(role)}) · " +
+                        val executionLabel = when (role) {
+                            "ENDS_BASKET_MAIN" -> "$legWord MAIN ENDS OUTSIDE"
+                            "ENDS_BETWEEN" -> "$legWord ENDS BETWEEN"
+                            "ENDS_BASKET_SMALL" -> "$legWord SMALL OPPOSITE ENDS OUTSIDE"
+                            else -> "$legWord ENDS OUTSIDE"
+                        }
+                        "6. EXECUTION: $executionLabel " +
+                            "EXECUTED (${ts(nowSec)}) @ $quote · STAKE $legStake (${stakePercentText(role)}) · " +
                             "DURATION ${durationText(remainingDuration)} · " +
                             "EXPIRY ${ts(nowSec + remainingDuration)}$barrierPart" +
                             if (legDirection == ob.direction &&
+                                (!isEndsBasketRole(role) || role == "ENDS_BASKET_MAIN") &&
                                 ob.liquidityTargetPrice > 0.0
                             ) {
                                 " · OPPOSITE LIQUIDITY TARGET ${ob.liquidityTargetPrice} · RECORDED ONLY, NO EARLY CLOSE"
@@ -6468,7 +6894,9 @@ if (currentPercent > position.trailingPeakPercent) {
                             "DURATION ${durationText(remainingDuration)} · " +
                             "EXPIRY ${ts(nowSec + remainingDuration)}"
                     }
-                    auditStage7Text = if (role.startsWith("ENDS_OUTSIDE")) {
+                    auditStage7Text = if (role.startsWith("ENDS_OUTSIDE") ||
+                        isEndsBasketRole(role)
+                    ) {
                         "7. ${protectionText(role)}"
                     } else {
                         "7. PROFIT PROTECTION STAKE $stakeNo: ${protectionText(role)}"
@@ -6480,8 +6908,17 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             var submittedAnyLeg = false
+            val submittedRoles = mutableListOf<String>()
             for (role in neededRoles) {
-                if (submitLeg(role)) submittedAnyLeg = true
+                if (submitLeg(role)) {
+                    submittedAnyLeg = true
+                    submittedRoles.add(role)
+                }
+            }
+            if (roles.any { isEndsBasketRole(it) } &&
+                submittedRoles.size < neededRoles.size
+            ) {
+                cancelEndsBasketSiblingsIfNoContract(originalId, symbol)
             }
             if (!submittedAnyLeg) continue
 
@@ -6507,11 +6944,13 @@ if (currentPercent > position.trailingPeakPercent) {
         }
     }
 
-    // New execution is ENDS OUTSIDE ONLY: EXPIRYMISS.
+    // New execution is ENDS BASKET: EXPIRYMISS + EXPIRYRANGE.
     // Legacy RISE_FALL/RETEST_TOUCH/ORIGINAL kept only so old
     // already-running contracts keep their contract type.
     private fun contractTypeFor(symbol: String, direction: String, role: String): String = when {
-        role.startsWith("ENDS_OUTSIDE") || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
+        role == "ENDS_BETWEEN" || direction == "ENDS BETWEEN" -> "EXPIRYRANGE"
+        role.startsWith("ENDS_OUTSIDE") || role == "ENDS_BASKET_MAIN" ||
+            role == "ENDS_BASKET_SMALL" || direction == "ENDS OUTSIDE" -> "EXPIRYMISS"
         role.startsWith("RISE_FALL_") && direction == "RISE" -> "CALL"
         role.startsWith("RISE_FALL_") && direction == "FALL" -> "PUT"
         role == "RETEST_RISEFALL" && direction == "RISE" -> "CALL"
@@ -6578,10 +7017,12 @@ if (currentPercent > position.trailingPeakPercent) {
             .put("underlying_symbol", position.symbol)
             .put("req_id", req)
         when (position.contractType) {
-            "EXPIRYMISS" -> {
-                if (isFixedEndsOutsidePosition(position)) {
+            "EXPIRYMISS", "EXPIRYRANGE" -> {
+                if (isFixedEndsOutsidePosition(position) ||
+                    isEndsBetweenPosition(position)
+                ) {
                     val (bHigh, bLow) = endsOutsideBarrierOffsets(
-                        position.symbol, position.direction
+                        position.symbol, position.direction, position.role
                     )
                     proposal.put(
                         "barrier",
@@ -6652,7 +7093,7 @@ if (currentPercent > position.trailingPeakPercent) {
         var chosenScore = -1
         val expectedBarriers = when (position.contractType) {
             "CALL", "PUT" -> 0
-            "EXPIRYMISS" -> 2
+            "EXPIRYMISS", "EXPIRYRANGE" -> 2
             else -> 1
         }
         if (available != null) {
@@ -6680,6 +7121,7 @@ if (currentPercent > position.trailingPeakPercent) {
             position.closedAt = System.currentTimeMillis() / 1000L
             position.canSell = false
             closePairedExecution2LegIfOtherFailed(position)
+            handleEndsBasketLegFailure(position)
             savePositions()
             return
         }
@@ -6696,6 +7138,7 @@ if (currentPercent > position.trailingPeakPercent) {
             position.closedAt = System.currentTimeMillis() / 1000L
             position.canSell = false
             closePairedExecution2LegIfOtherFailed(position)
+            handleEndsBasketLegFailure(position)
             savePositions()
         }
     }
@@ -6734,6 +7177,7 @@ if (currentPercent > position.trailingPeakPercent) {
             val nowSec = System.currentTimeMillis() / 1000L
             val alreadyOccupied = !role.startsWith("RISE_FALL_") &&
                 !role.startsWith("ENDS_OUTSIDE") &&
+                !isEndsBasketRole(role) &&
                 positions.values.any {
                 it.symbol == symbol &&
                     it.status != "CLOSED" &&
@@ -6746,11 +7190,12 @@ if (currentPercent > position.trailingPeakPercent) {
                     (it.status != "CLOSED" && !it.status.startsWith("ERROR")) ||
                         (it.status.startsWith("ERROR") &&
                             nowSec - maxOf(it.closedAt, it.executionEpoch) <
-                                (if (role.startsWith("RETEST") || role.startsWith("RISE_FALL_") || role.startsWith("ENDS_OUTSIDE")) 60L else 900L))
+                                (if (role.startsWith("RETEST") || role.startsWith("RISE_FALL_") || role.startsWith("ENDS_OUTSIDE") || isEndsBasketRole(role)) 60L else 900L))
                     )
             }
             val recentErrorBlocked = !role.startsWith("RISE_FALL_") &&
                 !role.startsWith("ENDS_OUTSIDE") &&
+                !isEndsBasketRole(role) &&
                 isExecutionRole(role) && positions.values.any {
                 it.symbol == symbol && it.direction == direction &&
                     it.status.startsWith("ERROR") &&
@@ -6782,8 +7227,8 @@ if (currentPercent > position.trailingPeakPercent) {
             positions[localId] = p
         }
         val refPrice = (latestPrices[symbol] ?: entryLastCandleClosePrice).takeIf { it > 0.0 } ?: 100.0
-        if (isFixedEndsOutsidePosition(p)) {
-            val (bHigh, bLow) = endsOutsideBarrierOffsets(symbol, direction)
+        if (isFixedEndsOutsidePosition(p) || isEndsBetweenPosition(p)) {
+            val (bHigh, bLow) = endsOutsideBarrierOffsets(symbol, direction, role)
             p.endsOutsideHighOffset = bHigh
             p.endsOutsideLowOffset = bLow
             p.endsOutsideEntrySpot = refPrice
@@ -7305,6 +7750,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 .put("endsOutsideTriggerPrice", p.endsOutsideTriggerPrice)
                 .put("endsOutsideTriggerPercent", p.endsOutsideTriggerPercent)
                 .put("endsOutsideTriggerReached", p.endsOutsideTriggerReached)
+                .put("pendingProposalId", p.pendingProposalId)
                 .put("liquidityTargetPrice", p.liquidityTargetPrice)
                 .put("liquidityTargetReached", p.liquidityTargetReached)
                 .put("durationSeconds", p.durationSeconds))
@@ -7395,6 +7841,7 @@ endsOutsideLowOffset = o.optDouble("endsOutsideLowOffset", 0.0)
 endsOutsideTriggerPrice = o.optDouble("endsOutsideTriggerPrice", 0.0)
 endsOutsideTriggerPercent = o.optDouble("endsOutsideTriggerPercent", 0.0)
 endsOutsideTriggerReached = o.optBoolean("endsOutsideTriggerReached", false)
+pendingProposalId = o.optString("pendingProposalId", "")
 liquidityTargetPrice = o.optDouble("liquidityTargetPrice", 0.0)
 liquidityTargetReached = o.optBoolean("liquidityTargetReached", false)
 durationSeconds = o.optLong("durationSeconds", 0L)
@@ -7414,6 +7861,8 @@ if (p.role == "ORIGINAL" &&
     p.direction = p.originalSignalDirection
 }
 p.trailingClosePending = false
+// Proposal IDs do not survive restart; never buy from a stale one.
+p.pendingProposalId = ""
 if (p.status == "CLOSING") p.status = "OPEN"
 if (p.status.startsWith("ERROR") && p.closedAt <= 0L) {
     p.closedAt = p.executionEpoch
@@ -7567,12 +8016,20 @@ client.getAccountType()?.equals(executionMode, true) == true
         } catch (_: Exception) {}
     }
 
-    private fun positionTradeLabel(position: Position): String = when {
-        position.contractType == "CALL" -> "BULLISH RISE"
-        position.contractType == "PUT" -> "BEARISH FALL"
-        position.direction == "RISE" -> "BULLISH TOUCH"
-        position.direction == "FALL" -> "BEARISH TOUCH"
-        else -> position.direction
+    private fun positionTradeLabel(position: Position): String {
+        val legWord = if (position.direction == "FALL") "BEARISH" else "BULLISH"
+        return when {
+            position.role == "ENDS_BASKET_MAIN" -> "$legWord MAIN ENDS OUTSIDE"
+            position.role == "ENDS_BETWEEN" -> "$legWord ENDS BETWEEN"
+            position.role == "ENDS_BASKET_SMALL" -> "$legWord SMALL OPPOSITE ENDS OUTSIDE"
+            position.contractType == "EXPIRYRANGE" -> "$legWord ENDS BETWEEN"
+            position.contractType == "EXPIRYMISS" -> "$legWord ENDS OUTSIDE"
+            position.contractType == "CALL" -> "BULLISH RISE"
+            position.contractType == "PUT" -> "BEARISH FALL"
+            position.direction == "RISE" -> "BULLISH TOUCH"
+            position.direction == "FALL" -> "BEARISH TOUCH"
+            else -> position.direction
+        }
     }
 
     private fun notifyTradeExecuted(position: Position) {
