@@ -1884,9 +1884,17 @@ render()
             if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
             return positions.values.filter {
                 it.originalId == ob.firstOriginalId &&
-                    it.role.startsWith("ENDS_OUTSIDE")
+                    (it.role.startsWith("ENDS_OUTSIDE") ||
+                        it.role == "ENDS_BASKET_MAIN" ||
+                        it.role == "ENDS_BETWEEN" ||
+                        it.role == "ENDS_BASKET_SMALL")
             }.map { it.role }
         }
+        fun isEndsBasketExecution(ob: OrderBlockState?): Boolean =
+            existingEndsOutsideRoles(ob).any {
+                it == "ENDS_BASKET_MAIN" || it == "ENDS_BETWEEN" ||
+                    it == "ENDS_BASKET_SMALL"
+            }
         fun isFixedPairExecution(ob: OrderBlockState?): Boolean =
             existingEndsOutsideRoles(ob).any {
                 it == "ENDS_OUTSIDE_BULLISH" || it == "ENDS_OUTSIDE_BEARISH"
@@ -1895,6 +1903,7 @@ render()
             existingEndsOutsideRoles(ob).contains("ENDS_OUTSIDE")
         fun isLegacyExecution(ob: OrderBlockState?): Boolean =
             ob != null && ob.firstExecutionEpoch > 0L &&
+                !isEndsBasketExecution(ob) &&
                 !isFixedPairExecution(ob) && !isOldSingleEndsOutside(ob) &&
                 (ob.recoveryExecution ||
                     ob.firstDurationSeconds in 1L..7260L ||
@@ -1913,6 +1922,8 @@ render()
             riseFallWord: String,
             recoveryPending: Boolean = false
         ): String = when {
+            isEndsBasketExecution(ob) ->
+                "ENDS BASKET 6% (MAIN 3% + BETWEEN 2% + SMALL 1%)"
             isFixedPairExecution(ob) ->
                 "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
             isOldSingleEndsOutside(ob) -> "1 x ENDS OUTSIDE 2.5%"
@@ -1920,10 +1931,13 @@ render()
                 "RECOVERY 1 x $riseFallWord 0.6%"
             isLegacyThreeStakeExecution(ob) -> "LEGACY $riseFallWord"
             isLegacyExecution(ob) -> "1 x $riseFallWord 1%"
-            else -> "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
+            else -> "ENDS BASKET 6% (MAIN 3% + BETWEEN 2% + SMALL 1%)"
         }
-        fun combinedStakeCount(ob: OrderBlockState?): Int =
-            if (isOldSingleEndsOutside(ob) || isLegacyExecution(ob)) 1 else 2
+        fun combinedStakeCount(ob: OrderBlockState?): Int = when {
+            isEndsBasketExecution(ob) -> 3
+            isOldSingleEndsOutside(ob) || isLegacyExecution(ob) -> 1
+            else -> 2
+        }
         fun executionDurationLabel(ob: OrderBlockState?): String {
             val seconds = ob?.firstDurationSeconds?.takeIf { it > 0L }
                 ?: 12L * 3600L
@@ -2786,7 +2800,14 @@ render()
             // One card per index + direction. Stakes 1 to 4 of the
             // same index stay together inside that card, in order.
             val grouped = running.groupBy {
-                "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
+                if (it.engineType.contains("ENDS_BASKET") &&
+                    (it.role == "ENDS_BASKET_MAIN" || it.role == "ENDS_BETWEEN" ||
+                        it.role == "ENDS_BASKET_SMALL")
+                ) {
+                    "${it.symbol}|ENDS_BASKET|${it.originalId.ifBlank { it.localId }}"
+                } else {
+                    "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
+                }
             }.values.sortedWith(
                 compareBy<List<Position>> {
                     it.minOf { p -> p.executionEpoch.takeIf { ep -> ep > 0L } ?: p.openedAtEpoch }
@@ -2795,12 +2816,20 @@ render()
             grouped.forEach { group ->
                 val stakes = group.sortedWith(
                     compareBy<Position> {
-                        it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                        when (it.role) {
+                            "ENDS_BASKET_MAIN" -> 0
+                            "ENDS_BETWEEN" -> 1
+                            "ENDS_BASKET_SMALL" -> 2
+                            else -> it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                        }
                     }.thenBy { it.executionEpoch }
                 )
                 val first = stakes.first()
                 val pc = card()
                 val dirTitle = when {
+                    first.engineType.contains("ENDS_BASKET") ->
+                        if (first.direction == "FALL") "BEARISH ENDS BASKET"
+                        else "BULLISH ENDS BASKET"
                     first.contractType.startsWith("EXPIRYMISS") ||
                         first.role.startsWith("ENDS_OUTSIDE") ->
                         if (first.direction == "FALL") "BEARISH ENDS OUTSIDE"
@@ -2840,6 +2869,15 @@ render()
                         ?: 43200L) / 3600L).toInt()
                     pc.addView(text(
                         when {
+                            p.role == "ENDS_BASKET_MAIN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} MAIN ENDS OUTSIDE · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            p.role == "ENDS_BETWEEN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS BETWEEN · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            p.role == "ENDS_BASKET_SMALL" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} SMALL OPPOSITE ENDS OUTSIDE · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
                             p.role.startsWith("ENDS_OUTSIDE") ->
                                 "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS OUTSIDE · $stakePct% · ${durHours}H" +
                                     if (p.status == "CLOSED") " · CLOSED" else ""
@@ -2905,19 +2943,34 @@ render()
             // One history card per index execution. Stakes 1 to 4
             // together, audit 1-5 once, stake 6-7 under each stake.
             val groupedClosed = closed.groupBy {
-                "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
+                if (it.engineType.contains("ENDS_BASKET") &&
+                    (it.role == "ENDS_BASKET_MAIN" || it.role == "ENDS_BETWEEN" ||
+                        it.role == "ENDS_BASKET_SMALL")
+                ) {
+                    "${it.symbol}|ENDS_BASKET|${it.originalId.ifBlank { it.localId }}"
+                } else {
+                    "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
+                }
             }.values.sortedByDescending { group ->
                 group.maxOf { maxOf(it.closedAt, it.executionEpoch) }
             }
             groupedClosed.forEach { group ->
                 val stakes = group.sortedWith(
                     compareBy<Position> {
-                        it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                        when (it.role) {
+                            "ENDS_BASKET_MAIN" -> 0
+                            "ENDS_BETWEEN" -> 1
+                            "ENDS_BASKET_SMALL" -> 2
+                            else -> it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                        }
                     }.thenBy { it.executionEpoch }
                 )
                 val first = stakes.first()
                 val hc = card()
                 val dirTitle = when {
+                    first.engineType.contains("ENDS_BASKET") ->
+                        if (first.direction == "FALL") "BEARISH ENDS BASKET"
+                        else "BULLISH ENDS BASKET"
                     first.contractType.startsWith("EXPIRYMISS") ||
                         first.role.startsWith("ENDS_OUTSIDE") ->
                         if (first.direction == "FALL") "BEARISH ENDS OUTSIDE"
@@ -2953,6 +3006,12 @@ render()
                     hc.addView(divider())
                     hc.addView(text(
                         when {
+                            p.role == "ENDS_BASKET_MAIN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} MAIN ENDS OUTSIDE"
+                            p.role == "ENDS_BETWEEN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS BETWEEN"
+                            p.role == "ENDS_BASKET_SMALL" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} SMALL OPPOSITE ENDS OUTSIDE"
                             p.role.startsWith("ENDS_OUTSIDE") ->
                                 "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS OUTSIDE"
                             p.role.startsWith("RISE_FALL_") ->
@@ -3042,6 +3101,13 @@ render()
             }
             tradeTimeViews[p.localId]?.text = buildString {
                 appendLine("Contract Type: ${when {
+                            p.role == "ENDS_BETWEEN" ||
+                                p.contractType.startsWith("EXPIRYRANGE") ->
+                                "ENDS BETWEEN (EXPIRYRANGE)"
+                            p.role == "ENDS_BASKET_MAIN" ->
+                                "MAIN ENDS OUTSIDE (EXPIRYMISS)"
+                            p.role == "ENDS_BASKET_SMALL" ->
+                                "SMALL OPPOSITE ENDS OUTSIDE (EXPIRYMISS)"
                             p.contractType.startsWith("EXPIRYMISS") ||
                                 p.role.startsWith("ENDS_OUTSIDE") ->
                                 "ENDS OUTSIDE (EXPIRYMISS)"
@@ -3087,7 +3153,29 @@ render()
                         p.engineType.contains("ENDS_OUTSIDE_FIXED")
                 val isOldEndsOutside = p.role == "ENDS_OUTSIDE" &&
                     p.engineType.contains("ENDS_OUTSIDE_60")
-                if (isFixedEndsOutside && p.basketClosePending) {
+                val isEndsBasket =
+                    (p.role == "ENDS_BASKET_MAIN" || p.role == "ENDS_BETWEEN" ||
+                        p.role == "ENDS_BASKET_SMALL") &&
+                        p.engineType.contains("ENDS_BASKET")
+                if (isEndsBasket && p.basketClosePending) {
+                    setTextColor(red)
+                    text = "Basket Trailing Exit: PENDING · Closing all 3 legs · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" +
+                        if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                } else if (isEndsBasket && p.basketTrailingActivated) {
+                    setTextColor(green)
+                    text = "Basket Trailing: ON · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · All 3 legs close together at floor"
+                } else if (isEndsBasket) {
+                    setTextColor(yellow)
+                    val mainLeg = positions.values.firstOrNull { leg ->
+                        leg.originalId == p.originalId &&
+                            leg.role == "ENDS_BASKET_MAIN"
+                    }
+                    val triggerPrice = mainLeg?.endsOutsideTriggerPrice ?: 0.0
+                    val triggerPart = if (triggerPrice > 0.0) {
+                        " @ ${formatPrice(p.symbol, triggerPrice)}"
+                    } else ""
+                    text = "Basket Trailing: WAITING PRICE TO REACH MAIN NEAR BARRIER$triggerPart · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Then floor = combined peak -10%"
+                } else if (isFixedEndsOutside && p.basketClosePending) {
                     setTextColor(red)
                     text = "Trailing Exit: PENDING · Closing this leg only · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" +
                         if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
