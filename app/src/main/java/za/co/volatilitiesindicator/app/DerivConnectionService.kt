@@ -294,8 +294,8 @@ class DerivConnectionService : Service() {
     // 5) Completed 1H CHoCH: same completed 1H candle taps pink and
     //    closes beyond pink. Pink height has no value and is never
     //    used as a gate. Execution takes place after that 1H candle
-    //    closes, within 2 hours, while price is still beyond pink.
-    //    Older confirmation expires and waits for a new tap + close.
+    //    closes, while price is still beyond pink. Confirmation
+    //    does not expire; latest tap + close is the confirmation.
     // 6) Execution: one ENDS BASKET, 12 hours, total 6% of daily
     //    capital. Main Ends Outside 3% in qualification direction
     //    (+near / -far bullish, swapped bearish). Ends Between 2%
@@ -3329,10 +3329,12 @@ class DerivConnectionService : Service() {
         }
     }
 
-    // Ends Basket trailing: arms only when price reaches the main
-    // near barrier. Combined profit uses total 6% stake. Floor is
-    // combined peak -10%. All three legs close together at floor
-    // while combined profit is still positive.
+    // Ends Basket trailing: barrier touch alone does NOT arm it,
+    // because combined can still be negative there (Between leg
+    // losing). It arms only after price reaches the main near
+    // barrier AND combined profit reaches +10% on total 6% stake.
+    // Floor is combined peak -10% (starts at 0% or above). All
+    // three legs close together at floor while combined positive.
     private fun evaluateEndsBasketTrailing(position: Position, quote: Double) {
         if (!isEndsBasketPosition(position)) return
         val group = endsBasketGroup(position).filter {
@@ -3415,6 +3417,13 @@ class DerivConnectionService : Service() {
                 savePositions()
                 return
             }
+            // Barrier reached while combined is negative or below
+            // +10%: do not arm, do not close. Wait for combined
+            // +10% so the first floor is 0% or above.
+            if (combinedPercent < 10.0) {
+                savePositions()
+                return
+            }
             val peakPercent = maxOf(
                 group.maxOf { it.basketPeakPercent },
                 combinedPercent
@@ -3438,6 +3447,19 @@ class DerivConnectionService : Service() {
             group.maxOf { it.basketPeakPercent },
             combinedPercent
         )
+        if (peakPercent < 10.0) {
+            // Armed under the old barrier-only rule while combined
+            // was still negative: disarm until combined +10%.
+            group.forEach { leg ->
+                leg.basketTrailingActivated = false
+                leg.trailingActivated = false
+                leg.basketPeakPercent = 0.0
+                leg.basketStopPercent = 0.0
+                leg.trailingStopPercent = 0.0
+            }
+            savePositions()
+            return
+        }
         val floorPercent = peakPercent - 10.0
         group.forEach { leg ->
             leg.basketTrailingActivated = true
@@ -4352,13 +4374,12 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
             ob.premiumDiscountOk &&
-            nowSec >= ob.m15ConfirmationEpoch &&
-            nowSec <= ob.m15ConfirmationEpoch + 2L * 3600L
+            nowSec >= ob.m15ConfirmationEpoch
     }
 
     // Execution takes place after the 1H pink candle closes
-    // beyond pink, within 2 hours, while price is still beyond
-    // pink. Pink height has no value. Wait for a fresh tick so
+    // beyond pink, while price is still beyond pink. Pink
+    // height has no value. Wait for a fresh tick so
     // entry price is real.
     private fun lateExecutionGuardBlockReason(
         symbol: String,
@@ -4372,9 +4393,6 @@ if (currentPercent > position.trailingPeakPercent) {
         if (quote <= 0.0 || tickEpoch <= 0L || nowSec - tickEpoch > 120L ||
             tickEpoch <= connectedTickEpoch
         ) return "WAITING FRESH TICK"
-        if (nowSec > ob.m15ConfirmationEpoch + 2L * 3600L) {
-            return "CONFIRMATION EXPIRED · WAITING NEW TAP + CLOSE BEYOND PINK"
-        }
         val priceBeyondPink = if (ob.direction == "RISE") {
             quote > ob.entryObHigh
         } else {
@@ -4591,13 +4609,12 @@ if (currentPercent > position.trailingPeakPercent) {
         // tap pink, close below pink low. Liquidity sweep is
         // recorded when present, but it is NOT required and must
         // never block execution. Pink height has no value.
-        // Confirmation older than 2 hours expires; a later
-        // tap + close beyond pink becomes the new confirmation.
+        // Confirmation does not expire. Latest tap + close
+        // beyond pink is the confirmation.
         var confirmation: DerivApiClient.Candle? = null
         var confirmationSweep: DerivApiClient.Candle? = null
-        for (candle in closed) {
+        for (candle in closed.asReversed()) {
             if (candle.epoch < h1End) continue
-            if (candle.epoch + 3600L + 2L * 3600L < nowSec) continue
             if (!candleTouchesZone(candle, chosenLow, chosenHigh)) continue
             val closeBeyond = if (ob.direction == "RISE") {
                 candle.close > chosenHigh
@@ -4623,6 +4640,7 @@ if (currentPercent > position.trailingPeakPercent) {
         val confirmationEpoch = confirmation?.let { it.epoch + 3600L } ?: 0L
 
         val preservedGuardBlock = ob.execution1BlockReason.isNotBlank() &&
+            !ob.execution1BlockReason.startsWith("CONFIRMATION EXPIRED") &&
             confirmationEpoch > 0L &&
             ob.execution1BlockEpoch == confirmationEpoch &&
             ob.execution1BlockPinkIdentifiedEpoch == candidateIdentifiedEpoch
@@ -4805,7 +4823,7 @@ if (currentPercent > position.trailingPeakPercent) {
         existingExecutionRoles(ob).contains("ENDS_OUTSIDE") ->
             "1 x ENDS OUTSIDE 2.5%"
         existingExecutionRoles(ob).any { isFixedEndsOutsideRole(it) } ->
-            "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
+            "OLD ENDS OUTSIDE PAIR (LEGACY)"
         isLegacyThreeStakeExecution(ob) ->
             "LEGACY ${existingRiseFallRoles(ob).size.coerceAtLeast(1)} x $riseFallWord"
         existingRiseFallRoles(ob).isNotEmpty() -> "1 x $riseFallWord 1%"
@@ -6647,8 +6665,8 @@ if (currentPercent > position.trailingPeakPercent) {
         // ENDS BASKET: every ready building executes main 3% +
         // between 2% + small opposite 1% for 12H with fixed
         // barriers. Extreme and Regular independent. No momentum.
-        // Execution after 1H pink candle closes beyond pink,
-        // within 2 hours. All proposals ready before any buy.
+        // Execution after 1H pink candle closes beyond pink.
+        // All proposals ready before any buy.
         val readyCandidates = activeList.filter { ob ->
             setupMatchesCurrentStructure(symbol, ob) &&
                 ((m15ExecutionReady(symbol, ob, nowSec) &&
@@ -6778,7 +6796,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
             fun protectionText(role: String): String = when {
                 isEndsBasketRole(role) ->
-                    "BASKET TRAILING: ARMS WHEN PRICE REACHES MAIN NEAR BARRIER · COMBINED PROFIT ON TOTAL 6% STAKE · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER AT FLOOR WHILE COMBINED PROFIT IS POSITIVE"
+                    "BASKET TRAILING: ARMS AFTER PRICE REACHES MAIN NEAR BARRIER AND COMBINED REACHES +10% ON TOTAL 6% STAKE · BARRIER TOUCH WHILE COMBINED NEGATIVE DOES NOT ARM OR CLOSE · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER AT FLOOR WHILE COMBINED PROFIT IS POSITIVE"
                 role == "ENDS_OUTSIDE_BULLISH" ->
                     "TRAILING INDEPENDENT · TRIGGERS WHEN PRICE REACHES UPPER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGERING PROFIT (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%) · OTHER LEG NOT CONTROLLED"
                 role == "ENDS_OUTSIDE_BEARISH" ->
