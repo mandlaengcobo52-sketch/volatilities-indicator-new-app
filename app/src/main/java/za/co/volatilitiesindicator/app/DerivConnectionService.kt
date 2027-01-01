@@ -3329,10 +3329,12 @@ class DerivConnectionService : Service() {
         }
     }
 
-    // Ends Basket trailing: arms only when price reaches the main
-    // near barrier. Combined profit uses total 6% stake. Floor is
-    // combined peak -10%. All three legs close together at floor
-    // while combined profit is still positive.
+    // Ends Basket trailing: barrier touch alone does NOT arm it,
+    // because combined can still be negative there (Between leg
+    // losing). It arms only after price reaches the main near
+    // barrier AND combined profit reaches +10% on total 6% stake.
+    // Floor is combined peak -10% (starts at 0% or above). All
+    // three legs close together at floor while combined positive.
     private fun evaluateEndsBasketTrailing(position: Position, quote: Double) {
         if (!isEndsBasketPosition(position)) return
         val group = endsBasketGroup(position).filter {
@@ -3415,6 +3417,13 @@ class DerivConnectionService : Service() {
                 savePositions()
                 return
             }
+            // Barrier reached while combined is negative or below
+            // +10%: do not arm, do not close. Wait for combined
+            // +10% so the first floor is 0% or above.
+            if (combinedPercent < 10.0) {
+                savePositions()
+                return
+            }
             val peakPercent = maxOf(
                 group.maxOf { it.basketPeakPercent },
                 combinedPercent
@@ -3438,6 +3447,19 @@ class DerivConnectionService : Service() {
             group.maxOf { it.basketPeakPercent },
             combinedPercent
         )
+        if (peakPercent < 10.0) {
+            // Armed under the old barrier-only rule while combined
+            // was still negative: disarm until combined +10%.
+            group.forEach { leg ->
+                leg.basketTrailingActivated = false
+                leg.trailingActivated = false
+                leg.basketPeakPercent = 0.0
+                leg.basketStopPercent = 0.0
+                leg.trailingStopPercent = 0.0
+            }
+            savePositions()
+            return
+        }
         val floorPercent = peakPercent - 10.0
         group.forEach { leg ->
             leg.basketTrailingActivated = true
@@ -6778,7 +6800,7 @@ if (currentPercent > position.trailingPeakPercent) {
 
             fun protectionText(role: String): String = when {
                 isEndsBasketRole(role) ->
-                    "BASKET TRAILING: ARMS WHEN PRICE REACHES MAIN NEAR BARRIER · COMBINED PROFIT ON TOTAL 6% STAKE · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER AT FLOOR WHILE COMBINED PROFIT IS POSITIVE"
+                    "BASKET TRAILING: ARMS AFTER PRICE REACHES MAIN NEAR BARRIER AND COMBINED REACHES +10% ON TOTAL 6% STAKE · BARRIER TOUCH WHILE COMBINED NEGATIVE DOES NOT ARM OR CLOSE · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER AT FLOOR WHILE COMBINED PROFIT IS POSITIVE"
                 role == "ENDS_OUTSIDE_BULLISH" ->
                     "TRAILING INDEPENDENT · TRIGGERS WHEN PRICE REACHES UPPER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGERING PROFIT (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%) · OTHER LEG NOT CONTROLLED"
                 role == "ENDS_OUTSIDE_BEARISH" ->
