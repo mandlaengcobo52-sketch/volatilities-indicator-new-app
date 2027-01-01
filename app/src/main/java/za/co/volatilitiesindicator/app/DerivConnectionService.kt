@@ -183,20 +183,22 @@ class DerivConnectionService : Service() {
     // Fixed Ends Outside barriers per index: near barrier to far
     // barrier. Bullish: upper = +near, lower = -far. Bearish:
     // upper = +far, lower = -near (upper/lower swapped).
+    // Closer barrier increased x2.5 (capped at 60% of far) so
+    // profit is higher when barrier is reached. Far unchanged.
     private val endsOutsideFixedBarriers = mapOf(
-        "R_10" to (10.819 to 100.819),
-        "R_25" to (17.289 to 67.289),
-        "R_50" to (0.0996 to 0.2496),
-        "R_75" to (1802.00 to 7802.00),
-        "R_100" to (92.97 to 692.97),
-        "1HZ10V" to (9.99 to 89.99),
-        "1HZ15V" to (2499.98 to 11499.98),
-        "1HZ25V" to (1174.98 to 7174.98),
-        "1HZ30V" to (139.99 to 1039.99),
-        "1HZ50V" to (16.99 to 216.99),
-        "1HZ75V" to (19.99 to 219.99),
-        "1HZ90V" to (2.599 to 26.599),
-        "1HZ100V" to (32.99 to 332.99)
+        "R_10" to (27.048 to 100.819),
+        "R_25" to (40.373 to 67.289),
+        "R_50" to (0.1498 to 0.2496),
+        "R_75" to (4505.00 to 7802.00),
+        "R_100" to (232.43 to 692.97),
+        "1HZ10V" to (24.99 to 89.99),
+        "1HZ15V" to (6249.95 to 11499.98),
+        "1HZ25V" to (2937.45 to 7174.98),
+        "1HZ30V" to (349.98 to 1039.99),
+        "1HZ50V" to (42.48 to 216.99),
+        "1HZ75V" to (49.98 to 219.99),
+        "1HZ90V" to (6.498 to 26.599),
+        "1HZ100V" to (82.48 to 332.99)
     )
     private val recoveryStakeFraction = 0.006
     private val mainLossCapPercent = -40.0
@@ -3060,8 +3062,8 @@ class DerivConnectionService : Service() {
     // bullish triggers at its upper barrier, bearish at its
     // lower barrier. Stepped floor: trigger +60% protects
     // +50%, grow +70% protects +60%, grow +80% protects +70%.
-    // Directional leg also closes alone when opposite
-    // liquidity target is reached in profit.
+    // Opposite liquidity target is recorded only. It does not
+    // close the leg early; trailing controls the leg.
     // Closing this leg never closes the other leg.
     private fun steppedFloorPercent(peakPercent: Double): Double =
         kotlin.math.floor((peakPercent - 10.0) / 10.0) * 10.0
@@ -3079,7 +3081,7 @@ class DerivConnectionService : Service() {
             if (position.canSell) requestPositionClose(position, 0.0)
             return
         }
-        // Opposite liquidity target: directional leg only.
+        // Opposite liquidity target: recorded only, no early close.
         if (position.liquidityTargetPrice > 0.0 && quote > 0.0) {
             val targetReachedNow =
                 if (position.direction == "FALL") {
@@ -3088,23 +3090,6 @@ class DerivConnectionService : Service() {
                     quote >= position.liquidityTargetPrice
                 }
             if (targetReachedNow) position.liquidityTargetReached = true
-        }
-        if (position.liquidityTargetReached && currentPercent > 0.0) {
-            val nowEpoch = System.currentTimeMillis() / 1000L
-            if (position.openedAtEpoch <= 0L ||
-                nowEpoch - position.openedAtEpoch >= 60L
-            ) {
-                position.basketClosePending = true
-                position.basketCloseAtMarket = true
-                position.profitProtectionCloseLatched = true
-                position.profitProtectionCloseKnown = true
-                if (position.canSell) {
-                    requestPositionClose(position, 0.0)
-                } else {
-                    savePositions()
-                }
-                return
-            }
         }
         if (!position.trailingActivated) {
             if (currentPercent > position.trailingPeakPercent) {
@@ -6516,7 +6501,7 @@ if (currentPercent > position.trailingPeakPercent) {
                             if (legDirection == ob.direction &&
                                 ob.liquidityTargetPrice > 0.0
                             ) {
-                                " · OPPOSITE LIQUIDITY TARGET ${ob.liquidityTargetPrice} · CLOSE THIS LEG AT TARGET IN PROFIT"
+                                " · OPPOSITE LIQUIDITY TARGET ${ob.liquidityTargetPrice} · RECORDED ONLY, NO EARLY CLOSE"
                             } else {
                                 ""
                             }
