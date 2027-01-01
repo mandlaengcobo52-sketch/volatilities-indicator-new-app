@@ -205,7 +205,6 @@ class DerivConnectionService : Service() {
     private val recoveryLossCapPercent = -40.0
     private val recoveryTargetPercent = 80.0
     private val basketTargetPercent = 92.0
-    private val momentumCandleCount = 20
     private val riseFallRoles = listOf(
         "RISE_FALL_1", "RISE_FALL_2", "RISE_FALL_3", "RISE_FALL_4"
     )
@@ -284,10 +283,7 @@ class DerivConnectionService : Service() {
     private val entryCandleRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // Required sequence (ENDS OUTSIDE ONLY). Every step stands alone:
-    // 1) 4H market structure direction and 2H momentum count >50%:
-    //    last 20 completed 2H candles, momentum candle body >=50%
-    //    of range, directional momentum candles / all momentum
-    //    candles >50%. Exactly 50% does not operate.
+    // 1) 4H market structure direction only. No momentum.
     // 2) Extreme and Regular 4H Order Blocks, independent, with
     //    displacement FVG only.
     // 3) 4H OB mitigated: price taps, penetrates or goes beyond it.
@@ -296,9 +292,10 @@ class DerivConnectionService : Service() {
     // 4) On expiry of the mitigated 4H candle, identify 1H OB (pink):
     //    latest opposing 1H candle inside that mitigated 4H candle.
     // 5) Completed 1H CHoCH: same completed 1H candle taps pink and
-    //    closes beyond pink, directional body at least 50%. If price
-    //    moves more than one pink height beyond pink without execution,
-    //    cancel that setup and search for the next OB.
+    //    closes beyond pink. Pink height has no value and is never
+    //    used as a gate. Execution takes place after that 1H candle
+    //    closes, within 2 hours, while price is still beyond pink.
+    //    Older confirmation expires and waits for a new tap + close.
     // 6) Execution: 2 ENDS OUTSIDE (EXPIRYMISS) contracts execute
     //    simultaneously, one BULLISH and one BEARISH, each at 2%
     //    of daily capital, 12 hours, with the fixed upper/lower
@@ -955,9 +952,7 @@ class DerivConnectionService : Service() {
         val lateTrailingBlocked = false
         val recoveryPendingSource = ""
         val recoveryClosing = false
-        val momentumPct = momentumPercent(symbol, direction, nowSec)
-        val momentumReady = momentumPct > 50.0
-        // Execution requires 4H structure and 2H momentum >50%.
+        // Execution requires 4H structure only. No momentum.
         val firstExecutionReady = ob != null && structureAgrees &&
             ((m15ExecutionReady(symbol, ob, nowSec) && execution1BlockReason.isBlank()) ||
                 missingRiseFallLegs(symbol, ob))
@@ -971,9 +966,7 @@ class DerivConnectionService : Service() {
             .put("setup_mode", ob?.setupMode ?: "")
             .put("ob_type", ob?.obType ?: obType ?: "")
             .put("running", running)
-            .put("stage1", structureAgrees && momentumReady)
-            .put("momentum_percent", momentumPct)
-            .put("momentum_ready", momentumReady)
+            .put("stage1", structureAgrees)
             .put("stage2", ob != null)
             .put("stage3", ob != null && ob.touched)
             .put("stage4", ob != null && hasValidM15OrderBlock(ob))
@@ -1046,8 +1039,6 @@ class DerivConnectionService : Service() {
                         "6. EXECUTION: WAITING · ${ob?.obType ?: ""} 1H CHoCH COMPLETED · READY · AUTO OFF"
                     firstExecutionReady ->
                         "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, if (direction == "RISE") "RISE" else "FALL")} · ${executionDurationLabel(ob)}"
-                    ob != null && ob.m15ConfirmationEpoch > 0L && !momentumReady ->
-                        "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
                     ob != null && ob.m15ConfirmationEpoch > 0L &&
                         execution1BlockReason.startsWith("WAITING") ->
                         "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · $execution1BlockReason"
@@ -1062,8 +1053,7 @@ class DerivConnectionService : Service() {
                         "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
                     ob != null -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
-                    structureAgrees && !momentumReady -> "1. MARKET STRUCTURE: 4H $dirWord · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO OPERATION"
-                    structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% >50% · WAITING ${obType ?: "EXTREME / REGULAR"} 4H OB"
+                    structureAgrees -> "1. MARKET STRUCTURE: 4H $dirWord · WAITING ${obType ?: "EXTREME / REGULAR"} 4H OB"
                     else -> "1. MARKET STRUCTURE: WAITING · 4H ${currentH4.ifBlank { "--" }} · NO $dirWord DIRECTION"
                 }
             )
@@ -3060,13 +3050,14 @@ class DerivConnectionService : Service() {
 
             // Fixed Ends Outside trailing, each leg independent:
     // bullish triggers at its upper barrier, bearish at its
-    // lower barrier. Stepped floor: trigger +60% protects
-    // +50%, grow +70% protects +60%, grow +80% protects +70%.
+    // lower barrier. Exact floor: peak -10%. Trigger +60%
+    // protects +50%, grow +70% protects +60%, grow +80%
+    // protects +70%. Trigger +16.9% protects +6.9%, not +0%.
     // Opposite liquidity target is recorded only. It does not
     // close the leg early; trailing controls the leg.
     // Closing this leg never closes the other leg.
     private fun steppedFloorPercent(peakPercent: Double): Double =
-        kotlin.math.floor((peakPercent - 10.0) / 10.0) * 10.0
+        peakPercent - 10.0
     private fun evaluateFixedEndsOutsideTrailing(
         position: Position,
         quote: Double
@@ -3076,7 +3067,14 @@ class DerivConnectionService : Service() {
             position.trailingClosePending) return
         val currentPercent = (position.profit / position.stake) * 100.0
         if (!currentPercent.isFinite()) return
-        position.peakProfitRecorded = true
+        val ageSec = System.currentTimeMillis() / 1000L -
+            position.openedAtEpoch
+        // First 60 seconds sell price is not reliable: do not
+        // record it as peak. Barrier reach is still remembered
+        // below from quote, not from sell price.
+        if (position.openedAtEpoch <= 0L || ageSec >= 60L) {
+            position.peakProfitRecorded = true
+        }
         if (position.basketClosePending) {
             if (position.canSell) requestPositionClose(position, 0.0)
             return
@@ -3092,7 +3090,9 @@ class DerivConnectionService : Service() {
             if (targetReachedNow) position.liquidityTargetReached = true
         }
         if (!position.trailingActivated) {
-            if (currentPercent > position.trailingPeakPercent) {
+            if ((position.openedAtEpoch <= 0L || ageSec >= 60L) &&
+                currentPercent > position.trailingPeakPercent
+            ) {
                 position.trailingPeakPercent = currentPercent
             }
             if (position.endsOutsideTriggerPrice <= 0.0) {
@@ -3123,9 +3123,11 @@ class DerivConnectionService : Service() {
             )
             position.trailingActivated = true
             position.endsOutsideTriggerPercent = currentPercent
-            position.trailingPeakPercent = currentPercent
+            position.trailingPeakPercent = maxOf(
+                position.trailingPeakPercent, currentPercent
+            )
             position.trailingStopPercent =
-                steppedFloorPercent(currentPercent)
+                steppedFloorPercent(position.trailingPeakPercent)
             position.trailingFloorMissed = false
             savePositions()
             return
@@ -3762,33 +3764,14 @@ if (currentPercent > position.trailingPeakPercent) {
     ): Boolean = pinkExpiredKey(symbol, direction, obType, sweepEpoch) in
         pinkExpiredSweepEpochs
 
-    // Approved pink expiry: a waiting pink setup is cancelled when a
-    // fresh tick moves more than one full pink height beyond the pink
-    // edge in the trade direction without execution. A completed CHoCH
-    // still inside its 60-minute execution grace is not cancelled here;
-    // the existing late-execution guard governs that window.
+    // Pink height has no value. It never cancels a setup and is
+    // never used as an execution gate or distance limit.
     private fun pinkExpiredBeyondOneHeight(
         symbol: String,
         ob: OrderBlockState,
         quote: Double,
         nowSec: Long
-    ): Boolean {
-        if (!quote.isFinite() || quote <= 0.0 ||
-            ob.firstExecutionEpoch > 0L || !hasValidM15OrderBlock(ob)
-        ) return false
-        // Tap + close beyond pink already happened: execute,
-        // never cancel this setup for moving further.
-        if (ob.m15ConfirmationEpoch > 0L) return false
-        val tickEpoch = latestTickEpochs[symbol] ?: 0L
-        if (tickEpoch <= 0L || nowSec - tickEpoch > 120L) return false
-        val pinkHeight = ob.entryObHigh - ob.entryObLow
-        if (pinkHeight <= 0.0) return false
-        return if (ob.direction == "RISE") {
-            quote > ob.entryObHigh + pinkHeight
-        } else {
-            quote < ob.entryObLow - pinkHeight
-        }
-    }
+    ): Boolean = false
 
     private fun cancelPinkExpiredSetup(symbol: String, ob: OrderBlockState) {
         ob.consumed = true
@@ -3991,14 +3974,14 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
             ob.premiumDiscountOk &&
-            momentumAbove50(symbol, ob.direction, nowSec) &&
-            nowSec >= ob.m15ConfirmationEpoch
+            nowSec >= ob.m15ConfirmationEpoch &&
+            nowSec <= ob.m15ConfirmationEpoch + 2L * 3600L
     }
 
-    // Tap pink + completed close beyond pink must execute.
-    // No late block for exhausted move, price back inside
-    // pink, opposite OB mitigation, or old confirmation.
-    // Only wait for a fresh tick so entry price is real.
+    // Execution takes place after the 1H pink candle closes
+    // beyond pink, within 2 hours, while price is still beyond
+    // pink. Pink height has no value. Wait for a fresh tick so
+    // entry price is real.
     private fun lateExecutionGuardBlockReason(
         symbol: String,
         ob: OrderBlockState,
@@ -4011,6 +3994,15 @@ if (currentPercent > position.trailingPeakPercent) {
         if (quote <= 0.0 || tickEpoch <= 0L || nowSec - tickEpoch > 120L ||
             tickEpoch <= connectedTickEpoch
         ) return "WAITING FRESH TICK"
+        if (nowSec > ob.m15ConfirmationEpoch + 2L * 3600L) {
+            return "CONFIRMATION EXPIRED · WAITING NEW TAP + CLOSE BEYOND PINK"
+        }
+        val priceBeyondPink = if (ob.direction == "RISE") {
+            quote > ob.entryObHigh
+        } else {
+            quote < ob.entryObLow
+        }
+        if (!priceBeyondPink) return "WAITING PRICE BEYOND PINK"
         return ""
     }
 
@@ -4049,7 +4041,6 @@ if (currentPercent > position.trailingPeakPercent) {
         val guardReason = execution1LiveBlockReason(symbol, ob, nowSec)
         val lateTrailingBlockUntil = 0L
         val recoveryPendingSource = ""
-        val momentumPct = momentumPercent(symbol, ob.direction, nowSec)
         return when {
             ob.firstExecutionEpoch > 0L ->
                 "6. EXECUTION: $dirWord ${ob.obType} EXECUTED · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
@@ -4057,8 +4048,6 @@ if (currentPercent > position.trailingPeakPercent) {
                 "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
             ob.m15ConfirmationEpoch > 0L && !ob.premiumDiscountOk ->
                 "6. EXECUTION: BLOCKED · $dirWord OB IN ${premiumDiscountLabel(ob)} OF DEALING RANGE · EQUILIBRIUM ${ob.equilibriumPrice} · ONLY ${if (ob.direction == "RISE") "DISCOUNT BUYS" else "PREMIUM SELLS"}"
-            ob.m15ConfirmationEpoch > 0L && momentumPct <= 50.0 ->
-                "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
             ob.m15ConfirmationEpoch > 0L && guardReason.startsWith("WAITING") ->
                 "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · $guardReason"
             ob.m15ConfirmationEpoch > 0L && guardReason.isNotBlank() ->
@@ -4216,17 +4205,19 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.entryObIdentifiedEpoch.takeIf { it > 0L } ?: h1End
         }
 
-        // Step 5: tap pink + completed 1H close beyond pink
-        // must execute. Bullish: tap pink, close above pink
-        // high. Bearish: tap pink, close below pink low.
-        // Liquidity sweep is recorded when present, but it is
-        // NOT required and must never block execution. No body
-        // gate. No grace expiry: the first tap + close beyond
-        // pink stays confirmed until it executes.
+        // Step 5: tap pink + completed 1H close beyond pink.
+        // Execution takes place after that 1H candle closes.
+        // Bullish: tap pink, close above pink high. Bearish:
+        // tap pink, close below pink low. Liquidity sweep is
+        // recorded when present, but it is NOT required and must
+        // never block execution. Pink height has no value.
+        // Confirmation older than 2 hours expires; a later
+        // tap + close beyond pink becomes the new confirmation.
         var confirmation: DerivApiClient.Candle? = null
         var confirmationSweep: DerivApiClient.Candle? = null
         for (candle in closed) {
             if (candle.epoch < h1End) continue
+            if (candle.epoch + 3600L + 2L * 3600L < nowSec) continue
             if (!candleTouchesZone(candle, chosenLow, chosenHigh)) continue
             val closeBeyond = if (ob.direction == "RISE") {
                 candle.close > chosenHigh
@@ -4308,8 +4299,7 @@ if (currentPercent > position.trailingPeakPercent) {
         quote: Double,
         nowSec: Long
     ): Boolean {
-        // Pink does not expire for time alone. Distance expiry is the
-        // one-pink-height rule in pinkExpiredBeyondOneHeight.
+        // Pink height has no value and never expires the setup.
         return false
     }
 
@@ -4924,41 +4914,6 @@ if (currentPercent > position.trailingPeakPercent) {
             }
             .sortedBy { it.epoch }
     }
-
-    // Momentum count: last 20 completed 2H candles. A momentum
-    // candle has body at least 50% of its range. Directional
-    // momentum percent must be more than 50% to operate.
-    fun momentumPercent(
-        symbol: String,
-        direction: String,
-        nowSec: Long = System.currentTimeMillis() / 1000L
-    ): Double {
-        val closedH2 = aggregateH2(
-            candlesByIndex[symbol].orEmpty()
-                .filter { it.epoch + 3600L <= nowSec }
-        ).takeLast(momentumCandleCount)
-        if (closedH2.size < momentumCandleCount) return 0.0
-        var bullish = 0
-        var bearish = 0
-        closedH2.forEach { candle ->
-            val range = candle.high - candle.low
-            val body = kotlin.math.abs(candle.close - candle.open)
-            if (range > 0.0 && body >= range * 0.50) {
-                if (candle.close > candle.open) bullish++
-                else if (candle.close < candle.open) bearish++
-            }
-        }
-        val total = bullish + bearish
-        if (total <= 0) return 0.0
-        val directional = if (direction == "RISE") bullish else bearish
-        return directional.toDouble() / total.toDouble() * 100.0
-    }
-
-    fun momentumAbove50(
-        symbol: String,
-        direction: String,
-        nowSec: Long = System.currentTimeMillis() / 1000L
-    ): Boolean = momentumPercent(symbol, direction, nowSec) > 50.0
 
     // Current step-1 structure. Computed from the latest closed H1
     // candles only, never from the time an old OB was identified.
@@ -6304,8 +6259,8 @@ if (currentPercent > position.trailingPeakPercent) {
         // ENDS OUTSIDE ONLY: every ready building executes the
         // bullish + bearish pair simultaneously, each 2% for
         // 12H with fixed barriers. Extreme and Regular
-        // independent. Momentum >50% is inside m15ExecutionReady.
-        // Qualification is unchanged.
+        // independent. No momentum. Execution after 1H pink
+        // candle closes beyond pink, within 2 hours.
         val readyCandidates = activeList.filter { ob ->
             setupMatchesCurrentStructure(symbol, ob) &&
                 ((m15ExecutionReady(symbol, ob, nowSec) &&
@@ -6385,8 +6340,7 @@ if (currentPercent > position.trailingPeakPercent) {
                     oppositeLiquidityTarget(symbol, ob, quote)
             }
             val auditStage1 =
-                "1. MARKET STRUCTURE: 4H $dirWord · H4 ${ob.h4Structure} · " +
-                    "MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(symbol, ob.direction, nowSec))}% >50%"
+                "1. MARKET STRUCTURE: 4H $dirWord · H4 ${ob.h4Structure}"
             val auditStage2 =
                 "2. ${ob.obType} 4H ${if (ob.breakerBlock) "BREAKER BLOCK" else "ORDER BLOCK"}: $dirWord ${if (ob.breakerBlock) "BREAKER" else "OB"} ${ob.low}-${ob.high} " +
                     "(${ts(ob.originEpoch)}) · IDENTIFIED (${ts(ob.identifiedEpoch)}) · " +
