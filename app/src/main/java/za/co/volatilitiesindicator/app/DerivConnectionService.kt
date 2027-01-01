@@ -4827,7 +4827,7 @@ if (currentPercent > position.trailingPeakPercent) {
         existingExecutionRoles(ob).contains("ENDS_OUTSIDE") ->
             "1 x ENDS OUTSIDE 2.5%"
         existingExecutionRoles(ob).any { isFixedEndsOutsideRole(it) } ->
-            "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
+            "OLD ENDS OUTSIDE PAIR (LEGACY)"
         isLegacyThreeStakeExecution(ob) ->
             "LEGACY ${existingRiseFallRoles(ob).size.coerceAtLeast(1)} x $riseFallWord"
         existingRiseFallRoles(ob).isNotEmpty() -> "1 x $riseFallWord 1%"
