@@ -1839,7 +1839,7 @@ render()
         fun waitingPinkRevisit(ob: OrderBlockState?): Boolean = false
         fun lateExecutionGuardBlockReason(ob: OrderBlockState?): String {
             // Execution after 1H pink candle closes beyond pink,
-            // within 2 hours, price still beyond pink. Pink
+            // price still beyond pink. Pink
             // height has no value. Wait for a fresh tick.
             if (ob == null || ob.firstExecutionEpoch > 0L ||
                 ob.m15ConfirmationEpoch <= 0L
@@ -1850,9 +1850,6 @@ render()
             if (quote <= 0.0 || tickEpoch <= 0L ||
                 nowSec - tickEpoch > 120L || tickEpoch <= connectedTickEpoch
             ) return "WAITING FRESH TICK"
-            if (nowSec > ob.m15ConfirmationEpoch + 2L * 3600L) {
-                return "CONFIRMATION EXPIRED · WAITING NEW TAP + CLOSE BEYOND PINK"
-            }
             val priceBeyondPink = if (ob.direction == "RISE") {
                 quote > ob.entryObHigh
             } else {
@@ -1877,8 +1874,7 @@ render()
                 ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
                 ob.premiumDiscountOk &&
-                nowSec >= ob.m15ConfirmationEpoch &&
-                nowSec <= ob.m15ConfirmationEpoch + 2L * 3600L
+                nowSec >= ob.m15ConfirmationEpoch
         }
         fun existingEndsOutsideRoles(ob: OrderBlockState?): List<String> {
             if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
@@ -1925,7 +1921,7 @@ render()
             isEndsBasketExecution(ob) ->
                 "ENDS BASKET 6% (MAIN 3% + BETWEEN 2% + SMALL 1%)"
             isFixedPairExecution(ob) ->
-                "2 x ENDS OUTSIDE 2% EACH (BULLISH + BEARISH)"
+                "OLD ENDS OUTSIDE PAIR (LEGACY)"
             isOldSingleEndsOutside(ob) -> "1 x ENDS OUTSIDE 2.5%"
             ob?.recoveryExecution == true && ob.firstExecutionEpoch > 0L ->
                 "RECOVERY 1 x $riseFallWord 0.6%"
@@ -2133,7 +2129,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · NO MOMENTUM · PINK HEIGHT NO VALUE · EXECUTE AFTER 1H PINK CANDLE CLOSES BEYOND PINK WITHIN 2H · SWEEP RECORDED NOT REQUIRED · OPPOSITE LIQUIDITY TARGET RECORDED ONLY · ENDS BASKET 6% SIMULTANEOUS · MAIN 3% + BETWEEN 2% + SMALL OPPOSITE 1% · 12H · FIXED BARRIERS · BASKET TRAILING ARMS AFTER MAIN BARRIER + COMBINED +10% · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · NO MOMENTUM · PINK HEIGHT NO VALUE · EXECUTE AFTER 1H PINK CANDLE CLOSES BEYOND PINK · CONFIRMATION DOES NOT EXPIRE · SWEEP RECORDED NOT REQUIRED · OPPOSITE LIQUIDITY TARGET RECORDED ONLY · ENDS BASKET 6% SIMULTANEOUS · MAIN 3% + BETWEEN 2% + SMALL OPPOSITE 1% · 12H · FIXED BARRIERS · BASKET TRAILING ARMS AFTER MAIN BARRIER + COMBINED +10% · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2234,14 +2230,16 @@ render()
                 "${if (s6 && isOldSingleEndsOutside(ob)) "7. NO PROFIT PROTECTION" else "7. PROFIT PROTECTION"} [${if (s7) "✓" else " "}] ${when {
                     s6 && isOldSingleEndsOutside(ob) ->
                         "HOLD TO EXPIRY · BARRIERS CALIBRATED TO +60% PROFIT"
+                    s6 && isEndsBasketExecution(ob) ->
+                        "BASKET TRAILING · ARMS AFTER MAIN NEAR BARRIER + COMBINED +10% ON TOTAL 6% STAKE · BARRIER TOUCH WHILE COMBINED NEGATIVE DOES NOT ARM OR CLOSE · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER AT FLOOR WHILE COMBINED POSITIVE"
                     s6 && isFixedPairExecution(ob) ->
-                        "EACH LEG INDEPENDENT · BULLISH TRIGGERS AT UPPER BARRIER · BEARISH AT LOWER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGER (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%)"
+                        "OLD PAIR LEGACY · EACH LEG INDEPENDENT · PROTECTS 10% REVERSAL FROM TRIGGER (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10%"
                     s6 && ob?.recoveryExecution == true ->
                         "RECOVERY TRAILING · PEAK +60% PROTECTS +50% · +70% PROTECTS +60% · CLOSE +80% · LOSS -40% · ONE RECOVERY ONLY"
                     s6 && isLegacyExecution(ob) ->
                         "TRAILING · PEAK +30% PROTECTS +20% · EACH +10% PEAK RAISES FLOOR +10% · CLOSE +92% · LOSS -40%"
                     s6 ->
-                        "EACH LEG INDEPENDENT · BULLISH TRIGGERS AT UPPER BARRIER · BEARISH AT LOWER BARRIER · PROTECTS 10% REVERSAL FROM TRIGGER (TRIGGER +60% PROTECTS +50%) · GROWS AND PROTECTS WITH +10% (GROW +70% PROTECTS +60% · GROW +80% PROTECTS +70%)"
+                        "BASKET TRAILING · ARMS AFTER MAIN NEAR BARRIER + COMBINED +10% ON TOTAL 6% STAKE · BARRIER TOUCH WHILE COMBINED NEGATIVE DOES NOT ARM OR CLOSE · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER AT FLOOR WHILE COMBINED POSITIVE"
                     else -> "WAITING EXECUTION"
                 }}" to s7
             )
@@ -3174,7 +3172,11 @@ render()
                     val triggerPart = if (triggerPrice > 0.0) {
                         " @ ${formatPrice(p.symbol, triggerPrice)}"
                     } else ""
-                    text = "Basket Trailing: WAITING PRICE TO REACH MAIN NEAR BARRIER$triggerPart · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Then floor = combined peak -10%"
+                    text = if (mainLeg?.endsOutsideTriggerReached == true) {
+                        "Basket Trailing: MAIN BARRIER REACHED$triggerPart · WAITING COMBINED +10% TO ARM · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · No close while combined negative · Then floor = combined peak -10%"
+                    } else {
+                        "Basket Trailing: WAITING PRICE TO REACH MAIN NEAR BARRIER$triggerPart · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Arms only at combined +10% · Then floor = combined peak -10%"
+                    }
                 } else if (isFixedEndsOutside && p.basketClosePending) {
                     setTextColor(red)
                     text = "Trailing Exit: PENDING · Closing this leg only · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" +
