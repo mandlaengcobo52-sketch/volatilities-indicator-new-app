@@ -2150,7 +2150,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · MOMENTUM >50% · 1H PINK TAP + CLOSE BEYOND PINK = EXECUTE · SWEEP RECORDED NOT REQUIRED · OPPOSITE LIQUIDITY TARGET · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · MOMENTUM >50% · 1H PINK TAP + CLOSE BEYOND PINK = EXECUTE · SWEEP RECORDED NOT REQUIRED · OPPOSITE LIQUIDITY TARGET RECORDED ONLY · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -3126,7 +3126,7 @@ render()
                         " @ ${formatPrice(p.symbol, p.endsOutsideTriggerPrice)}"
                     } else ""
                     text = "Trailing Protection: WAITING PRICE TO REACH $barrierWord BARRIER$triggerPart · Then protects 10% reversal from trigger · Grows and protects with +10%" +
-                        if (p.liquidityTargetPrice > 0.0) " · Liquidity target ${formatPrice(p.symbol, p.liquidityTargetPrice)} · Close this leg at target in profit" else ""
+                        if (p.liquidityTargetPrice > 0.0) " · Liquidity target ${formatPrice(p.symbol, p.liquidityTargetPrice)} · Recorded only, no early close" else ""
                 } else if (isOldEndsOutside && p.basketClosePending) {
                     setTextColor(red)
                     text = "Ends Outside Exit: PENDING · Closing contract" +
