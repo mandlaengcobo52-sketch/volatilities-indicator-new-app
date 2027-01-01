@@ -1838,8 +1838,9 @@ render()
         }
         fun waitingPinkRevisit(ob: OrderBlockState?): Boolean = false
         fun lateExecutionGuardBlockReason(ob: OrderBlockState?): String {
-            // Tap pink + close beyond pink must execute.
-            // Only wait for a fresh tick.
+            // Execution after 1H pink candle closes beyond pink,
+            // within 2 hours, price still beyond pink. Pink
+            // height has no value. Wait for a fresh tick.
             if (ob == null || ob.firstExecutionEpoch > 0L ||
                 ob.m15ConfirmationEpoch <= 0L
             ) return ""
@@ -1849,45 +1850,19 @@ render()
             if (quote <= 0.0 || tickEpoch <= 0L ||
                 nowSec - tickEpoch > 120L || tickEpoch <= connectedTickEpoch
             ) return "WAITING FRESH TICK"
+            if (nowSec > ob.m15ConfirmationEpoch + 2L * 3600L) {
+                return "CONFIRMATION EXPIRED · WAITING NEW TAP + CLOSE BEYOND PINK"
+            }
+            val priceBeyondPink = if (ob.direction == "RISE") {
+                quote > ob.entryObHigh
+            } else {
+                quote < ob.entryObLow
+            }
+            if (!priceBeyondPink) return "WAITING PRICE BEYOND PINK"
             return ""
         }
         fun execution1BlockText(ob: OrderBlockState?): String =
             lateExecutionGuardBlockReason(ob)
-        fun momentumPercent(direction: String): Double {
-            val svcMomentum = svc?.momentumPercent(symbol, direction, nowSec)
-            if (svcMomentum != null && svcMomentum > 0.0) return svcMomentum
-            val h1 = candlesByIndex[symbol]?.takeIf { it.isNotEmpty() }
-                ?: svc?.candlesByIndex?.get(symbol)
-                ?: emptyList()
-            val closedH2 = h1.sortedBy { it.epoch }
-                .filter { it.epoch + 3600L <= nowSec }
-                .groupBy { it.epoch / 7200L }
-                .values.filter { it.size == 2 }
-                .map { bucket ->
-                    DerivApiClient.Candle(
-                        bucket.first().epoch, bucket.first().open,
-                        bucket.maxOf { it.high }, bucket.minOf { it.low },
-                        bucket.last().close
-                    )
-                }.sortedBy { it.epoch }.takeLast(20)
-            if (closedH2.size < 20) return 0.0
-            var bullish = 0
-            var bearish = 0
-            closedH2.forEach { candle ->
-                val range = candle.high - candle.low
-                val body = kotlin.math.abs(candle.close - candle.open)
-                if (range > 0.0 && body >= range * 0.50) {
-                    if (candle.close > candle.open) bullish++
-                    else if (candle.close < candle.open) bearish++
-                }
-            }
-            val total = bullish + bearish
-            if (total <= 0) return 0.0
-            val directional = if (direction == "RISE") bullish else bearish
-            return directional.toDouble() / total.toDouble() * 100.0
-        }
-        fun momentumReady(direction: String): Boolean =
-            momentumPercent(direction) > 50.0
         fun executionReady(ob: OrderBlockState?): Boolean {
             if (ob == null || !hasM15Ob(ob)) return false
             val closeBeyond = if (ob.direction == "RISE") {
@@ -1902,8 +1877,8 @@ render()
                 ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
                 ob.premiumDiscountOk &&
-                momentumReady(ob.direction) &&
-                nowSec >= ob.m15ConfirmationEpoch
+                nowSec >= ob.m15ConfirmationEpoch &&
+                nowSec <= ob.m15ConfirmationEpoch + 2L * 3600L
         }
         fun existingEndsOutsideRoles(ob: OrderBlockState?): List<String> {
             if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
@@ -1981,8 +1956,6 @@ render()
                     "6. $dirWord ${ob.obType} EXECUTION READY · TAP + CLOSE BEYOND PINK · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))}"
                 ob.m15ConfirmationEpoch > 0L && !ob.premiumDiscountOk ->
                     "6. $dirWord ${ob.obType} EXECUTION BLOCKED · OB NOT IN ${if (ob.direction == "RISE") "DISCOUNT" else "PREMIUM"} · EQUILIBRIUM ${ob.equilibriumPrice}"
-                ob.m15ConfirmationEpoch > 0L && !momentumReady(ob.direction) ->
-                    "6. $dirWord ${ob.obType} EXECUTION BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(ob.direction))}% NOT >50% · NO EXECUTION"
                 ob.m15ConfirmationEpoch > 0L && guardReason.isNotBlank() ->
                     "5. $dirWord ${ob.obType} TAP + CLOSE BEYOND PINK COMPLETED · $guardReason"
                 ob.m15ConfirmationEpoch > 0L ->
@@ -2053,8 +2026,6 @@ render()
             append(bearExtremeGuard).append('|').append(bearRegularGuard).append('|')
             append(dailyLevels[symbol]).append('|')
             append(currentH4).append('|').append(currentH1).append('|')
-            append(momentumPercent("RISE")).append('|')
-            append(momentumPercent("FALL"))
         }
 
         // Audit line is cheap enough at the throttled rate and is not part of
@@ -2082,9 +2053,7 @@ render()
         }
         lastIndexCardSignature[symbol] = signature
 
-        val bullMomentum = momentumPercent("RISE")
-        val bearMomentum = momentumPercent("FALL")
-        val bullS1 = currentH4 == "BULLISH" && bullMomentum > 50.0
+        val bullS1 = currentH4 == "BULLISH"
         val bullExtremeS2 = bullExtremeOb != null
         val bullExtremeS3 = obMitigated(bullExtremeOb)
         val bullExtremeS4 = hasM15Ob(bullExtremeOb)
@@ -2102,7 +2071,7 @@ render()
             bullRegularOb.firstExecutionEpoch > 0L
         val bullRegularS7 = bullRegularS6 && !isOldSingleEndsOutside(bullRegularOb)
 
-        val bearS1 = currentH4 == "BEARISH" && bearMomentum > 50.0
+        val bearS1 = currentH4 == "BEARISH"
         val bearExtremeS2 = bearExtremeOb != null
         val bearExtremeS3 = obMitigated(bearExtremeOb)
         val bearExtremeS4 = hasM15Ob(bearExtremeOb)
@@ -2150,7 +2119,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · MOMENTUM >50% · 1H PINK TAP + CLOSE BEYOND PINK = EXECUTE · SWEEP RECORDED NOT REQUIRED · OPPOSITE LIQUIDITY TARGET RECORDED ONLY · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · NO MOMENTUM · PINK HEIGHT NO VALUE · EXECUTE AFTER 1H PINK CANDLE CLOSES BEYOND PINK WITHIN 2H · SWEEP RECORDED NOT REQUIRED · OPPOSITE LIQUIDITY TARGET RECORDED ONLY · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2213,9 +2182,6 @@ render()
                     "TAP + CLOSE BEYOND PINK COMPLETED · EXECUTION READY"
                 recoveryPendingSide ->
                     "RECOVERY WAITING NEW SETUP · 1 x $sideDirection 0.6% AFTER PINK + CHoCH · EXPIRY = ORIGINAL EXPIRY"
-                ob != null && ob.m15ConfirmationEpoch > 0L &&
-                    !momentumReady(sideDirection) ->
-                    "MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(sideDirection))}% NOT >50% · NO EXECUTION"
                 hasM15Ob(ob) -> "WAITING TAP PINK + 1H CLOSE BEYOND PINK"
                 ob != null && obMitigated(ob) -> "WAITING PREVIOUS STAGES"
                 else -> "WAITING"
@@ -2223,9 +2189,8 @@ render()
             val dirWord = directionWord
             val riseFallWord = if (dirWord == "BULLISH") "RISE" else "FALL"
             val stageLines = mutableListOf<Pair<String, Boolean>>()
-            val sideMomentum = momentumPercent(sideDirection)
             stageLines.add(
-                "1. MARKET STRUCTURE + MOMENTUM [${if (s1) "✓" else " "}] 4H ${currentH4.ifBlank { "--" }} · MOMENTUM ${String.format(Locale.US, "%.1f", sideMomentum)}% ${if (sideMomentum > 50.0) ">50%" else "NOT >50% · NO OPERATION"}" to s1
+                "1. MARKET STRUCTURE [${if (s1) "✓" else " "}] 4H ${currentH4.ifBlank { "--" }}" to s1
             )
             stageLines.add(
                 "2. $obType 4H ${if (ob?.breakerBlock == true) "BREAKER BLOCK" else "ORDER BLOCK"} [${if (s2) "✓" else " "}] ${if (ob != null) "$obType ${if (ob.breakerBlock) "BREAKER" else "OB"} ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · ${if (ob.direction == "RISE") { if (ob.premiumDiscountOk) "DISCOUNT" else "PREMIUM · BLOCKED" } else { if (ob.premiumDiscountOk) "PREMIUM" else "DISCOUNT · BLOCKED" }} · EQUILIBRIUM ${formatPrice(symbol, ob.equilibriumPrice)} · DISPLACEMENT FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" else if (s1) "WAITING $obType 4H OB + DISPLACEMENT FVG" else "WAITING"}" to s2
@@ -3212,7 +3177,7 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Tap pink + completed 1H close beyond pink = execute (sweep recorded, not required) → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction only, no momentum → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Tap pink + completed 1H close beyond pink, execute after that candle closes within 2H, pink height no value (sweep recorded, not required) → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
 sCard.addView(settingRow("Profit Protection", "Each Ends Outside leg independent · Bullish triggers at upper barrier, bearish at lower barrier · Protects 10% reversal from trigger (trigger +60% protects +50%) · Grows and protects with +10% (grow +70% protects +60%, grow +80% protects +70%) · Other leg not controlled") {})
 sCard.addView(settingRow("Market feed", if (isMarketFeedLive()) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
