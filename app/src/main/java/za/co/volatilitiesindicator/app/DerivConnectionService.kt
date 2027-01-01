@@ -3741,7 +3741,8 @@ if (currentPercent > position.trailingPeakPercent) {
 
     private fun hasValidM15OrderBlock(ob: OrderBlockState): Boolean {
         val h1End = h1TouchCandleEndEpoch(ob)
-        return ob.touched &&
+        // Pink only after Extreme or Regular OB mitigation.
+        return ob.touched && ob.touchedEpoch >= obMitigationStartEpoch(ob) &&
             h1End > 0L && !ob.h1ObRearmRequired &&
             ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
             ob.entryObEpoch >= h1End - 14400L &&
@@ -4178,8 +4179,10 @@ if (currentPercent > position.trailingPeakPercent) {
     ): Boolean {
         val h1End = h1TouchCandleEndEpoch(ob)
         if (ob.firstExecutionEpoch > 0L) return false
-        if (!ob.touched || h1End <= 0L ||
-            ob.h1ObRearmRequired || nowSec < h1End
+        // Pink only after Extreme or Regular OB mitigation,
+        // then expiry of that mitigated 4H candle.
+        if (!ob.touched || ob.touchedEpoch < obMitigationStartEpoch(ob) ||
+            h1End <= 0L || ob.h1ObRearmRequired || nowSec < h1End
         ) return false
 
         // Pink is identified ONCE, on expiry of the mitigated 4H candle.
