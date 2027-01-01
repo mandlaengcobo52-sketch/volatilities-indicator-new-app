@@ -958,8 +958,7 @@ class DerivConnectionService : Service() {
         // Execution requires 4H structure and 2H momentum >50%.
         val firstExecutionReady = ob != null && structureAgrees &&
             ((m15ExecutionReady(symbol, ob, nowSec) && execution1BlockReason.isBlank()) ||
-                (missingRiseFallLegs(symbol, ob) &&
-                    nowSec <= m15ExecutionDeadlineEpoch(ob)))
+                missingRiseFallLegs(symbol, ob))
         val executionReady = firstExecutionReady
         val executionWindowEndsEpoch = when {
             ob != null && hasValidM15OrderBlock(ob) -> m15ExecutionDeadlineEpoch(ob)
@@ -1052,14 +1051,11 @@ class DerivConnectionService : Service() {
                         "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · $execution1BlockReason"
                     ob != null && ob.m15ConfirmationEpoch > 0L &&
                         execution1BlockReason.isNotBlank() ->
-                        "5. 1H CHoCH: ${ob.obType} COMPLETED · EXECUTION BLOCKED · $execution1BlockReason · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
-                    ob != null && ob.m15ConfirmationEpoch > 0L &&
-                        nowSec > m15ExecutionDeadlineEpoch(ob) ->
-                        "5. 1H CHoCH: ${ob.obType} COMPLETED · 60-MINUTE GRACE EXPIRED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                        "5. 1H CHoCH: ${ob.obType} TAP + CLOSE BEYOND PINK COMPLETED · $execution1BlockReason"
                     ob != null && ob.m15ConfirmationEpoch > 0L ->
-                        "5. 1H CHoCH: ${ob.obType} COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                        "5. 1H CHoCH: ${ob.obType} TAP + CLOSE BEYOND PINK COMPLETED · EXECUTION READY"
                     ob != null && hasValidM15OrderBlock(ob) ->
-                        "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING COMPLETED 1H CLOSE BEYOND PINK"
+                        "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING TAP PINK + COMPLETED 1H CLOSE BEYOND PINK"
                     ob != null && ob.touched ->
                         "3. ${ob.obType} 4H OB MITIGATED · WAITING MITIGATED 4H EXPIRY"
                     ob != null -> "3. ${ob.obType} 4H OB MITIGATION: WAITING"
@@ -3795,9 +3791,9 @@ if (currentPercent > position.trailingPeakPercent) {
         if (!quote.isFinite() || quote <= 0.0 ||
             ob.firstExecutionEpoch > 0L || !hasValidM15OrderBlock(ob)
         ) return false
-        if (ob.m15ConfirmationEpoch > 0L &&
-            nowSec <= m15ExecutionDeadlineEpoch(ob)
-        ) return false
+        // Tap + close beyond pink already happened: execute,
+        // never cancel this setup for moving further.
+        if (ob.m15ConfirmationEpoch > 0L) return false
         val tickEpoch = latestTickEpochs[symbol] ?: 0L
         if (tickEpoch <= 0L || nowSec - tickEpoch > 120L) return false
         val pinkHeight = ob.entryObHigh - ob.entryObLow
@@ -4010,18 +4006,14 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
             ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
             ob.premiumDiscountOk &&
-            ob.entrySweepEpoch > 0L &&
-            ob.entrySweepEpoch <= ob.m15ObTouchEpoch &&
             momentumAbove50(symbol, ob.direction, nowSec) &&
-            nowSec in ob.m15ConfirmationEpoch..m15ExecutionDeadlineEpoch(ob)
+            nowSec >= ob.m15ConfirmationEpoch
     }
 
-    // Approved late-execution guard. The 60-minute grace must not chase
-    // an exhausted or invalidated move: 4H structure must still agree,
-    // price must still be beyond pink, price must not have moved more
-    // than one pink height beyond the CHoCH confirmation close, the
-    // opposite 4H OB must not have been mitigated after CHoCH, and
-    // execution after reconnect must use a fresh tick.
+    // Tap pink + completed close beyond pink must execute.
+    // No late block for exhausted move, price back inside
+    // pink, opposite OB mitigation, or old confirmation.
+    // Only wait for a fresh tick so entry price is real.
     private fun lateExecutionGuardBlockReason(
         symbol: String,
         ob: OrderBlockState,
@@ -4029,62 +4021,11 @@ if (currentPercent > position.trailingPeakPercent) {
         nowSec: Long
     ): String {
         if (ob.firstExecutionEpoch > 0L || ob.m15ConfirmationEpoch <= 0L) return ""
-        if (ob.execution1BlockReason.isNotBlank() &&
-            ob.execution1BlockEpoch == ob.m15ConfirmationEpoch &&
-            ob.execution1BlockPinkIdentifiedEpoch == ob.entryObIdentifiedEpoch
-        ) return ob.execution1BlockReason
-
-        val expectedStructure = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-        val currentH4 = currentStructurePair(symbol)?.first.orEmpty()
-        if (currentH4.isBlank()) return "WAITING 4H STRUCTURE"
-        if (currentH4 != expectedStructure) return "4H STRUCTURE NO LONGER AGREES"
-
         val tickEpoch = latestTickEpochs[symbol] ?: 0L
         val connectedTickEpoch = tickEpochAtConnect[symbol] ?: 0L
         if (quote <= 0.0 || tickEpoch <= 0L || nowSec - tickEpoch > 120L ||
             tickEpoch <= connectedTickEpoch
         ) return "WAITING FRESH TICK"
-
-        val pinkHeight = ob.entryObHigh - ob.entryObLow
-        if (pinkHeight <= 0.0 || ob.m15ConfirmationClose <= 0.0) {
-            return "PINK / CHoCH CLOSE INVALID"
-        }
-        if (ob.direction == "RISE" && quote <= ob.entryObHigh) {
-            return "PRICE BACK INSIDE / BELOW PINK"
-        }
-        if (ob.direction != "RISE" && quote >= ob.entryObLow) {
-            return "PRICE BACK INSIDE / ABOVE PINK"
-        }
-
-        val candlesAfterChoch = candlesByIndex[symbol].orEmpty()
-            .filter { it.epoch >= ob.m15ConfirmationEpoch }
-        val exhausted = if (ob.direction == "RISE") {
-            quote > ob.m15ConfirmationClose + pinkHeight ||
-                candlesAfterChoch.any {
-                    it.high > ob.m15ConfirmationClose + pinkHeight
-                }
-        } else {
-            quote < ob.m15ConfirmationClose - pinkHeight ||
-                candlesAfterChoch.any {
-                    it.low < ob.m15ConfirmationClose - pinkHeight
-                }
-        }
-        if (exhausted) {
-            return "EXHAUSTED · MORE THAN ONE PINK HEIGHT BEYOND CHoCH CLOSE"
-        }
-
-        val oppositeMitigatedAfterChoch =
-            activeOrderBlocksByIndex[symbol].orEmpty().any { other ->
-                other.direction != ob.direction &&
-                    other.low > 0.0 && other.high > other.low &&
-                    (quote in other.low..other.high ||
-                        candlesAfterChoch.any { candle ->
-                            candleTouchesZone(candle, other.low, other.high)
-                        })
-            }
-        if (oppositeMitigatedAfterChoch) {
-            return "OPPOSITE 4H OB MITIGATED AFTER CHoCH"
-        }
         return ""
     }
 
@@ -4131,21 +4072,16 @@ if (currentPercent > position.trailingPeakPercent) {
                 "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · READY · ${riseFallExecutionLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
             ob.m15ConfirmationEpoch > 0L && !ob.premiumDiscountOk ->
                 "6. EXECUTION: BLOCKED · $dirWord OB IN ${premiumDiscountLabel(ob)} OF DEALING RANGE · EQUILIBRIUM ${ob.equilibriumPrice} · ONLY ${if (ob.direction == "RISE") "DISCOUNT BUYS" else "PREMIUM SELLS"}"
-            ob.m15ConfirmationEpoch > 0L && ob.entrySweepEpoch <= 0L ->
-                "6. EXECUTION: BLOCKED · NO 1H LIQUIDITY SWEEP + RECLAIM BEFORE CHoCH"
             ob.m15ConfirmationEpoch > 0L && momentumPct <= 50.0 ->
                 "6. EXECUTION: BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPct)}% NOT >50% · NO EXECUTION"
             ob.m15ConfirmationEpoch > 0L && guardReason.startsWith("WAITING") ->
                 "6. EXECUTION: WAITING · ${ob.obType} 1H CHoCH COMPLETED · $guardReason"
             ob.m15ConfirmationEpoch > 0L && guardReason.isNotBlank() ->
-                "5. 1H CHoCH: ${ob.obType} COMPLETED · EXECUTION BLOCKED · $guardReason · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
-            ob.m15ConfirmationEpoch > 0L &&
-                nowSec > m15ExecutionDeadlineEpoch(ob) ->
-                "5. 1H CHoCH: ${ob.obType} COMPLETED · 60-MINUTE GRACE EXPIRED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                "5. 1H CHoCH: ${ob.obType} TAP + CLOSE BEYOND PINK COMPLETED · $guardReason"
             ob.m15ConfirmationEpoch > 0L ->
-                "5. 1H CHoCH: ${ob.obType} COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                "5. 1H CHoCH: ${ob.obType} TAP + CLOSE BEYOND PINK COMPLETED · EXECUTION READY"
             hasValidM15OrderBlock(ob) ->
-                "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING 1H LIQUIDITY SWEEP + RECLAIM THEN COMPLETED 1H CLOSE BEYOND PINK"
+                "5. 1H CHoCH: ${ob.obType} NOT COMPLETED · WAITING TAP PINK + COMPLETED 1H CLOSE BEYOND PINK"
             ob.touched ->
                 "3. ${ob.obType} 4H ${if (ob.breakerBlock) "BREAKER RETEST" else "OB"} MITIGATED · WAITING MITIGATED 4H EXPIRY"
             ob.breakerBlock ->
@@ -4295,13 +4231,13 @@ if (currentPercent > position.trailingPeakPercent) {
             ob.entryObIdentifiedEpoch.takeIf { it > 0L } ?: h1End
         }
 
-        // Step 5: liquidity sweep first, then CHoCH. A completed
-        // 1H candle after the pink candle must wick through pink
-        // (below pink low for bullish, above pink high for
-        // bearish) and reclaim back inside pink, before or on
-        // the CHoCH candle. The CHoCH candle itself must tap
-        // pink and close beyond pink, directional body at
-        // least 50% of candle range.
+        // Step 5: tap pink + completed 1H close beyond pink
+        // must execute. Bullish: tap pink, close above pink
+        // high. Bearish: tap pink, close below pink low.
+        // Liquidity sweep is recorded when present, but it is
+        // NOT required and must never block execution. No body
+        // gate. No grace expiry: the first tap + close beyond
+        // pink stays confirmed until it executes.
         var confirmation: DerivApiClient.Candle? = null
         var confirmationSweep: DerivApiClient.Candle? = null
         for (candle in closed) {
@@ -4312,17 +4248,9 @@ if (currentPercent > position.trailingPeakPercent) {
             } else {
                 candle.close < chosenLow
             }
-            val range = candle.high - candle.low
-            val body = kotlin.math.abs(candle.close - candle.open)
-            val directionalBody = if (ob.direction == "RISE") {
-                candle.close > candle.open
-            } else {
-                candle.close < candle.open
-            }
-            if (range > 0.0 && directionalBody && closeBeyond &&
-                body >= range * 0.50
-            ) {
-                val sweep = closed.lastOrNull { sweepCandle ->
+            if (closeBeyond) {
+                confirmation = candle
+                confirmationSweep = closed.lastOrNull { sweepCandle ->
                     sweepCandle.epoch > chosenEpoch &&
                         sweepCandle.epoch <= candle.epoch &&
                         if (ob.direction == "RISE") {
@@ -4333,21 +4261,8 @@ if (currentPercent > position.trailingPeakPercent) {
                                 sweepCandle.close <= chosenHigh
                         }
                 }
-                if (sweep != null) {
-                    confirmation = candle
-                    confirmationSweep = sweep
-                }
+                break
             }
-        }
-        // An old CHoCH close only means wait for the next completed 1H
-        // tap + close beyond pink, unless price has moved more than one
-        // pink height beyond pink; that setup is cancelled by the tick /
-        // touch evaluation.
-        if (confirmation != null &&
-            nowSec > confirmation.epoch + 3600L + m15ExecutionGraceSec
-        ) {
-            confirmation = null
-            confirmationSweep = null
         }
         val confirmationEpoch = confirmation?.let { it.epoch + 3600L } ?: 0L
 
@@ -6410,8 +6325,7 @@ if (currentPercent > position.trailingPeakPercent) {
             setupMatchesCurrentStructure(symbol, ob) &&
                 ((m15ExecutionReady(symbol, ob, nowSec) &&
                     lateExecutionGuardBlockReason(symbol, ob, quote, nowSec).isBlank()) ||
-                    (missingRiseFallLegs(symbol, ob) &&
-                        nowSec <= m15ExecutionDeadlineEpoch(ob)))
+                    missingRiseFallLegs(symbol, ob))
         }.distinct().sortedByDescending { it.m15ConfirmationEpoch }
         if (readyCandidates.isEmpty()) return
 
@@ -6500,8 +6414,11 @@ if (currentPercent > position.trailingPeakPercent) {
                 "4. 1H OB (PINK): ${ob.entryObLow}-${ob.entryObHigh} " +
                     "IDENTIFIED (${ts(ob.entryObIdentifiedEpoch)})"
             val auditStage5 =
-                "5. LIQUIDITY SWEEP + 1H CHoCH: SWEEP ${ob.entrySweepExtreme} " +
-                    "THROUGH ${ob.entrySweepPrice} (${ts(ob.entrySweepEpoch)}) · " +
+                "5. 1H CHoCH: TAP PINK + CLOSE BEYOND PINK · " +
+                    (if (ob.entrySweepEpoch > 0L) {
+                        "SWEEP ${ob.entrySweepExtreme} THROUGH " +
+                            "${ob.entrySweepPrice} (${ts(ob.entrySweepEpoch)}) · "
+                    } else "NO SWEEP REQUIRED · ") +
                     "CHoCH COMPLETED · CLOSE BEYOND PINK " +
                     "${ob.m15ConfirmationClose} (${ts(ob.m15ConfirmationEpoch)}) · " +
                     "OPPOSITE LIQUIDITY TARGET ${if (ob.liquidityTargetPrice > 0.0) ob.liquidityTargetPrice.toString() else "NONE FOUND"}"
