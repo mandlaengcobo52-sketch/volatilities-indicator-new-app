@@ -1838,72 +1838,17 @@ render()
         }
         fun waitingPinkRevisit(ob: OrderBlockState?): Boolean = false
         fun lateExecutionGuardBlockReason(ob: OrderBlockState?): String {
+            // Tap pink + close beyond pink must execute.
+            // Only wait for a fresh tick.
             if (ob == null || ob.firstExecutionEpoch > 0L ||
                 ob.m15ConfirmationEpoch <= 0L
             ) return ""
-            if (ob.execution1BlockReason.isNotBlank() &&
-                ob.execution1BlockEpoch == ob.m15ConfirmationEpoch &&
-                ob.execution1BlockPinkIdentifiedEpoch == ob.entryObIdentifiedEpoch
-            ) return ob.execution1BlockReason
-
-            val expectedStructure =
-                if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-            if (currentH4.isBlank()) return "WAITING 4H STRUCTURE"
-            if (currentH4 != expectedStructure) {
-                return "4H STRUCTURE NO LONGER AGREES"
-            }
-
             val quote = price ?: 0.0
             val tickEpoch = svc?.latestTickEpochs?.get(symbol) ?: 0L
             val connectedTickEpoch = svc?.tickEpochAtConnect?.get(symbol) ?: 0L
             if (quote <= 0.0 || tickEpoch <= 0L ||
                 nowSec - tickEpoch > 120L || tickEpoch <= connectedTickEpoch
             ) return "WAITING FRESH TICK"
-
-            val pinkHeight = ob.entryObHigh - ob.entryObLow
-            if (pinkHeight <= 0.0 || ob.m15ConfirmationClose <= 0.0) {
-                return "PINK / CHoCH CLOSE INVALID"
-            }
-            if (ob.direction == "RISE" && quote <= ob.entryObHigh) {
-                return "PRICE BACK INSIDE / BELOW PINK"
-            }
-            if (ob.direction != "RISE" && quote >= ob.entryObLow) {
-                return "PRICE BACK INSIDE / ABOVE PINK"
-            }
-
-            val h1Candles = candlesByIndex[symbol]?.takeIf { it.isNotEmpty() }
-                ?: svc?.candlesByIndex?.get(symbol)
-                ?: emptyList()
-            val candlesAfterChoch = h1Candles
-                .filter { it.epoch >= ob.m15ConfirmationEpoch }
-            val exhausted = if (ob.direction == "RISE") {
-                quote > ob.m15ConfirmationClose + pinkHeight ||
-                    candlesAfterChoch.any {
-                        it.high > ob.m15ConfirmationClose + pinkHeight
-                    }
-            } else {
-                quote < ob.m15ConfirmationClose - pinkHeight ||
-                    candlesAfterChoch.any {
-                        it.low < ob.m15ConfirmationClose - pinkHeight
-                    }
-            }
-            if (exhausted) {
-                return "EXHAUSTED · MORE THAN ONE PINK HEIGHT BEYOND CHoCH CLOSE"
-            }
-
-            val oppositeMitigatedAfterChoch =
-                svc?.activeOrderBlocksByIndex?.get(symbol).orEmpty().any { other ->
-                    other.direction != ob.direction &&
-                        other.low > 0.0 && other.high > other.low &&
-                        (quote in other.low..other.high ||
-                            candlesAfterChoch.any { candle ->
-                                candle.low <= other.high &&
-                                    candle.high >= other.low
-                            })
-                }
-            if (oppositeMitigatedAfterChoch) {
-                return "OPPOSITE 4H OB MITIGATED AFTER CHoCH"
-            }
             return ""
         }
         fun execution1BlockText(ob: OrderBlockState?): String =
@@ -1957,10 +1902,8 @@ render()
                 ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
                 ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
                 ob.premiumDiscountOk &&
-                ob.entrySweepEpoch > 0L &&
-                ob.entrySweepEpoch <= ob.m15ObTouchEpoch &&
                 momentumReady(ob.direction) &&
-                nowSec in ob.m15ConfirmationEpoch..executionDeadline(ob)
+                nowSec >= ob.m15ConfirmationEpoch
         }
         fun existingEndsOutsideRoles(ob: OrderBlockState?): List<String> {
             if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
@@ -2035,25 +1978,17 @@ render()
                 recoveryClosing(ob.direction) && ob.m15ConfirmationEpoch > 0L ->
                     "6. $dirWord ${ob.obType} RECOVERY WAITING ORIGINAL BASKET TO CLOSE"
                 executionReady(ob) ->
-                    "6. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))} · UNTIL ${formatDateTime(executionDeadline(ob))}"
+                    "6. $dirWord ${ob.obType} EXECUTION READY · TAP + CLOSE BEYOND PINK · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))}"
                 ob.m15ConfirmationEpoch > 0L && !ob.premiumDiscountOk ->
                     "6. $dirWord ${ob.obType} EXECUTION BLOCKED · OB NOT IN ${if (ob.direction == "RISE") "DISCOUNT" else "PREMIUM"} · EQUILIBRIUM ${ob.equilibriumPrice}"
-                ob.m15ConfirmationEpoch > 0L && ob.entrySweepEpoch <= 0L ->
-                    "6. $dirWord ${ob.obType} EXECUTION BLOCKED · NO 1H LIQUIDITY SWEEP + RECLAIM BEFORE CHoCH"
                 ob.m15ConfirmationEpoch > 0L && !momentumReady(ob.direction) ->
                     "6. $dirWord ${ob.obType} EXECUTION BLOCKED · MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(ob.direction))}% NOT >50% · NO EXECUTION"
-                ob.m15ConfirmationEpoch > 0L &&
-                    guardReason.startsWith("WAITING") ->
-                    "6. $dirWord ${ob.obType} CHoCH COMPLETED · $guardReason · GRACE UNTIL ${formatDateTime(executionDeadline(ob))}"
                 ob.m15ConfirmationEpoch > 0L && guardReason.isNotBlank() ->
-                    "5. $dirWord ${ob.obType} CHoCH COMPLETED · EXECUTION BLOCKED · $guardReason · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
-                ob.m15ConfirmationEpoch > 0L &&
-                    nowSec > executionDeadline(ob) ->
-                    "5. $dirWord ${ob.obType} CHoCH COMPLETED · 60-MINUTE GRACE EXPIRED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                    "5. $dirWord ${ob.obType} TAP + CLOSE BEYOND PINK COMPLETED · $guardReason"
                 ob.m15ConfirmationEpoch > 0L ->
-                    "5. $dirWord ${ob.obType} CHoCH COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                    "5. $dirWord ${ob.obType} TAP + CLOSE BEYOND PINK COMPLETED · EXECUTION READY"
                 hasM15Ob(ob) ->
-                    "5. $dirWord ${ob.obType} 1H CHoCH NOT COMPLETED · WAITING 1H LIQUIDITY SWEEP + RECLAIM THEN COMPLETED 1H CLOSE BEYOND PINK"
+                    "5. $dirWord ${ob.obType} 1H CHoCH NOT COMPLETED · WAITING TAP PINK + COMPLETED 1H CLOSE BEYOND PINK"
                 obMitigated(ob) ->
                     "3. $dirWord ${ob.obType} 4H ${if (ob.breakerBlock) "BREAKER RETEST" else "OB"} MITIGATED · WAITING MITIGATED 4H EXPIRY"
                 ob.breakerBlock ->
@@ -2215,7 +2150,7 @@ render()
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · MOMENTUM >50% · 1H PINK + LIQUIDITY SWEEP + 1H CHoCH · OPPOSITE LIQUIDITY TARGET · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
+            "MODE: EXTREME + REGULAR 4H OB INDEPENDENT · PREMIUM/DISCOUNT · BREAKER ON FAILED OB · MOMENTUM >50% · 1H PINK TAP + CLOSE BEYOND PINK = EXECUTE · SWEEP RECORDED NOT REQUIRED · OPPOSITE LIQUIDITY TARGET · ENDS OUTSIDE ONLY · BULLISH + BEARISH SIMULTANEOUS · 2% EACH · 12H · FIXED BARRIERS (BEARISH UPPER/LOWER SWAPPED) · EACH LEG TRAILS INDEPENDENT AT ITS BARRIER · PROTECTS 10% REVERSAL · GROWS AND PROTECTS WITH +10%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
@@ -2265,32 +2200,23 @@ render()
                 recoveryClosing(sideDirection) ->
                     "RECOVERY WAITING ORIGINAL BASKET TO CLOSE"
                 executionReady(ob) && !autoTradingEnabled ->
-                    "EXECUTION READY · ${executionStakeLabel(ob, sideDirection, recoveryPendingSide)} · AUTO OFF · EXECUTE BY ${formatDateTime(executionDeadline(ob))}"
+                    "EXECUTION READY · TAP + CLOSE BEYOND PINK · ${executionStakeLabel(ob, sideDirection, recoveryPendingSide)} · AUTO OFF"
                 executionReady(ob) ->
-                    "EXECUTION READY · ${executionStakeLabel(ob, sideDirection, recoveryPendingSide)} UNTIL ${formatDateTime(executionDeadline(ob))}"
+                    "EXECUTION READY · TAP + CLOSE BEYOND PINK · ${executionStakeLabel(ob, sideDirection, recoveryPendingSide)}"
                 ob != null && ob.m15ConfirmationEpoch > 0L &&
                     !ob.premiumDiscountOk ->
                     "EXECUTION BLOCKED · OB NOT IN ${if (ob.direction == "RISE") "DISCOUNT" else "PREMIUM"} · EQUILIBRIUM ${formatPrice(symbol, ob.equilibriumPrice)}"
                 ob != null && ob.m15ConfirmationEpoch > 0L &&
-                    ob.entrySweepEpoch <= 0L ->
-                    "EXECUTION BLOCKED · NO 1H LIQUIDITY SWEEP + RECLAIM BEFORE CHoCH"
-                ob != null && ob.m15ConfirmationEpoch > 0L &&
-                    guardReason.startsWith("WAITING") ->
-                    "CHoCH COMPLETED · $guardReason · GRACE UNTIL ${formatDateTime(executionDeadline(ob))}"
-                ob != null && ob.m15ConfirmationEpoch > 0L &&
                     guardReason.isNotBlank() ->
-                    "CHoCH COMPLETED · EXECUTION BLOCKED · $guardReason · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
-                ob != null && ob.m15ConfirmationEpoch > 0L &&
-                    nowSec > executionDeadline(ob) ->
-                    "CHoCH COMPLETED · 60-MINUTE GRACE EXPIRED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                    "TAP + CLOSE BEYOND PINK COMPLETED · $guardReason"
                 ob != null && ob.m15ConfirmationEpoch > 0L ->
-                    "CHoCH COMPLETED · EXECUTION BLOCKED · WAITING FRESH 1H TAP + CLOSE BEYOND PINK"
+                    "TAP + CLOSE BEYOND PINK COMPLETED · EXECUTION READY"
                 recoveryPendingSide ->
                     "RECOVERY WAITING NEW SETUP · 1 x $sideDirection 0.6% AFTER PINK + CHoCH · EXPIRY = ORIGINAL EXPIRY"
                 ob != null && ob.m15ConfirmationEpoch > 0L &&
                     !momentumReady(sideDirection) ->
                     "MOMENTUM ${String.format(Locale.US, "%.1f", momentumPercent(sideDirection))}% NOT >50% · NO EXECUTION"
-                hasM15Ob(ob) -> "WAITING 1H LIQUIDITY SWEEP + CHoCH"
+                hasM15Ob(ob) -> "WAITING TAP PINK + 1H CLOSE BEYOND PINK"
                 ob != null && obMitigated(ob) -> "WAITING PREVIOUS STAGES"
                 else -> "WAITING"
             }
@@ -2313,7 +2239,7 @@ render()
                 )
             }
             stageLines.add(
-                "5. LIQUIDITY SWEEP + 1H CHoCH [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "SWEEP ${formatPrice(symbol, ob.entrySweepExtreme)} THROUGH ${formatPrice(symbol, ob.entrySweepPrice)} @ ${formatDateTime(ob.entrySweepEpoch)} · CHoCH COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)} · TARGET ${if (ob.liquidityTargetPrice > 0.0) formatPrice(symbol, ob.liquidityTargetPrice) else "NONE"}" else if (s4) "NOT COMPLETED · WAITING 1H LIQUIDITY SWEEP + RECLAIM THEN COMPLETED 1H CLOSE BEYOND PINK" else "WAITING"}" to s5
+                "5. 1H CHoCH TAP PINK + CLOSE BEYOND PINK [${if (s5) "✓" else " "}] ${if (ob != null && ob.m15ConfirmationEpoch > 0L) "${if (ob.entrySweepEpoch > 0L) "SWEEP ${formatPrice(symbol, ob.entrySweepExtreme)} THROUGH ${formatPrice(symbol, ob.entrySweepPrice)} @ ${formatDateTime(ob.entrySweepEpoch)} · " else "NO SWEEP REQUIRED · "}CHoCH COMPLETED · CLOSE BEYOND PINK ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)} · TARGET ${if (ob.liquidityTargetPrice > 0.0) formatPrice(symbol, ob.liquidityTargetPrice) else "NONE"}" else if (s4) "NOT COMPLETED · WAITING TAP PINK + COMPLETED 1H CLOSE BEYOND PINK" else "WAITING"}" to s5
             )
             stageLines.add(
                 "6. EXECUTION [${if (s6) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "$obType EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)} · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s6
@@ -3286,7 +3212,7 @@ render()
             }
             render()
         })
-sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 1H liquidity sweep + reclaim then completed 1H CHoCH tap pink + close beyond pink → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
+sCard.addView(settingRow("Strategy Engine", "1 4H direction + 2H momentum >50% (last 20 completed 2H, body >=50% range) → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Tap pink + completed 1H close beyond pink = execute (sweep recorded, not required) → 6 Execution Bullish + Bearish Ends Outside simultaneous · 2% each · 12H · Fixed barriers, bearish upper/lower swapped") {})
 sCard.addView(settingRow("Profit Protection", "Each Ends Outside leg independent · Bullish triggers at upper barrier, bearish at lower barrier · Protects 10% reversal from trigger (trigger +60% protects +50%) · Grows and protects with +10% (grow +70% protects +60%, grow +80% protects +70%) · Other leg not controlled") {})
 sCard.addView(settingRow("Market feed", if (isMarketFeedLive()) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
