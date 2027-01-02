@@ -64,6 +64,11 @@ class DerivConnectionService : Service() {
     @Volatile private var lastForceReconnectAtMs = 0L
     @Volatile private var lastMarketDataWallMs = 0L
     private val subscribedContracts = Collections.newSetFromMap(ConcurrentHashMap(mapOf(0L to true)).apply { clear() })
+    private val openContractSubscribeQueue = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    private val openContractLastUpdateMs = ConcurrentHashMap<Long, Long>()
+    @Volatile private var openContractRateLimitUntilMs = 0L
+    @Volatile private var lastOpenContractRequestMs = 0L
+    @Volatile private var openContractDrainScheduled = false
         private val serviceHandler = Handler(Looper.getMainLooper())
     private var candleRefreshTickCount = 0
     @Volatile private var enginePublishInFlight = false
@@ -139,13 +144,24 @@ class DerivConnectionService : Service() {
                         savePositions()
                         pollPositionSnapshot(pos.contractId)
                     }
+                // Subscribed contracts already stream live updates.
+                // Never poll them: polling every running contract
+                // every 15s caused proposal_open_contract rate limit.
+                // Queue missing/stale subscriptions only; drain sends
+                // one per second.
                 positions.values
                     .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
                     .forEach { pos ->
                         if (pos.contractId !in subscribedContracts) {
                             subscribePosition(pos.contractId)
                         } else {
-                            pollPositionSnapshot(pos.contractId)
+                            val lastUpdateMs = openContractLastUpdateMs[pos.contractId] ?: 0L
+                            if (lastUpdateMs > 0L &&
+                                System.currentTimeMillis() - lastUpdateMs > 90_000L
+                            ) {
+                                subscribedContracts.remove(pos.contractId)
+                                subscribePosition(pos.contractId)
+                            }
                         }
                     }
             }
@@ -529,6 +545,8 @@ class DerivConnectionService : Service() {
         pendingRequests.clear()
         pendingContractsForRequests.clear()
         subscribedContracts.clear()
+                openContractSubscribeQueue.clear()
+                openContractLastUpdateMs.clear()
         positions.clear()
         originalTriggered.clear()
         loadPositions()
@@ -617,6 +635,8 @@ class DerivConnectionService : Service() {
         pendingRequests.clear()
         pendingContractsForRequests.clear()
         subscribedContracts.clear()
+                openContractSubscribeQueue.clear()
+                openContractLastUpdateMs.clear()
         oauthPrefs.edit().putString("oauth_mode", executionMode).apply()
         positions.clear()
         originalTriggered.clear()
@@ -649,6 +669,8 @@ class DerivConnectionService : Service() {
                     connectingSinceMs = System.currentTimeMillis()
                 }
                 subscribedContracts.clear()
+                openContractSubscribeQueue.clear()
+                openContractLastUpdateMs.clear()
                 updateNotificationText("Reconnecting to Deriv...")
                 activityCallback?.onConnecting(message)
             }
@@ -785,6 +807,7 @@ class DerivConnectionService : Service() {
             }
 
             override fun onError(message: String) {
+                noteOpenContractRateLimit(message)
                 activityCallback?.onError(message)
             }
 
@@ -800,6 +823,8 @@ class DerivConnectionService : Service() {
                 lastDisconnectAtMs = System.currentTimeMillis()
                 serviceHandler.postDelayed({ ensureConnectionWatchdog() }, 3000L)
                 subscribedContracts.clear()
+                openContractSubscribeQueue.clear()
+                openContractLastUpdateMs.clear()
                 // Suppressed: no pop-up message when the app cannot
                 // connect, for example when there is no data or network.
                 // Auto-reconnect continues silently.
@@ -863,9 +888,15 @@ class DerivConnectionService : Service() {
                 }
             } else {
                 client.refreshHistoricalCandles()
+                // No polling subscribed contracts on heartbeat.
+                // Queue missing subscriptions only, staggered.
                 positions.values
                     .filter { (it.status == "OPEN" || it.status == "CLOSING") && it.contractId > 0L }
-                    .forEach { pollPositionSnapshot(it.contractId) }
+                    .forEach { pos ->
+                        if (pos.contractId !in subscribedContracts) {
+                            subscribePosition(pos.contractId)
+                        }
+                    }
                 indexes.forEach { sym ->
                     m15CandlesByIndex[sym]?.let { evaluateOrderBlockTouchState(sym, it) }
                     latestPrices[sym]?.let { evaluateOriginalEntries(sym, it) }
@@ -1699,6 +1730,12 @@ class DerivConnectionService : Service() {
             ?: positions.values.firstOrNull { echoSellContractId > 0L && it.contractId == echoSellContractId }?.localId
         val error = json.optJSONObject("error")
         if (error != null) {
+            noteOpenContractRateLimit(error.optString("message", ""))
+            if (json.optString("msg_type") == "proposal_open_contract" &&
+                error.optString("message", "").contains("rate limit", ignoreCase = true)
+            ) {
+                openContractRateLimitUntilMs = System.currentTimeMillis() + 60_000L
+            }
             if (localId != null) {
                 pendingRequests.remove(reqId)
                 pendingContractsForRequests.remove(reqId)
@@ -1967,7 +2004,7 @@ class DerivConnectionService : Service() {
                 position.openedAtEpoch = buy.optLong("purchase_time", System.currentTimeMillis() / 1000L)
                 position.executionEpoch = position.openedAtEpoch
                 savePositions()
-                subscribePosition(position.contractId)
+                subscribePosition(position.contractId, urgent = true)
                 notifyTradeExecuted(position)
             }
             "sell" -> {
@@ -1986,6 +2023,8 @@ class DerivConnectionService : Service() {
                     val exitSpot = latestPrices[closingPosition.symbol] ?: 0.0
                     if (exitSpot.isFinite() && exitSpot > 0.0) closingPosition.exitPrice = exitSpot
                     subscribedContracts.remove(soldContractId)
+                    openContractSubscribeQueue.remove(soldContractId)
+                    openContractLastUpdateMs.remove(soldContractId)
                     closingPosition.status = "CLOSED"
                     closingPosition.canSell = false
                     closingPosition.trailingClosePending = false
@@ -2094,20 +2133,101 @@ class DerivConnectionService : Service() {
             }
         }
     }
-        private fun subscribePosition(contractId: Long) {
-        if (contractId <= 0L || contractId in subscribedContracts) return
+        private fun noteOpenContractRateLimit(message: String) {
+        if (message.contains("rate limit", ignoreCase = true) &&
+            message.contains("proposal_open_contract", ignoreCase = true)
+        ) {
+            // Pause new open-contract requests 60 seconds.
+            openContractRateLimitUntilMs = System.currentTimeMillis() + 60_000L
+        }
+        if (message.contains("subscription closed", ignoreCase = true)) {
+            // Contract id is not given. Mark subscriptions stale;
+            // candle task requeues them and drain resubscribes
+            // one per second, after a short pause.
+            openContractLastUpdateMs.keys.forEach {
+                openContractLastUpdateMs[it] = 1L
+            }
+            val pauseUntilMs = System.currentTimeMillis() + 15_000L
+            if (pauseUntilMs > openContractRateLimitUntilMs) {
+                openContractRateLimitUntilMs = pauseUntilMs
+            }
+        }
+    }
+
+    private fun sendOpenContractSubscribe(contractId: Long): Boolean {
         subscribedContracts.add(contractId)
+        openContractLastUpdateMs[contractId] = System.currentTimeMillis()
+        lastOpenContractRequestMs = System.currentTimeMillis()
         val req = JSONObject()
             .put("proposal_open_contract", 1)
             .put("contract_id", contractId)
             .put("subscribe", 1)
         if (!client.send(req)) {
             subscribedContracts.remove(contractId)
+            return false
         }
+        return true
+    }
+
+    private fun scheduleOpenContractDrain(delayMs: Long) {
+        if (openContractDrainScheduled) return
+        openContractDrainScheduled = true
+        serviceHandler.postDelayed({
+            openContractDrainScheduled = false
+            drainOpenContractSubscribeQueue()
+        }, delayMs.coerceAtLeast(0L))
+    }
+
+    private fun drainOpenContractSubscribeQueue() {
+        if (openContractSubscribeQueue.isEmpty()) return
+        if (!accountConnected) {
+            scheduleOpenContractDrain(5_000L)
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < openContractRateLimitUntilMs) {
+            scheduleOpenContractDrain(openContractRateLimitUntilMs - nowMs)
+            return
+        }
+        val sinceLastMs = nowMs - lastOpenContractRequestMs
+        if (sinceLastMs < 1_000L) {
+            scheduleOpenContractDrain(1_000L - sinceLastMs)
+            return
+        }
+        val contractId = openContractSubscribeQueue.firstOrNull() ?: return
+        openContractSubscribeQueue.remove(contractId)
+        val stillOpen = positions.values.any {
+            it.contractId == contractId &&
+                (it.status == "OPEN" || it.status == "CLOSING")
+        }
+        if (stillOpen && contractId !in subscribedContracts) {
+            sendOpenContractSubscribe(contractId)
+        }
+        if (openContractSubscribeQueue.isNotEmpty()) {
+            scheduleOpenContractDrain(1_000L)
+        }
+    }
+
+        private fun subscribePosition(contractId: Long, urgent: Boolean = false) {
+        if (contractId <= 0L || contractId in subscribedContracts) return
+        if (urgent && accountConnected &&
+            System.currentTimeMillis() >= openContractRateLimitUntilMs
+        ) {
+            openContractSubscribeQueue.remove(contractId)
+            sendOpenContractSubscribe(contractId)
+            return
+        }
+        // Stagger resubscribe after reconnect: queue, one per second.
+        openContractSubscribeQueue.add(contractId)
+        scheduleOpenContractDrain(0L)
     }
 
     private fun pollPositionSnapshot(contractId: Long) {
         if (contractId <= 0L) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < openContractRateLimitUntilMs) return
+        if (nowMs - lastOpenContractRequestMs < 1_000L) return
+        lastOpenContractRequestMs = nowMs
         val req = JSONObject()
             .put("proposal_open_contract", 1)
             .put("contract_id", contractId)
@@ -2117,6 +2237,7 @@ class DerivConnectionService : Service() {
     private fun handleOpenContract(contract: JSONObject) {
         val contractId = contract.optLong("contract_id", 0L)
         if (contractId <= 0L) return
+        openContractLastUpdateMs[contractId] = System.currentTimeMillis()
         val isVirtualFlag = contract.optInt("is_virtual", -1)
         if (isVirtualFlag == 1 && !executionMode.equals("DEMO", true)) return
         if (isVirtualFlag == 0 && !executionMode.equals("REAL", true)) return
@@ -2215,6 +2336,8 @@ class DerivConnectionService : Service() {
         }
         if (isSold) {
             subscribedContracts.remove(contractId)
+            openContractSubscribeQueue.remove(contractId)
+            openContractLastUpdateMs.remove(contractId)
             position.status = "CLOSED"
             position.canSell = false
             position.trailingClosePending = false
@@ -8192,4 +8315,3 @@ Notification.Builder(this, CHANNEL_ID)
     }
         }
         
-
