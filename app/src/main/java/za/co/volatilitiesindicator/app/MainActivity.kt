@@ -83,7 +83,7 @@ class MainActivity : Activity() {
     private val qualificationViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val checklistContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
     private val chartViews = HashMap(mapOf("R_10" to null as SmcCandleChartView?)).apply { clear() }
-    private val chartTimeframes = HashMap(mapOf("R_10" to "H1")).apply { clear() }
+    private val chartTimeframes = HashMap(mapOf("R_10" to "H4")).apply { clear() }
     // Both lists start collapsed for every symbol. A symbol is present in a
     // set only after the user taps that list header to expand it.
     private val expandedOrderBlockLists = HashSet<String>()
@@ -1378,7 +1378,7 @@ render()
             checklistContainers[symbol] = chkBox
             idxCard.addView(chkBox)
 
-            val activeTf = chartTimeframes[symbol] ?: "H1"
+            val activeTf = chartTimeframes[symbol] ?: "H4"
             val chartView = SmcCandleChartView(this, symbol).apply {
                 visibility = if (activeTf == "HIDE") View.GONE else View.VISIBLE
             }
@@ -1387,6 +1387,13 @@ render()
             val tfRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(8), 0, dp(4))
+            }
+            val btnH4 = TextView(this).apply {
+                text = "H4 CHART"
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(5), dp(10), dp(5))
             }
             val btnH1 = TextView(this).apply {
                 text = "H1 CHART"
@@ -1411,7 +1418,7 @@ render()
             }
 
             fun styleChartButtons(selected: String) {
-                listOf("H1" to btnH1, "15M" to btnM15, "HIDE" to btnHide).forEach { (mode, btn) ->
+                listOf("H4" to btnH4, "H1" to btnH1, "15M" to btnM15, "HIDE" to btnHide).forEach { (mode, btn) ->
                     val on = selected == mode
                     btn.setTextColor(if (on) Color.BLACK else cyan)
                     btn.background = rounded(if (on) green else Color.TRANSPARENT, lineColor, 8)
@@ -1419,6 +1426,12 @@ render()
             }
             styleChartButtons(activeTf)
 
+            btnH4.setOnClickListener {
+                chartTimeframes[symbol] = "H4"
+                styleChartButtons("H4")
+                chartView.visibility = View.VISIBLE
+                chartView.invalidate()
+            }
             btnH1.setOnClickListener {
                 chartTimeframes[symbol] = "H1"
                 styleChartButtons("H1")
@@ -1437,6 +1450,8 @@ render()
                 chartView.visibility = View.GONE
             }
 
+            tfRow.addView(btnH4)
+            tfRow.addView(spaceWidth(6))
             tfRow.addView(btnH1)
             tfRow.addView(spaceWidth(6))
             tfRow.addView(btnM15)
@@ -1469,7 +1484,7 @@ render()
                 setPadding(0, dp(2), 0, 0)
             }
             keysRow3.addView(text("■ Pink Zone: Identified 1H OB", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow3.addView(text("1H OB ▲ Bullish · ▼ Bearish", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
+            keysRow3.addView(text("■ Pink Line: 1H CHoCH", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
             legendRow.addView(keysRow1)
             legendRow.addView(keysRow2)
             legendRow.addView(keysRow3)
@@ -1947,13 +1962,33 @@ render()
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), bgPaint)
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), borderPaint)
 
-            val tf = chartTimeframes[symbol] ?: "H1"
-            val rawList = if (tf == "15M") {
-                m15CandlesByIndex[symbol]?.takeIf { it.size >= 2 }
+            val tf = chartTimeframes[symbol] ?: "H4"
+            val h1List = candlesByIndex[symbol]?.takeIf { it.size >= 2 }
+                ?: connectionService?.candlesByIndex?.get(symbol)
+            fun aggregateH4(h1: List<DerivApiClient.Candle>): List<DerivApiClient.Candle> {
+                val buckets = h1.sortedBy { it.epoch }
+                    .groupBy { it.epoch / 14400L }
+                    .values.toList()
+                return buckets.mapIndexedNotNull { index, bucket ->
+                    // Complete H4 candles, plus the current forming H4.
+                    if (bucket.size != 4 && index != buckets.lastIndex) {
+                        null
+                    } else {
+                        DerivApiClient.Candle(
+                            bucket.first().epoch,
+                            bucket.first().open,
+                            bucket.maxOf { it.high },
+                            bucket.minOf { it.low },
+                            bucket.last().close
+                        )
+                    }
+                }
+            }
+            val rawList = when (tf) {
+                "15M" -> m15CandlesByIndex[symbol]?.takeIf { it.size >= 2 }
                     ?: connectionService?.m15CandlesByIndex?.get(symbol)
-            } else {
-                candlesByIndex[symbol]?.takeIf { it.size >= 2 }
-                    ?: connectionService?.candlesByIndex?.get(symbol)
+                "H4" -> h1List?.let { aggregateH4(it) }
+                else -> h1List
             }
             val visibleCount = if (tf == "15M") 46 else 40
             val candles = rawList?.takeLast(visibleCount).orEmpty()
@@ -2140,6 +2175,19 @@ render()
                 val top = minOf(openY, closeY)
                 val bot = maxOf(openY, closeY).coerceAtLeast(top + 1.5f)
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
+            }
+
+            // 1H CHoCH line — Pink, at the far edge of the pink 1H OB:
+            // bullish closes above the pink high, bearish below the pink low.
+            identifiedM15Obs.filter { it.m15ConfirmationEpoch > 0L }.forEach { zone ->
+                val chochLvl = if (zone.direction == "RISE") zone.entryObHigh else zone.entryObLow
+                val chochStartX = epochToX(
+                    if (zone.m15ObTouchEpoch > 0L) zone.m15ObTouchEpoch else zone.entryObEpoch
+                )
+                val chochY = priceToY(chochLvl)
+                canvas.drawLine(chochStartX, chochY, padLeft + plotW, chochY, m15ObStrokePaint)
+                labelPaint.color = Color.rgb(255, 64, 170)
+                canvas.drawCircle(chochStartX, chochY, dp(3).toFloat(), labelPaint)
             }
 
             // Pink 1H OB direction labels.
