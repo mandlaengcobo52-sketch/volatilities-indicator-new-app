@@ -18,6 +18,7 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -63,6 +64,7 @@ class MainActivity : Activity() {
         "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
     private val latestPrices = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
+    private val latestTickEpochs = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val candlesByIndex = HashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
     private val m15CandlesByIndex = HashMap(mapOf("R_10" to listOf(DerivApiClient.Candle(0L, 0.0, 0.0, 0.0, 0.0)))).apply { clear() }
     private val dailyLevels = HashMap(mapOf("R_10" to (0.0 to 0.0))).apply { clear() }
@@ -78,19 +80,21 @@ class MainActivity : Activity() {
     private val h1BosLevel = HashMap(mapOf("R_10" to 0.0)).apply { clear() }
     private val h1BosTime = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val livePriceViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
+    private val indexTitleViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val auditViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val decisionViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val qualificationViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
     private val checklistContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
     private val chartViews = HashMap(mapOf("R_10" to null as SmcCandleChartView?)).apply { clear() }
-    private val chartTimeframes = HashMap(mapOf("R_10" to "H4")).apply { clear() }
-    // Both lists start collapsed for every symbol. A symbol is present in a
-    // set only after the user taps that list header to expand it.
-    // Index cards start collapsed: only index name, feed price and
-    // master decision show until the header is tapped.
-    private val expandedIndexCards = HashSet<String>()
-    private val expandedOrderBlockLists = HashSet<String>()
-    private val expandedLiquiditySweepLists = HashSet<String>()
+    private val indexRunningViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
+    private val indexExpandViews = HashMap(mapOf("R_10" to null as TextView?)).apply { clear() }
+    private val indexDetailContainers = HashMap(mapOf("R_10" to null as LinearLayout?)).apply { clear() }
+    private val indexCardExpanded = HashMap(mapOf("R_10" to false)).apply { clear() }
+    private val chartTimeframes = HashMap(mapOf("R_10" to "H1")).apply { clear() }
+    // Chart scroll position per symbol/timeframe. Candle offset 0 is the
+    // latest candles; price offset 0 is the normal fitted price scale.
+    private val chartCandleOffsets = HashMap(mapOf("R_10|H1" to 0)).apply { clear() }
+    private val chartPriceOffsets = HashMap(mapOf("R_10|H1" to 0.0)).apply { clear() }
     private val lastIndexHeavyUpdateMs = HashMap(mapOf("R_10" to 0L)).apply { clear() }
     private val lastIndexCardSignature = HashMap(mapOf("R_10" to "")).apply { clear() }
     private val tradePlViews = HashMap(mapOf("init" to null as TextView?)).apply { clear() }
@@ -113,6 +117,7 @@ class MainActivity : Activity() {
     private var accountCurrency = "USD"
     private var tradingDayKey = ""
     private var autoTradingEnabled = false
+    private var notificationsEnabled = true
     private var pendingOAuthUri: Uri? = null
     private var darkInterface = true
     private var isActivityVisible = false
@@ -204,12 +209,20 @@ class MainActivity : Activity() {
     private val cyan get() = if (darkInterface) Color.rgb(77, 208, 225) else Color.rgb(106, 27, 154)
     private val blue get() = Color.rgb(33, 150, 243)
     private val red get() = Color.rgb(244, 67, 54)
+    private val bullishRegularObColor = Color.rgb(0, 191, 165)
+    private val bearishRegularObColor = Color.rgb(255, 145, 0)
     private val purple get() = Color.rgb(156, 39, 176)
+    // Chart marking colours only. Do not use these for checklist or card text.
+    private val sweepOrange = Color.rgb(255, 152, 0)
+    private val fvgBlue = Color.rgb(33, 150, 243)
+    private val pink = Color.rgb(255, 64, 170)
+    private val retestYellow = Color.rgb(255, 214, 0)
+    private val prevDayCyan = Color.rgb(77, 208, 225)
     private val pageColor get() = if (darkInterface) Color.rgb(0, 7, 5) else Color.rgb(245, 247, 250)
     private val cardColor get() = if (darkInterface) Color.rgb(5, 25, 18) else Color.WHITE
     private val lineColor get() = Color.rgb(0, 200, 83)
     private val ink get() = if (darkInterface) Color.rgb(255, 214, 0) else Color.rgb(28, 39, 51)
-    private val muted get() = yellow
+    private val muted get() = if (darkInterface) Color.rgb(166, 184, 175) else Color.rgb(69, 90, 100)
         override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -224,6 +237,7 @@ class MainActivity : Activity() {
 
         darkInterface = settingsPrefs.getBoolean("dark_interface", true)
         autoTradingEnabled = settingsPrefs.getBoolean("auto_trading_enabled", false)
+        notificationsEnabled = settingsPrefs.getBoolean("notifications_enabled", true)
         executionMode = if (oauthPrefs.getString("oauth_mode", "DEMO").equals("REAL", true)) "REAL" else "DEMO"
         platformToken = platformPrefs.getString("token", "").orEmpty()
         loadNotifications()
@@ -231,9 +245,18 @@ class MainActivity : Activity() {
         val lastCrash = getSharedPreferences("vi_crash", MODE_PRIVATE).getString("last_crash", "").orEmpty()
         if (lastCrash.isNotBlank()) {
             getSharedPreferences("vi_crash", MODE_PRIVATE).edit().remove("last_crash").apply()
+            // Raw stack trace is admin-only. Other roles see a plain
+            // message with no internal details.
+            val cachedRole = try {
+                JSONObject(platformPrefs.getString("cached_user", "") ?: "")
+                    .optString("role", "user").lowercase(Locale.US)
+            } catch (_: Exception) { "user" }
             AlertDialog.Builder(this)
-                .setTitle("Previous Crash Details")
-                .setMessage(lastCrash.take(1500))
+                .setTitle("Previous Crash")
+                .setMessage(
+                    if (cachedRole == "admin") lastCrash.take(1500)
+                    else "The app closed unexpectedly last time. Your trades and settings are saved."
+                )
                 .setPositiveButton("OK", null)
                 .show()
         }
@@ -246,7 +269,7 @@ class MainActivity : Activity() {
         handleOAuthCallback(intent?.data)
         handleNotificationIntent(intent)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (notificationsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
                 if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
@@ -280,6 +303,8 @@ class MainActivity : Activity() {
         loadNotifications()
         if (platformAuthenticated && !isBound) {
             bindDerivService()
+        } else if (platformAuthenticated) {
+            connectionService?.ensureConnectionWatchdog()
         }
         syncFromService()
         if (platformAuthenticated && !inAccountSubPage) {
@@ -328,6 +353,7 @@ class MainActivity : Activity() {
                 connectionService?.switchExecutionMode(savedMode)
                 connectionService?.client?.ensureConnectedOnResume(savedToken, savedMode)
             }
+            connectionService?.ensureConnectionWatchdog()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -368,17 +394,64 @@ class MainActivity : Activity() {
     private fun isHistoryTrade(p: Position): Boolean =
         p.status == "CLOSED" || p.status.startsWith("ERROR")
 
+    // A basket is finished only when every linked stake is closed/error
+    // and at least one stake actually closed. Pure proposal errors stay
+    // available for the existing missing-leg retry.
+    private fun executionBasketClosed(
+        ob: OrderBlockState?,
+        livePositions: Collection<Position>
+    ): Boolean {
+        if (ob == null || ob.firstExecutionEpoch <= 0L ||
+            ob.firstOriginalId.isBlank()
+        ) return false
+        val matching = livePositions.filter {
+            it.originalId == ob.firstOriginalId
+        }
+        return matching.isNotEmpty() &&
+            matching.all { it.status == "CLOSED" || it.status.startsWith("ERROR") } &&
+            matching.any { it.status == "CLOSED" }
+    }
+
+    private fun twinGroupKey(p: Position): String =
+        "${p.symbol}|${p.direction}|${p.contractType}|${p.originalId.ifBlank { p.localId }}"
+
+    // Closed twin remains with its twins in Running Trades, shown
+    // CLOSED, until every twin is closed. Only then the whole
+    // group disappears from Running and appears in History.
+    private fun hasOpenTwin(p: Position): Boolean =
+        p.role.startsWith("RISE_FALL_") && positions.values.any { twin ->
+            twin.localId != p.localId &&
+                twin.role.startsWith("RISE_FALL_") &&
+                twinGroupKey(twin) == twinGroupKey(p) &&
+                isRunningTrade(twin)
+        }
+
+    private fun isRunningDisplay(p: Position): Boolean =
+        isRunningTrade(p) ||
+            (p.status == "CLOSED" && hasOpenTwin(p))
+
+    private fun isHistoryDisplay(p: Position): Boolean =
+        isHistoryTrade(p) &&
+            !(p.status == "CLOSED" && hasOpenTwin(p))
+
     private fun runningTradeSignature(): String =
-        positions.values.filter { isRunningTrade(it) }
+        positions.values.filter { isRunningDisplay(it) }
             .sortedBy { it.localId }
-            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
+            .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.basketTrailingActivated}:${it.basketFloorMissed}:${it.trailingFloorMissed}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
 
     private fun tradeListSignature(): String {
         val running = runningTradeSignature()
-        val history = positions.values.filter { isHistoryTrade(it) }
+        val history = positions.values.filter { isHistoryDisplay(it) }
             .sortedBy { it.localId }
             .joinToString("|") { "${it.localId}:${it.status}:${it.closedAt}" }
         return "$running#$history"
+    }
+
+    private fun isMarketFeedLive(): Boolean {
+        if (!marketFeedConnected) return false
+        val newestTick = latestTickEpochs.values.maxOrNull() ?: 0L
+        if (newestTick <= 0L) return latestPrices.values.any { it > 0.0 }
+        return System.currentTimeMillis() / 1000L - newestTick <= 120L
     }
 
     private fun syncFromService() {
@@ -393,6 +466,7 @@ class MainActivity : Activity() {
         autoTradingEnabled = svc.autoTradingEnabled
 
         latestPrices.clear(); latestPrices.putAll(svc.latestPrices)
+        latestTickEpochs.clear(); latestTickEpochs.putAll(svc.latestTickEpochs)
         candlesByIndex.clear(); candlesByIndex.putAll(svc.candlesByIndex)
         m15CandlesByIndex.clear(); m15CandlesByIndex.putAll(svc.m15CandlesByIndex)
         dailyLevels.clear(); dailyLevels.putAll(svc.dailyLevels)
@@ -422,8 +496,9 @@ class MainActivity : Activity() {
         override fun onConnecting(message: String) {
             runOnUiThread {
                 accountConnected = false
-                accountLabel = message
-                if (platformAuthenticated && !inAccountSubPage && renderedTab != selectedTab) {
+                marketFeedConnected = false
+                accountLabel = "Not connected"
+                if (platformAuthenticated && !inAccountSubPage) {
                     render()
                 }
             }
@@ -475,8 +550,9 @@ class MainActivity : Activity() {
 
         override fun onTick(symbol: String, quote: Double, epoch: Long) {
             runOnUiThread {
-                val wasFeedOffline = !marketFeedConnected
+                val wasFeedOffline = !isMarketFeedLive()
                 latestPrices[symbol] = quote
+                if (epoch > 0L) latestTickEpochs[symbol] = epoch
                 marketFeedConnected = true
                 connectionService?.orderBlocks?.get(symbol)?.let { orderBlocks[symbol] = it }
                 if (selectedTab == "Home") {
@@ -506,26 +582,23 @@ class MainActivity : Activity() {
         }
 
         override fun onMarketDataError(symbol: String, message: String) {
-            runOnUiThread {
-                val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
-                    message.contains("520") ||
-                    message.contains("timeout", ignoreCase = true) ||
-                    message.contains("timed out", ignoreCase = true) ||
-                    message.contains("invalid symbol", ignoreCase = true)
-                if (isActivityVisible && !isTransientRetry) {
-                    toast("${displayIndexName(symbol)}: $message")
-                }
-            }
+            // Suppressed: market-data / connection errors must not pop up
+            // when there is no data or no network. Auto-reconnect continues
+            // silently and connection state remains visible in the app.
         }
 
         override fun onError(message: String) {
             runOnUiThread {
-                val isTransientRetry = message.contains("retrying", ignoreCase = true) ||
-                    message.contains("reconnect", ignoreCase = true) ||
-                    message.contains("520") ||
-                    message.contains("timeout", ignoreCase = true) ||
-                    message.contains("timed out", ignoreCase = true)
-                if (isActivityVisible && !isTransientRetry) {
+                // Suppressed: connection / network errors must not pop up
+                // when there is no data or no network.
+                val isConnectionMessage = listOf(
+                    "retrying", "reconnect", "connect", "disconnect", "network",
+                    "internet", "offline", "no data", "socket", "websocket",
+                    "unable to resolve", "failed to connect", "connection reset",
+                    "broken pipe", "unreachable", "timeout", "timed out",
+                    "520", "502", "503", "504"
+                ).any { message.contains(it, ignoreCase = true) }
+                if (isActivityVisible && !isConnectionMessage) {
                     toast(message)
                 }
             }
@@ -560,7 +633,8 @@ class MainActivity : Activity() {
         override fun onDisconnected() {
             runOnUiThread {
                 accountConnected = false
-                accountLabel = "Disconnected"
+                marketFeedConnected = false
+                accountLabel = "Not connected"
                 if (platformAuthenticated && !inAccountSubPage) {
                     render()
                 }
@@ -1194,11 +1268,18 @@ render()
             background = rounded(cardColor, lineColor, 20)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener {
+                connectionService?.ensureConnectionWatchdog()
                 connectionService?.client?.refreshHistoricalCandles()
                 indexes.forEach { sym -> connectionService?.onManualRefreshM15(sym) }
                 syncFromService()
                 render()
-                toast("Market candles & dual setups refreshed.")
+                toast(
+                    if (connectionService?.accountConnected == true) {
+                        "Market candles & dual setups refreshed."
+                    } else {
+                        "Reconnecting to Deriv..."
+                    }
+                )
             }
         }
         topBar.addView(refreshBtn)
@@ -1207,7 +1288,11 @@ render()
         loadNotifications()
         val unreadCount = notifications.count { !it.optBoolean("read", false) }
         val bellBtn = TextView(this).apply {
-            text = if (unreadCount > 0) "🔔 $unreadCount" else "🔔"
+            text = when {
+                !notificationsEnabled -> "🔕"
+                unreadCount > 0 -> "🔔 $unreadCount"
+                else -> "🔔"
+            }
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(cyan)
@@ -1299,7 +1384,7 @@ render()
             setPadding(0, dp(6), 0, dp(10))
         }
         feedRow.addView(text("DERIV MARKET FEED", 12f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-        val feedLive = marketFeedConnected || latestPrices.values.any { it > 0.0 }
+        val feedLive = isMarketFeedLive()
         feedRow.addView(pill(if (feedLive) "LIVE" else "CONNECTING", feedLive))
         body.addView(feedRow)
 
@@ -1331,15 +1416,19 @@ render()
 
         body.addView(space(12))
         body.addView(text("INDEX MONITOR", 16f, green, true))
-        body.addView(text("Live Deriv prices & dual Bullish/Bearish SMC pipelines.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Collapsed by default. Tap a card to expand its pipelines and chart.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(8))
 
         livePriceViews.clear()
+        indexTitleViews.clear()
         auditViews.clear()
         decisionViews.clear()
         qualificationViews.clear()
         checklistContainers.clear()
         chartViews.clear()
+        indexRunningViews.clear()
+        indexExpandViews.clear()
+        indexDetailContainers.clear()
 
         indexes.forEach { symbol ->
             val idxCard = card()
@@ -1347,56 +1436,87 @@ render()
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val nameView = text(displayIndexName(symbol) + " ▼", 15f, indexColor(symbol), true)
-            topRow.addView(nameView, LinearLayout.LayoutParams(0, -2, 1f))
+            val titleView = text(displayIndexName(symbol), 15f, indexColor(symbol), true)
+            indexTitleViews[symbol] = titleView
+            topRow.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+            val runningBadge = text("● RUNNING", 10.5f, Color.BLACK, true).apply {
+                background = rounded(blue, blue, 12)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                visibility = View.GONE
+            }
+            indexRunningViews[symbol] = runningBadge
+            topRow.addView(runningBadge)
+            topRow.addView(spaceWidth(6))
             val priceView = text("--", 20f, blue, true)
             livePriceViews[symbol] = priceView
             topRow.addView(priceView)
+            val expandView = text("▶", 16f, cyan, true).apply {
+                setPadding(dp(8), 0, 0, 0)
+                contentDescription = "Expand or collapse ${displayIndexName(symbol)}"
+            }
+            indexExpandViews[symbol] = expandView
+            topRow.addView(expandView)
             idxCard.addView(topRow)
 
-            val detailViews = mutableListOf<View>()
+            idxCard.addView(space(8))
+            val masterWindow = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(Color.argb(28, 33, 150, 243), blue, 10)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+            masterWindow.addView(text("MASTER DECISION", 11f, ink, true))
+            val decView = text("WAITING FOR 4H DIRECTION / EXTREME / REGULAR OB", 12f, green, true)
+            decisionViews[symbol] = decView
+            masterWindow.addView(decView)
+            idxCard.addView(masterWindow)
+
+            val detailContainer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = if (indexCardExpanded[symbol] == true) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            }
+            indexDetailContainers[symbol] = detailContainer
+            idxCard.addView(detailContainer)
+
+            detailContainer.addView(space(6))
             val auditView = text("", 10.5f, cyan)
             auditViews[symbol] = auditView
-            idxCard.addView(auditView)
-            detailViews.add(auditView)
+            detailContainer.addView(auditView)
 
             val levels = dailyLevels[symbol]
             if (levels != null) {
-                val levelSpace = space(4)
-                val levelHigh = text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, green, true)
-                val levelLow = text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, red, true)
-                idxCard.addView(levelSpace)
-                idxCard.addView(levelHigh)
-                idxCard.addView(levelLow)
-                detailViews.add(levelSpace)
-                detailViews.add(levelHigh)
-                detailViews.add(levelLow)
+                detailContainer.addView(space(4))
+                detailContainer.addView(text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, green, true))
+                detailContainer.addView(text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, red, true))
             }
 
-            idxCard.addView(divider())
-            idxCard.addView(text("MASTER DECISION:", 11f, ink, true))
-            val decView = text("WAITING FOR BULLISH / BEARISH H4 LIQUIDITY SWEEP", 12f, green, true)
-            decisionViews[symbol] = decView
-            idxCard.addView(decView)
-
+            detailContainer.addView(divider())
             val qualView = text("", 11f, green, true)
             qualificationViews[symbol] = qualView
-            idxCard.addView(qualView)
-            detailViews.add(qualView)
+            detailContainer.addView(qualView)
 
             val chkBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, dp(4), 0, 0)
             }
             checklistContainers[symbol] = chkBox
-            idxCard.addView(chkBox)
-            detailViews.add(chkBox)
+            detailContainer.addView(chkBox)
 
-            val activeTf = chartTimeframes[symbol] ?: "H4"
-            val chartView = SmcCandleChartView(this, symbol).apply {
-                visibility = if (activeTf == "HIDE") View.GONE else View.VISIBLE
-            }
+            // Chart is collapsed by default. It expands only when the
+            // user taps H4 CHART, H1 CHART or 15M CHART.
+            val activeTf = chartTimeframes[symbol] ?: "HIDE"
+            val chartView = SmcCandleChartView(this, symbol)
             chartViews[symbol] = chartView
+            val chartContainer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = if (activeTf == "HIDE") View.GONE else View.VISIBLE
+                addView(chartView, LinearLayout.LayoutParams(-1, dp(300)).apply {
+                    topMargin = dp(4)
+                })
+            }
 
             val tfRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1442,26 +1562,35 @@ render()
 
             btnH4.setOnClickListener {
                 chartTimeframes[symbol] = "H4"
+                chartCandleOffsets.remove("$symbol|H4")
+                chartPriceOffsets.remove("$symbol|H4")
                 styleChartButtons("H4")
+                chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
                 chartView.invalidate()
             }
             btnH1.setOnClickListener {
                 chartTimeframes[symbol] = "H1"
+                chartCandleOffsets.remove("$symbol|H1")
+                chartPriceOffsets.remove("$symbol|H1")
                 styleChartButtons("H1")
+                chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
                 chartView.invalidate()
             }
             btnM15.setOnClickListener {
                 chartTimeframes[symbol] = "15M"
+                chartCandleOffsets.remove("$symbol|15M")
+                chartPriceOffsets.remove("$symbol|15M")
                 styleChartButtons("15M")
+                chartContainer.visibility = View.VISIBLE
                 chartView.visibility = View.VISIBLE
                 chartView.invalidate()
             }
             btnHide.setOnClickListener {
                 chartTimeframes[symbol] = "HIDE"
                 styleChartButtons("HIDE")
-                chartView.visibility = View.GONE
+                chartContainer.visibility = View.GONE
             }
 
             tfRow.addView(btnH4)
@@ -1471,77 +1600,32 @@ render()
             tfRow.addView(btnM15)
             tfRow.addView(spaceWidth(6))
             tfRow.addView(btnHide)
-            idxCard.addView(tfRow)
-            detailViews.add(tfRow)
-            idxCard.addView(chartView, LinearLayout.LayoutParams(-1, dp(235)).apply {
-                topMargin = dp(4)
-            })
+            detailContainer.addView(tfRow)
+            detailContainer.addView(chartContainer)
 
-            val legendRow = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(6), 0, 0)
+            fun applyCardExpanded() {
+                val expanded = indexCardExpanded[symbol] == true
+                detailContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+                expandView.text = if (expanded) "▼" else "▶"
+                expandView.setTextColor(if (expanded) green else cyan)
             }
-            legendRow.addView(text("${displayIndexName(symbol)} · DUAL STRUCTURE MARKINGS", 11f, cyan, true))
-            val keysRow1 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow1.addView(text("■ Orange: Pipeline Liquidity Sweep", 10.5f, Color.rgb(255, 152, 0), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow1.addView(text("■ Blue: Pipeline H4 CHoCH", 10.5f, Color.rgb(33, 150, 243), true), LinearLayout.LayoutParams(0, -2, 1f))
-            val keysRow2 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow2.addView(text("■ Green Zone: Pipeline Bullish 4H OB", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow2.addView(text("■ Red Zone: Pipeline Bearish 4H OB", 10.5f, Color.rgb(244, 67, 54), true), LinearLayout.LayoutParams(0, -2, 1f))
-            val keysRow3 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow3.addView(text("■ Green/Red Outline: 1H OB", 10.5f, Color.rgb(0, 200, 83), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow3.addView(text("■ Purple Zone: FVG", 10.5f, Color.rgb(156, 39, 176), true), LinearLayout.LayoutParams(0, -2, 1f))
-            val keysRow4 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            }
-            keysRow4.addView(text("■ Pink Zone: 15M Pink OB", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
-            keysRow4.addView(text("■ Pink Line: Pink Close Edge", 10.5f, Color.rgb(255, 64, 170), true), LinearLayout.LayoutParams(0, -2, 1f))
-            legendRow.addView(keysRow1)
-            legendRow.addView(keysRow2)
-            legendRow.addView(keysRow3)
-            legendRow.addView(keysRow4)
-            idxCard.addView(legendRow)
-            detailViews.add(legendRow)
-
-            fun applyIndexCardCollapsed() {
-                val expanded = symbol in expandedIndexCards
-                nameView.text = displayIndexName(symbol) + if (expanded) " ▲" else " ▼"
-                detailViews.forEach {
-                    it.visibility = if (expanded) View.VISIBLE else View.GONE
+            fun toggleCardExpanded() {
+                indexCardExpanded[symbol] = indexCardExpanded[symbol] != true
+                applyCardExpanded()
+                if (indexCardExpanded[symbol] == true) {
+                    updateIndexCardLive(symbol, forceHeavy = true)
+                    chartView.invalidate()
                 }
-                chartView.visibility =
-                    if (expanded && chartTimeframes[symbol] != "HIDE") View.VISIBLE else View.GONE
             }
-            topRow.setOnClickListener {
-                if (symbol in expandedIndexCards) expandedIndexCards.remove(symbol)
-                else expandedIndexCards.add(symbol)
-                applyIndexCardCollapsed()
-            }
-            applyIndexCardCollapsed()
+            applyCardExpanded()
+            topRow.setOnClickListener { toggleCardExpanded() }
+            masterWindow.setOnClickListener { toggleCardExpanded() }
+
 
             body.addView(idxCard)
             updateIndexCardLive(symbol, forceHeavy = true)
         }
         body.addView(space(10))
-        val dlCard = card()
-        dlCard.addView(text("DOWNLOAD ANDROID APP", 13f, green, true))
-        dlCard.addView(text("Install or share the latest Volatilities Indicator APK.", 12f, muted))
-        dlCard.addView(space(8))
-        dlCard.addView(actionButton("⬇ DOWNLOAD ANDROID APP", true) {
-            val apkUri = Uri.parse("https://" + "volatilitiesindicator.org.za/volatilities-indicator-release.apk")
-            startActivity(Intent(Intent.ACTION_VIEW, apkUri))
-        })
-        body.addView(dlCard)
     }
 
     private fun updateHomeAccountSummary() {
@@ -1564,15 +1648,50 @@ render()
         // once every 750 ms per symbol, and the checklist is rebuilt only
         // when its signature actually changes.
         val nowMs = System.currentTimeMillis()
-        if (!forceHeavy && nowMs - (lastIndexHeavyUpdateMs[symbol] ?: 0L) < 750L) return
+        if (!forceHeavy && nowMs - (lastIndexHeavyUpdateMs[symbol] ?: 0L) < 2500L) return
         lastIndexHeavyUpdateMs[symbol] = nowMs
 
         val svc = connectionService
-        val bullOb = svc?.bullishOrderBlocks?.get(symbol)?.takeIf { !it.invalidated && !it.consumed }
-        val bearOb = svc?.bearishOrderBlocks?.get(symbol)?.takeIf { !it.invalidated && !it.consumed }
-        val runningPos = positions.values.firstOrNull {
+        val currentH4 = svc?.currentH4Structure?.get(symbol) ?: ""
+        val currentH1 = svc?.currentH1Structure?.get(symbol) ?: ""
+        // Both sides may appear and build up. An unmitigated OB on
+        // one side must not hide or prohibit the other-side building.
+        // Step 1 is 4H structure direction only. H1 is entry timeframe.
+        val livePositions = svc?.positions?.values ?: positions.values
+        val bullOb = svc?.bullishOrderBlocks?.get(symbol)
+            ?.takeIf {
+                !it.invalidated && !it.consumed &&
+                    !executionBasketClosed(it, livePositions)
+            }
+        val bearOb = svc?.bearishOrderBlocks?.get(symbol)
+            ?.takeIf {
+                !it.invalidated && !it.consumed &&
+                    !executionBasketClosed(it, livePositions)
+            }
+        val bullExtremeOb = svc?.bullishExtremeOrderBlocks?.get(symbol)
+            ?.takeIf {
+                !it.invalidated && !it.consumed &&
+                    !executionBasketClosed(it, livePositions)
+            }
+        val bullRegularOb = svc?.bullishRegularOrderBlocks?.get(symbol)
+            ?.takeIf {
+                !it.invalidated && !it.consumed &&
+                    !executionBasketClosed(it, livePositions)
+            }
+        val bearExtremeOb = svc?.bearishExtremeOrderBlocks?.get(symbol)
+            ?.takeIf {
+                !it.invalidated && !it.consumed &&
+                    !executionBasketClosed(it, livePositions)
+            }
+        val bearRegularOb = svc?.bearishRegularOrderBlocks?.get(symbol)
+            ?.takeIf {
+                !it.invalidated && !it.consumed &&
+                    !executionBasketClosed(it, livePositions)
+            }
+        val runningPositions = livePositions.filter {
             it.symbol == symbol && it.status != "CLOSED" && !it.status.startsWith("ERROR")
         }
+        val runningPos = runningPositions.firstOrNull()
 
         // Keep each pipeline internally consistent: when a primary OB exists,
         // show that OB's own sweep and CHoCH. Do not mix in a newer waiting
@@ -1595,120 +1714,306 @@ render()
         val bearChochEp = bearOb?.h1ChochEpoch?.takeIf { it > 0L }
             ?: (svc?.bearishChochTime?.get(symbol) ?: 0L)
 
-        val bullRunning = runningPos?.direction == "RISE"
-        val bearRunning = runningPos?.direction == "FALL"
+        val bullExtremeSweepLvl = bullExtremeOb?.h1SweepPrice?.takeIf { it > 0.0 }
+            ?: bullSweepLvl
+        val bullExtremeSweepEp = bullExtremeOb?.h1SweepEpoch?.takeIf { it > 0L }
+            ?: bullSweepEp
+        val bullExtremeChochLvl = bullExtremeOb?.h1ChochPrice?.takeIf { it > 0.0 }
+            ?: bullChochLvl
+        val bullExtremeChochEp = bullExtremeOb?.h1ChochEpoch?.takeIf { it > 0L }
+            ?: bullChochEp
+        val bullRegularSweepLvl = bullRegularOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bullRegularSweepEp = bullRegularOb?.h1SweepEpoch?.takeIf { it > 0L } ?: 0L
+        val bullRegularChochLvl = bullRegularOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bullRegularChochEp = bullRegularOb?.h1ChochEpoch?.takeIf { it > 0L } ?: 0L
+
+        val bearExtremeSweepLvl = bearExtremeOb?.h1SweepPrice?.takeIf { it > 0.0 }
+            ?: bearSweepLvl
+        val bearExtremeSweepEp = bearExtremeOb?.h1SweepEpoch?.takeIf { it > 0L }
+            ?: bearSweepEp
+        val bearExtremeChochLvl = bearExtremeOb?.h1ChochPrice?.takeIf { it > 0.0 }
+            ?: bearChochLvl
+        val bearExtremeChochEp = bearExtremeOb?.h1ChochEpoch?.takeIf { it > 0L }
+            ?: bearChochEp
+        val bearRegularSweepLvl = bearRegularOb?.h1SweepPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bearRegularSweepEp = bearRegularOb?.h1SweepEpoch?.takeIf { it > 0L } ?: 0L
+        val bearRegularChochLvl = bearRegularOb?.h1ChochPrice?.takeIf { it > 0.0 } ?: 0.0
+        val bearRegularChochEp = bearRegularOb?.h1ChochEpoch?.takeIf { it > 0L } ?: 0L
+
+        // Executed = blue until expiry. Closed = original colour.
+        // Blue comes from pipeline execution itself, not only from
+        // Trade list, because executed stakes may be missing/cleared
+        // there while pipeline still shows EXECUTED.
+        fun executedBlue(ob: OrderBlockState?): Boolean {
+            if (ob == null || ob.firstExecutionEpoch <= 0L) return false
+            val expiry = when {
+                ob.firstExpiryEpoch > 0L -> ob.firstExpiryEpoch
+                ob.firstDurationSeconds > 0L ->
+                    ob.firstExecutionEpoch + ob.firstDurationSeconds
+                else -> ob.firstExecutionEpoch + 12L * 3600L
+            }
+            if (System.currentTimeMillis() / 1000L > expiry) return false
+            return !executionBasketClosed(ob, livePositions)
+        }
+        val bullRunning = runningPositions.any { it.direction == "RISE" } ||
+            executedBlue(bullExtremeOb) || executedBlue(bullRegularOb)
+        val bearRunning = runningPositions.any { it.direction == "FALL" } ||
+            executedBlue(bearExtremeOb) || executedBlue(bearRegularOb)
+        indexTitleViews[symbol]?.setTextColor(
+            if (bullRunning || bearRunning) blue else indexColor(symbol)
+        )
+        indexRunningViews[symbol]?.apply {
+            text = when {
+                bullRunning && bearRunning -> "● RUNNING RISE+FALL"
+                bullRunning -> "● RUNNING RISE"
+                bearRunning -> "● RUNNING FALL"
+                else -> "● RUNNING"
+            }
+            visibility = if (bullRunning || bearRunning) View.VISIBLE else View.GONE
+        }
 
         val nowSec = nowMs / 1000L
         fun h1TouchEnd(ob: OrderBlockState?): Long {
-            return if (ob != null && ob.touchedEpoch > 0L) {
+            // Expiry of mitigated 4H candle.
+            return if (ob != null && ob.touched && ob.touchedEpoch > 0L) {
                 (ob.touchedEpoch / 14400L) * 14400L + 14400L
             } else 0L
         }
-        fun hasH1ObFvg(ob: OrderBlockState?): Boolean {
-            val h4End = h1TouchEnd(ob)
-            return ob != null && ob.touched && h4End > 0L &&
-                ob.h1ObLow > 0.0 && ob.h1ObHigh > ob.h1ObLow &&
-                ob.h1ObEpoch >= h4End &&
-                ob.fvgLow > 0.0 && ob.fvgHigh > ob.fvgLow &&
-                ob.fvgEpoch >= h4End &&
-                ob.h1ObIdentifiedEpoch >= ob.fvgEpoch + 3600L &&
-                ob.fvgIdentifiedEpoch == ob.h1ObIdentifiedEpoch
+        fun containingH1(epoch: Long): DerivApiClient.Candle? {
+            val list = candlesByIndex[symbol]?.takeIf { it.isNotEmpty() }
+                ?: svc?.candlesByIndex?.get(symbol)
+            return list?.firstOrNull { epoch in it.epoch until it.epoch + 3600L }
         }
-        fun hasPinkOb(ob: OrderBlockState?): Boolean {
-            return ob != null && hasH1ObFvg(ob) && ob.fvgBalanced &&
-                ob.h1ObMitigationEpoch > 0L && ob.h1ObMitigatedEndEpoch > 0L &&
-                ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                ob.entryObEpoch >= ob.h1ObMitigatedEndEpoch &&
-                ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L
+        fun has1hChoch(ob: OrderBlockState?): Boolean =
+            ob != null && ob.h1ChochEpoch > ob.h1SweepEpoch &&
+                ob.h1ChochPrice > 0.0 && ob.marketStructure.contains("1H CHoCH")
+        fun hasFvg(ob: OrderBlockState?): Boolean =
+            ob != null && ob.fvgLow > 0.0 && ob.fvgHigh > ob.fvgLow && ob.fvgEpoch > 0L
+        fun fvgBalanced(ob: OrderBlockState?): Boolean =
+            ob != null && hasFvg(ob) && ob.fvgMitigatedEpoch > 0L
+        fun obMitigated(ob: OrderBlockState?): Boolean =
+            ob != null && ob.touched && fvgBalanced(ob) &&
+                (ob.touchedEpoch / 900L) >= (ob.fvgMitigatedEpoch / 900L)
+        // Step 7 is PINK: 15M CHoCH swing broken by 15M close.
+        fun hasM15Ob(ob: OrderBlockState?): Boolean =
+            ob != null && obMitigated(ob) && ob.m15SwingPrice > 0.0 &&
+                ob.m15SwingEpoch > 0L && ob.m15ConfirmationEpoch > ob.m15SwingEpoch &&
+                if (ob.direction == "RISE") ob.m15ConfirmationClose > ob.m15SwingPrice
+                else ob.m15ConfirmationClose < ob.m15SwingPrice
+        fun executionDeadline(ob: OrderBlockState?): Long {
+            if (ob == null || ob.m15ConfirmationEpoch <= 0L) return 0L
+            return ob.m15ConfirmationEpoch + 60L * 60L
         }
-        fun executionReady(ob: OrderBlockState?): Boolean {
-            if (ob == null || !hasPinkOb(ob)) return false
-            val closeBeyond = if (ob.direction == "RISE") {
-                ob.m15ConfirmationClose > ob.entryObHigh
-            } else {
-                ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
+        fun executionMissed(ob: OrderBlockState?): Boolean = false
+        fun firstExpiry(ob: OrderBlockState): Long =
+            if (ob.firstExpiryEpoch > 0L) ob.firstExpiryEpoch
+            else ob.firstExecutionEpoch +
+                (ob.firstDurationSeconds.takeIf { it > 0L } ?: 12L * 3600L)
+        fun retestDeadline(ob: OrderBlockState?): Long {
+            if (ob == null || ob.firstExecutionEpoch <= 0L ||
+                ob.retestConfirmationEpoch <= 0L
+            ) return 0L
+            return minOf(
+                firstExpiry(ob),
+                ob.retestConfirmationEpoch + 60L * 60L
+            )
+        }
+        fun retestReady(ob: OrderBlockState?): Boolean = false
+        fun touchOffsetPercent(): Double = when (symbol) {
+            "R_10", "1HZ10V" -> 0.0025
+            "1HZ15V" -> 0.0035
+            "R_25", "1HZ25V" -> 0.0055
+            "1HZ30V" -> 0.0066
+            "R_50", "1HZ50V" -> 0.0110
+            "R_75", "1HZ75V" -> 0.0170
+            "1HZ90V" -> 0.0200
+            else -> 0.0220
+        }
+        fun waitingPinkRevisit(ob: OrderBlockState?): Boolean = false
+        fun lateExecutionGuardBlockReason(ob: OrderBlockState?): String {
+            if (ob == null || ob.firstExecutionEpoch > 0L ||
+                ob.m15ConfirmationEpoch <= 0L
+            ) return ""
+            val quote = price ?: 0.0
+            val tickEpoch = svc?.latestTickEpochs?.get(symbol) ?: 0L
+            val connectedTickEpoch = svc?.tickEpochAtConnect?.get(symbol) ?: 0L
+            if (quote <= 0.0 || tickEpoch <= 0L ||
+                nowSec - tickEpoch > 120L || tickEpoch <= connectedTickEpoch
+            ) return "WAITING FRESH TICK"
+            if (nowSec > ob.m15ConfirmationEpoch + 60L * 60L) {
+                return "CONFIRMATION EXPIRED · WAITING NEW 15M CHoCH (PINK)"
             }
-            return ob.m15ObTouched &&
-                ob.m15ObTouchEpoch >= ob.entryObIdentifiedEpoch &&
-                ob.m15ConfirmationEpoch >= ob.m15ObTouchEpoch + 900L &&
-                closeBeyond &&
-                ob.h4StructureDirection == ob.direction &&
-                ob.h1StructureDirection == ob.direction &&
-                ob.structureRecheckEpoch >= ob.m15ConfirmationEpoch &&
-                nowSec >= ob.m15ConfirmationEpoch
+            val priceBeyondPink = if (ob.direction == "RISE") quote > ob.m15SwingPrice
+                else quote < ob.m15SwingPrice
+            if (!priceBeyondPink) return "WAITING PRICE BEYOND PINK 15M SWING"
+            return ""
         }
+        fun execution1BlockText(ob: OrderBlockState?): String =
+            lateExecutionGuardBlockReason(ob)
+        fun executionReady(ob: OrderBlockState?): Boolean =
+            ob != null && hasM15Ob(ob) && ob.firstExecutionEpoch <= 0L &&
+                lateExecutionGuardBlockReason(ob).isBlank() &&
+                ob.premiumDiscountOk &&
+                nowSec >= ob.m15ConfirmationEpoch &&
+                nowSec <= ob.m15ConfirmationEpoch + 60L * 60L
+        fun existingEndsOutsideRoles(ob: OrderBlockState?): List<String> {
+            if (ob == null || ob.firstOriginalId.isBlank()) return emptyList()
+            return positions.values.filter {
+                it.originalId == ob.firstOriginalId &&
+                    (it.role.startsWith("ENDS_OUTSIDE") ||
+                        it.role == "ENDS_BASKET_MAIN" ||
+                        it.role == "ENDS_BETWEEN" ||
+                        it.role == "ENDS_BASKET_SMALL")
+            }.map { it.role }
+        }
+        fun isEndsBasketExecution(ob: OrderBlockState?): Boolean =
+            existingEndsOutsideRoles(ob).any {
+                it == "ENDS_BASKET_MAIN" || it == "ENDS_BETWEEN" ||
+                    it == "ENDS_BASKET_SMALL"
+            }
+        fun isFixedPairExecution(ob: OrderBlockState?): Boolean =
+            existingEndsOutsideRoles(ob).any {
+                it == "ENDS_OUTSIDE_BULLISH" || it == "ENDS_OUTSIDE_BEARISH"
+            }
+        fun isOldSingleEndsOutside(ob: OrderBlockState?): Boolean =
+            existingEndsOutsideRoles(ob).contains("ENDS_OUTSIDE")
+        fun isLegacyExecution(ob: OrderBlockState?): Boolean =
+            ob != null && ob.firstExecutionEpoch > 0L &&
+                !isEndsBasketExecution(ob) &&
+                !isFixedPairExecution(ob) && !isOldSingleEndsOutside(ob) &&
+                (ob.recoveryExecution ||
+                    ob.firstDurationSeconds in 1L..7260L ||
+                    (dailyCapital > 0.0 && ob.firstStake > 0.0 &&
+                        ob.firstStake < dailyCapital * 0.015))
+        fun isLegacyThreeStakeExecution(ob: OrderBlockState?): Boolean =
+            ob != null && ob.firstExecutionEpoch > 0L && !ob.recoveryExecution &&
+                ob.firstDurationSeconds in 0L..7260L &&
+                dailyCapital > 0.0 && ob.firstStake > dailyCapital * 0.011 &&
+                ob.firstStake < dailyCapital * 0.02
+        // No recovery / late-trailing block on new Ends Outside executions.
+        fun recoveryPending(direction: String): Boolean = false
+        fun recoveryClosing(direction: String): Boolean = false
+        fun executionStakeLabel(
+            ob: OrderBlockState?,
+            riseFallWord: String,
+            recoveryPending: Boolean = false
+        ): String = when {
+            isEndsBasketExecution(ob) ->
+                "ENDS BASKET 6% (MAIN 3% + BETWEEN 2% + SMALL 1%)"
+            isFixedPairExecution(ob) ->
+                "OLD ENDS OUTSIDE PAIR (LEGACY)"
+            isOldSingleEndsOutside(ob) -> "1 x ENDS OUTSIDE 2.5%"
+            ob?.recoveryExecution == true && ob.firstExecutionEpoch > 0L ->
+                "RECOVERY 1 x $riseFallWord 0.6%"
+            isLegacyThreeStakeExecution(ob) -> "LEGACY $riseFallWord"
+            isLegacyExecution(ob) -> "1 x $riseFallWord 1%"
+            else -> "ENDS BASKET 6% (MAIN 3% + BETWEEN 2% + SMALL 1%)"
+        }
+        fun combinedStakeCount(ob: OrderBlockState?): Int = when {
+            isEndsBasketExecution(ob) -> 3
+            isOldSingleEndsOutside(ob) || isLegacyExecution(ob) -> 1
+            else -> 2
+        }
+        fun executionDurationLabel(ob: OrderBlockState?): String {
+            val seconds = ob?.firstDurationSeconds?.takeIf { it > 0L }
+                ?: 12L * 3600L
+            return if (seconds % 3600L == 0L) {
+                "${seconds / 3600L}H"
+            } else {
+                String.format(
+                    Locale.US, "%d:%02dH",
+                    seconds / 3600L, (seconds % 3600L) / 60L
+                )
+            }
+        }
+        fun lateTrailingBlockUntil(direction: String): Long = 0L
+        fun atStage5(ob: OrderBlockState?): Boolean =
+            ob != null && obMitigated(ob) && ob.firstExecutionEpoch <= 0L &&
+                !executionReady(ob)
         fun stageText(ob: OrderBlockState): String {
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+            val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
+            val guardReason = lateExecutionGuardBlockReason(ob)
+            val fvgTf = if (ob.fvgTimeframeSec == 3600L) "1H" else "4H"
             return when {
-                executionReady(ob) -> "STAGE 6 $dirWord PINK TAP + 15M CLOSE CONFIRMED · EXECUTION READY"
-                hasPinkOb(ob) && ob.m15ConfirmationEpoch > 0L -> "STAGE 6 $dirWord PINK CONFIRMED · WAITING H4/H1 STRUCTURE RECHECK"
-                hasPinkOb(ob) && ob.m15ObTouched -> "STAGE 6 $dirWord PINK TAPPED · WAITING 15M CLOSE BEYOND PINK"
-                hasPinkOb(ob) -> "STAGE 6 $dirWord PINK IDENTIFIED · WAITING PINK TAP"
-                hasH1ObFvg(ob) && ob.h1ObMitigatedEndEpoch > 0L -> "STAGE 5 $dirWord H1 OB MITIGATED · WAITING PINK FORMATION"
-                hasH1ObFvg(ob) && ob.h1ObMitigationEpoch > 0L -> "STAGE 5 $dirWord H1 OB MITIGATED · WAITING H1 CANDLE CLOSE"
-                hasH1ObFvg(ob) && ob.fvgBalanced -> "STAGE 5 $dirWord FVG BALANCED · WAITING H1 OB MITIGATION"
-                hasH1ObFvg(ob) -> "STAGE 5 $dirWord H1 OB + FVG IDENTIFIED · WAITING FVG BALANCE"
-                ob.touched && nowSec < h1TouchEnd(ob) -> "STAGE 4 $dirWord 4H OB TOUCHED · WAITING 4H CANDLE EXPIRY"
-                ob.touched -> "STAGE 4 $dirWord 4H OB TOUCHED · WAITING H4/H1 STRUCTURE + H1 OB + FVG"
-                else -> "STAGE 3 $dirWord 4H OB IDENTIFIED · WAITING 4H OB TOUCH"
+                ob.firstExecutionEpoch > 0L ->
+                    "8. $dirWord ${ob.obType} EXECUTED · ${executionStakeLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)}"
+                executionReady(ob) ->
+                    "8. $dirWord ${ob.obType} EXECUTION READY · 15M CHoCH (PINK) COMPLETED · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))}"
+                hasM15Ob(ob) && !ob.premiumDiscountOk ->
+                    "8. $dirWord ${ob.obType} EXECUTION BLOCKED · OB NOT IN ${if (ob.direction == "RISE") "DISCOUNT" else "PREMIUM"} · EQUILIBRIUM ${ob.equilibriumPrice}"
+                hasM15Ob(ob) && guardReason.isNotBlank() ->
+                    "7. $dirWord ${ob.obType} 15M CHoCH (PINK) COMPLETED · $guardReason"
+                hasM15Ob(ob) ->
+                    "7. $dirWord ${ob.obType} 15M CHoCH (PINK) COMPLETED · EXECUTION READY"
+                obMitigated(ob) && ob.m15SwingPrice > 0.0 ->
+                    "7. $dirWord ${ob.obType} 15M CHoCH (PINK) · WAITING 15M CLOSE BEYOND SWING ${formatPrice(symbol, ob.m15SwingPrice)}"
+                obMitigated(ob) ->
+                    "7. $dirWord ${ob.obType} 15M CHoCH (PINK) · WAITING 15M SWING AFTER OB TAP"
+                fvgBalanced(ob) ->
+                    "6. $dirWord ${ob.obType} TAP/PENETRATE 4H OB · WAITING TAP ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}"
+                hasFvg(ob) ->
+                    "5. $dirWord ${ob.obType} FILL $fvgTf FVG · WAITING FILL ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}"
+                else -> "4. $dirWord ${ob.obType} 4H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}"
             }
         }
 
-        val validOrderBlocks = (svc?.activeOrderBlocksByIndex?.get(symbol) ?: orderBlockPool[symbol].orEmpty())
-            .filter { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
-        val validLiquiditySweeps = (svc?.activeLiquiditySweepsByIndex?.get(symbol) ?: liquiditySweepPool[symbol].orEmpty())
-            .filter { it.level > 0.0 && it.sweepEpoch > 0L }
-        val orderBlocksExpanded = symbol in expandedOrderBlockLists
-        val liquiditySweepsExpanded = symbol in expandedLiquiditySweepLists
-
         fun obSignature(ob: OrderBlockState?): String = if (ob == null) "-" else listOf(
-            ob.direction, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
+            ob.direction, ob.obType, ob.setupMode, ob.low, ob.high, ob.originEpoch, ob.identifiedEpoch,
             ob.h1SweepPrice, ob.h1SweepEpoch, ob.h1ChochPrice, ob.h1ChochEpoch,
-            ob.touched, ob.touchedEpoch,
-            ob.h4StructureDirection, ob.h4StructureEpoch,
-            ob.h1StructureDirection, ob.h1StructureEpoch,
-            ob.h1ObLow, ob.h1ObHigh, ob.h1ObEpoch, ob.h1ObIdentifiedEpoch,
-            ob.fvgLow, ob.fvgHigh, ob.fvgEpoch, ob.fvgIdentifiedEpoch,
-            ob.fvgBalanced, ob.fvgBalancedEpoch,
-            ob.h1ObMitigationEpoch, ob.h1ObMitigatedEndEpoch, ob.h1ObMitigationClose,
-            ob.structureRecheckEpoch,
-            ob.entryObLow, ob.entryObHigh,
+            ob.touched, ob.touchedEpoch, ob.entryObLow, ob.entryObHigh,
             ob.entryObEpoch, ob.entryObIdentifiedEpoch, ob.m15ObTouched,
             ob.m15ObTouchEpoch, ob.m15ObRearmRequired, ob.h1ObRearmRequired,
-            ob.m15ConfirmationEpoch, ob.m15ConfirmationClose, ob.m15ExpiredIdentifiedEpoch
-        ).joinToString(",")
-        fun sweepSignature(sweep: LiquiditySweepState): String = listOf(
-            sweep.direction, sweep.level, sweep.sweepEpoch, sweep.extremePrice,
-            sweep.chochPrice, sweep.chochEpoch, sweep.status
+            ob.m15ConfirmationEpoch, ob.m15ConfirmationClose,
+            ob.pinkRevisitConfirmationEpoch,
+            ob.execution1BlockReason, ob.execution1BlockEpoch,
+            ob.execution1BlockClose, ob.execution1BlockPinkIdentifiedEpoch,
+            ob.m15ExpiredIdentifiedEpoch,
+            ob.h4Structure, ob.h1Structure, ob.fvgLow, ob.fvgHigh,
+            ob.fvgMitigatedEpoch, ob.fvgTimeframeSec, ob.m15SwingPrice, ob.m15SwingEpoch, ob.h1ValidCloseEpoch, ob.h1ValidClosePrice,
+            ob.firstExecutionEpoch, ob.retestSweepEpoch, ob.retestSweepPrice,
+            ob.retestConfirmationEpoch, ob.retestConfirmationClose,
+            ob.secondExecutionEpoch,
+            ob.dealingRangeLow, ob.dealingRangeHigh, ob.equilibriumPrice,
+            ob.premiumDiscountOk, ob.entrySweepPrice, ob.entrySweepEpoch,
+            ob.entrySweepExtreme, ob.breakerBlock, ob.breakerEpoch,
+            ob.liquidityTargetPrice
         ).joinToString(",")
 
-        val bullReady = executionReady(bullOb)
-        val bearReady = executionReady(bearOb)
+        val bullReady = executionReady(bullExtremeOb) ||
+            executionReady(bullRegularOb) ||
+            retestReady(bullExtremeOb) || retestReady(bullRegularOb)
+        val bearReady = executionReady(bearExtremeOb) ||
+            executionReady(bearRegularOb) ||
+            retestReady(bearExtremeOb) || retestReady(bearRegularOb)
+        val bullBlocked = execution1BlockText(bullExtremeOb).isNotBlank() ||
+            execution1BlockText(bullRegularOb).isNotBlank()
+        val bearBlocked = execution1BlockText(bearExtremeOb).isNotBlank() ||
+            execution1BlockText(bearRegularOb).isNotBlank()
+        val bullExtremeGuard = lateExecutionGuardBlockReason(bullExtremeOb)
+        val bullRegularGuard = lateExecutionGuardBlockReason(bullRegularOb)
+        val bearExtremeGuard = lateExecutionGuardBlockReason(bearExtremeOb)
+        val bearRegularGuard = lateExecutionGuardBlockReason(bearRegularOb)
         val signature = buildString {
             append(autoTradingEnabled).append('|')
-            append(runningPos?.localId).append('|').append(runningPos?.status).append('|')
-            append(runningPos?.direction).append('|').append(runningPos?.stake).append('|')
-            append(obSignature(bullOb)).append('|').append(obSignature(bearOb)).append('|')
+            append(runningPositions.sortedBy { it.localId }
+                .joinToString(",") { "${it.localId}:${it.status}:${it.direction}" })
+                .append('|')
+            append(obSignature(bullExtremeOb)).append('|')
+                .append(obSignature(bullRegularOb)).append('|')
+                .append(obSignature(bearExtremeOb)).append('|')
+                .append(obSignature(bearRegularOb)).append('|')
             append(bullSweepLvl).append(',').append(bullSweepEp).append(',')
             append(bullChochLvl).append(',').append(bullChochEp).append('|')
             append(bearSweepLvl).append(',').append(bearSweepEp).append(',')
             append(bearChochLvl).append(',').append(bearChochEp).append('|')
             append(bullReady).append('|').append(bearReady).append('|')
-            append(validOrderBlocks.size).append('|')
-            append(validOrderBlocks.maxOfOrNull { it.identifiedEpoch } ?: 0L).append('|')
-            append(validLiquiditySweeps.size).append('|')
-            append(validLiquiditySweeps.maxOfOrNull { it.sweepEpoch } ?: 0L).append('|')
-            append(orderBlocksExpanded).append('|').append(liquiditySweepsExpanded)
-            // Collapsed lists need only their counts. Expanded lists include
-            // every row in the signature so a stage change refreshes them.
-            if (orderBlocksExpanded) {
-                append('|')
-                validOrderBlocks.forEach { append(obSignature(it)).append(';') }
-            }
-            if (liquiditySweepsExpanded) {
-                append('|')
-                validLiquiditySweeps.forEach { append(sweepSignature(it)).append(';') }
-            }
+            append(bullRunning).append('|').append(bearRunning).append('|')
+            append(bullBlocked).append('|').append(bearBlocked).append('|')
+            append(bullExtremeGuard).append('|').append(bullRegularGuard).append('|')
+            append(bearExtremeGuard).append('|').append(bearRegularGuard).append('|')
+            append(dailyLevels[symbol]).append('|')
+            append(currentH4).append('|').append(currentH1).append('|')
         }
 
         // Audit line is cheap enough at the throttled rate and is not part of
@@ -1736,51 +2041,77 @@ render()
         }
         lastIndexCardSignature[symbol] = signature
 
-        val bullS1 = bullRunning || (bullSweepLvl > 0.0 && bullSweepEp > 0L)
-        val bullS2 = bullRunning || (bullChochLvl > 0.0 && bullChochEp > 0L)
-        val bullS3 = bullRunning || bullOb != null
-        val bullS4 = bullRunning || (bullOb != null && bullOb.touched)
-        val bullS5 = bullRunning || (hasH1ObFvg(bullOb))
-        val bullS6 = bullRunning || bullReady
+        val bullS1 = currentH4 == "BULLISH"
+        val bullExtremeS2 = has1hChoch(bullExtremeOb)
+        val bullExtremeS3 = hasFvg(bullExtremeOb)
+        val bullExtremeS4 = bullExtremeOb != null
+        val bullExtremeS5 = fvgBalanced(bullExtremeOb)
+        val bullExtremeS6 = obMitigated(bullExtremeOb)
+        val bullExtremeS7 = hasM15Ob(bullExtremeOb)
+        val bullExtremeS8 = bullExtremeOb != null && bullExtremeOb.firstExecutionEpoch > 0L
+        val bullRegularS2 = has1hChoch(bullRegularOb)
+        val bullRegularS3 = hasFvg(bullRegularOb)
+        val bullRegularS4 = bullRegularOb != null
+        val bullRegularS5 = fvgBalanced(bullRegularOb)
+        val bullRegularS6 = obMitigated(bullRegularOb)
+        val bullRegularS7 = hasM15Ob(bullRegularOb)
+        val bullRegularS8 = bullRegularOb != null && bullRegularOb.firstExecutionEpoch > 0L
 
-        val bearS1 = bearRunning || (bearSweepLvl > 0.0 && bearSweepEp > 0L)
-        val bearS2 = bearRunning || (bearChochLvl > 0.0 && bearChochEp > 0L)
-        val bearS3 = bearRunning || bearOb != null
-        val bearS4 = bearRunning || (bearOb != null && bearOb.touched)
-        val bearS5 = bearRunning || (hasH1ObFvg(bearOb))
-        val bearS6 = bearRunning || bearReady
+        val bearS1 = currentH4 == "BEARISH"
+        val bearExtremeS2 = has1hChoch(bearExtremeOb)
+        val bearExtremeS3 = hasFvg(bearExtremeOb)
+        val bearExtremeS4 = bearExtremeOb != null
+        val bearExtremeS5 = fvgBalanced(bearExtremeOb)
+        val bearExtremeS6 = obMitigated(bearExtremeOb)
+        val bearExtremeS7 = hasM15Ob(bearExtremeOb)
+        val bearExtremeS8 = bearExtremeOb != null && bearExtremeOb.firstExecutionEpoch > 0L
+        val bearRegularS2 = has1hChoch(bearRegularOb)
+        val bearRegularS3 = hasFvg(bearRegularOb)
+        val bearRegularS4 = bearRegularOb != null
+        val bearRegularS5 = fvgBalanced(bearRegularOb)
+        val bearRegularS6 = obMitigated(bearRegularOb)
+        val bearRegularS7 = hasM15Ob(bearRegularOb)
+        val bearRegularS8 = bearRegularOb != null && bearRegularOb.firstExecutionEpoch > 0L
 
+        val visibleObs = listOfNotNull(
+            bullExtremeOb, bullRegularOb, bearExtremeOb, bearRegularOb
+        )
+        val readyObs = visibleObs.filter { executionReady(it) }
         val masterDecision = when {
+            readyObs.isNotEmpty() -> readyObs.joinToString(" | ") { ob ->
+                val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
+                val riseFallWord = if (ob.direction == "RISE") "RISE" else "FALL"
+                "8. $dirWord ${ob.obType} EXECUTION READY · ${executionStakeLabel(ob, riseFallWord, recoveryPending(ob.direction))}"
+            }
+            visibleObs.size > 1 ->
+                "PIPELINES · " + visibleObs.joinToString(" | ") { stageText(it) }
+            visibleObs.size == 1 -> stageText(visibleObs.first())
             runningPos != null -> "TRADE RUNNING · ${if (runningPos.direction == "RISE") "BULLISH" else "BEARISH"} (${runningPos.direction})"
-            bullReady -> "STAGE 6 BULLISH PINK CONFIRMED · EXECUTING RISE"
-            bearReady -> "STAGE 6 BEARISH PINK CONFIRMED · EXECUTING FALL"
-            bullOb != null && bearOb != null && (bullS4 || bearS4) ->
-                "DUAL PIPELINE · ${stageText(bullOb)} | ${stageText(bearOb)}"
-            bullOb != null && bullS4 -> stageText(bullOb)
-            bearOb != null && bearS4 -> stageText(bearOb)
-            bullOb != null && bearOb != null -> "DUAL STAGE 3 · BULL OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) & BEAR OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)})"
-            bullOb != null -> "STAGE 3 BULLISH 4H OB (${formatPrice(symbol, bullOb.low)}-${formatPrice(symbol, bullOb.high)}) · WAITING FOR TOUCH"
-            bearOb != null -> "STAGE 3 BEARISH 4H OB (${formatPrice(symbol, bearOb.low)}-${formatPrice(symbol, bearOb.high)}) · WAITING FOR TOUCH"
-            bullS1 || bearS1 -> "DUAL SCANNER · MONITORING H4 SWEEPS & CHoCH (BOTH SIDES)"
-            else -> "WAITING FOR STAGE 1 BULLISH / BEARISH H4 LIQUIDITY SWEEP"
+            bullS1 -> "1. 4H BULLISH · WAITING 1H CHoCH + 4H/1H FVG + EXTREME / REGULAR 4H OB"
+            bearS1 -> "1. 4H BEARISH · WAITING 1H CHoCH + 4H/1H FVG + EXTREME / REGULAR 4H OB"
+            else -> "1. 4H ${currentH4.ifBlank { "--" }} · WAITING 4H DIRECTION"
         }
 
         val decView = decisionViews[symbol]
         decView?.text = masterDecision
         decView?.setTextColor(when {
-            runningPos != null -> blue
-            bearS4 && !bullS4 -> red
+            (bullRunning || bearRunning) &&
+                masterDecision.contains("EXECUTED") -> blue
+            atStage5(bullExtremeOb) || atStage5(bullRegularOb) ||
+                atStage5(bearExtremeOb) || atStage5(bearRegularOb) -> pink
             else -> green
         })
 
         qualificationViews[symbol]?.text =
-            "MODE: DUAL-SIDED REVERSAL · H4/H1 STRUCTURE + FVG + PINK"
+            "MODE: 1 4H STRUCTURE → 2 1H CHoCH → 3 4H/1H FVG → 4 EXTREME/REGULAR 4H OB → 5 FILL FVG → 6 TAP/PENETRATE OB → 7 15M CHoCH (PINK) → 8 EXECUTION ON 15M CLOSE BEYOND PINK SWING · PREMIUM/DISCOUNT · ENDS BASKET 6% · MAIN 3% + BETWEEN 2% + SMALL OPPOSITE 1% · 12H · FIXED BARRIERS · BASKET TRAILING ARMS AFTER MAIN BARRIER + COMBINED +10% · FLOOR = COMBINED PEAK -10%"
 
         val box = checklistContainers[symbol] ?: return
         box.removeAllViews()
 
         fun addSideSection(
             headerTitle: String,
+            directionWord: String,
+            obType: String,
             accentColor: Int,
             isRunningSide: Boolean,
             s1: Boolean, sweepLvl: Double, sweepEp: Long,
@@ -1788,8 +2119,18 @@ render()
             s3: Boolean, ob: OrderBlockState?,
             s4: Boolean,
             s5: Boolean,
-            s6: Boolean
+            s6: Boolean,
+            s7: Boolean,
+            s8: Boolean,
+            s9: Boolean
         ) {
+            box.addView(View(this).apply {
+                setBackgroundColor(accentColor)
+                layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(4)
+                }
+            })
             box.addView(TextView(this).apply {
                 text = headerTitle
                 textSize = 11.5f
@@ -1798,167 +2139,144 @@ render()
                 setPadding(0, dp(6), 0, dp(2))
             })
 
+            // Stage 6 is execution only. Pink instruction belongs at
+            // stage 4, waiting close beyond pink belongs at stage 5.
+            val guardReason = lateExecutionGuardBlockReason(ob)
+            val sideDirection = if (directionWord == "BULLISH") "RISE" else "FALL"
+            val lateBlockUntil = lateTrailingBlockUntil(sideDirection)
+            val recoveryPendingSide = recoveryPending(sideDirection)
             val executionText = when {
-                isRunningSide -> "RUNNING (${formatStake(runningPos!!.stake)})"
-                executionReady(ob) && !autoTradingEnabled -> "PINK CONFIRMED · READY · AUTO OFF"
-                executionReady(ob) -> "PINK CONFIRMED · READY TO EXECUTE"
-                hasPinkOb(ob) && (ob?.m15ConfirmationEpoch ?: 0L) > 0L -> "PINK CONFIRMED · WAITING H4/H1 STRUCTURE RECHECK"
-                hasPinkOb(ob) && ob?.m15ObTouched == true -> "PINK TAPPED · WAITING 15M CLOSE BEYOND PINK"
-                hasPinkOb(ob) -> "WAITING PINK TAP"
-                hasH1ObFvg(ob) && (ob?.h1ObMitigatedEndEpoch ?: 0L) > 0L -> "WAITING PINK FORMATION"
-                hasH1ObFvg(ob) && (ob?.h1ObMitigationEpoch ?: 0L) > 0L -> "WAITING MITIGATION H1 CANDLE CLOSE"
-                hasH1ObFvg(ob) && ob?.fvgBalanced == true -> "WAITING H1 OB MITIGATION"
-                hasH1ObFvg(ob) -> "WAITING FVG BALANCE"
-                ob != null && ob.touched && nowSec < h1TouchEnd(ob) -> "WAITING 4H TOUCH CANDLE EXPIRY"
-                ob != null && ob.touched -> "WAITING H4/H1 STRUCTURE + H1 OB + FVG"
+                ob != null && ob.firstExecutionEpoch > 0L ->
+                    "$obType EXECUTED · ${executionStakeLabel(ob, sideDirection)} · ${executionDurationLabel(ob)}"
+                executionReady(ob) && !autoTradingEnabled ->
+                    "EXECUTION READY · 15M CHoCH (PINK) COMPLETED · ${executionStakeLabel(ob, sideDirection, recoveryPendingSide)} · AUTO OFF"
+                executionReady(ob) ->
+                    "EXECUTION READY · 15M CHoCH (PINK) COMPLETED · ${executionStakeLabel(ob, sideDirection, recoveryPendingSide)}"
+                ob != null && hasM15Ob(ob) && !ob.premiumDiscountOk ->
+                    "EXECUTION BLOCKED · OB NOT IN ${if (ob.direction == "RISE") "DISCOUNT" else "PREMIUM"} · EQUILIBRIUM ${formatPrice(symbol, ob.equilibriumPrice)}"
+                ob != null && hasM15Ob(ob) && guardReason.isNotBlank() ->
+                    "15M CHoCH (PINK) COMPLETED · $guardReason"
+                ob != null && hasM15Ob(ob) -> "15M CHoCH (PINK) COMPLETED · EXECUTION READY"
                 else -> "WAITING"
             }
-            val stage5Text = if (hasH1ObFvg(ob) && ob != null) {
-                "H4/H1 ${if (ob.direction == "RISE") "BULLISH" else "BEARISH"} · 1H OB ${formatPrice(symbol, ob.h1ObLow)}-${formatPrice(symbol, ob.h1ObHigh)} (origin ${formatDateTime(ob.h1ObEpoch)}, identified ${formatDateTime(ob.h1ObIdentifiedEpoch)}) · FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)}" +
-                    when {
-                        ob.h1ObMitigatedEndEpoch > 0L -> " · BALANCED ${formatDateTime(ob.fvgBalancedEpoch)} · MITIGATED ${formatDateTime(ob.h1ObMitigationEpoch)} · H1 CLOSE ${formatPrice(symbol, ob.h1ObMitigationClose)} ${if (ob.direction == "RISE") "NOT BELOW" else "NOT ABOVE"} 1H OB"
-                        ob.h1ObMitigationEpoch > 0L -> " · BALANCED ${formatDateTime(ob.fvgBalancedEpoch)} · MITIGATED ${formatDateTime(ob.h1ObMitigationEpoch)} · WAITING H1 CLOSE"
-                        ob.fvgBalanced -> " · BALANCED ${formatDateTime(ob.fvgBalancedEpoch)} · WAITING MITIGATION"
-                        else -> " · WAITING BALANCE"
-                    }
-            } else if (isRunningSide) "ACTIVE TRADE" else "WAITING"
-            val stage6Text = when {
-                hasPinkOb(ob) && ob != null && ob.m15ConfirmationEpoch > 0L ->
-                    "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} · TAPPED ${formatDateTime(ob.m15ObTouchEpoch)} · 15M CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} PINK @ ${formatDateTime(ob.m15ConfirmationEpoch)} · $executionText"
-                hasPinkOb(ob) && ob != null ->
-                    "PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} (origin ${formatDateTime(ob.entryObEpoch)}, identified ${formatDateTime(ob.entryObIdentifiedEpoch)})${if (ob.m15ObTouched) " · TAPPED ${formatDateTime(ob.m15ObTouchEpoch)}" else ""} · $executionText"
-                else -> executionText
-            }
-            val pinkColor = Color.rgb(255, 64, 170)
-            val stageLines = listOf(
-                Triple("1. LIQUIDITY SWEEP H4 [${if (s1) "✓" else " "}] ${if (s1) "${formatPrice(symbol, sweepLvl)} @ ${formatDateTime(sweepEp)}" else "WAITING"}", s1, null),
-                Triple("2. H4 CHoCH [${if (s2) "✓" else " "}] ${if (s2) "${formatPrice(symbol, chochLvl)} @ ${formatDateTime(chochEp)}" else "WAITING"}", s2, null),
-                Triple("3. 4H ORDER BLOCK IDENTIFIED [${if (s3) "✓" else " "}] ${if (ob != null) "${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} (origin ${formatDateTime(ob.originEpoch)}, identified ${formatDateTime(ob.identifiedEpoch)})" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}", s3, null),
-                Triple("4. TOUCH 4H OB [${if (s4) "✓" else " "}] ${if (ob?.touched == true) "TOUCHED @ ${formatDateTime(ob.touchedEpoch)} · H4 CANDLE ${if (nowSec < h1TouchEnd(ob)) "ENDS" else "ENDED"} ${formatDateTime(h1TouchEnd(ob))}" else if (isRunningSide) "ACTIVE TRADE" else "WAITING"}", s4, null),
-                Triple("5. H4/H1 STRUCTURE + 1H OB + FVG [${if (s5) "✓" else " "}] $stage5Text", s5, null),
-                Triple("6. PINK TAP + 15M CLOSE / EXECUTION [${if (s6) "✓" else " "}] $stage6Text", s6, if (hasPinkOb(ob)) pinkColor else null)
-            )
+            val dirWord = directionWord
+            val riseFallWord = if (dirWord == "BULLISH") "RISE" else "FALL"
+            val stageLines = mutableListOf<Pair<String, Boolean>>()
+            val fvgTf = if (ob?.fvgTimeframeSec == 3600L) "1H" else "4H"
+            stageLines.add(
+                "1. 4H MARKET STRUCTURE [${if (s1) "✓" else " "}] 4H ${currentH4.ifBlank { "--" }}" to s1)
+            stageLines.add(
+                "2. 1H CHoCH [${if (s2) "✓" else " "}] ${if (ob != null && s2) "$dirWord 1H CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}" else if (s1) "WAITING $dirWord 1H CHoCH" else "WAITING"}" to s2)
+            stageLines.add(
+                "3. $fvgTf FVG [${if (s3) "✓" else " "}] ${if (ob != null && s3) "$fvgTf FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)} @ ${formatDateTime(ob.fvgEpoch)}" else if (s2) "WAITING 4H/1H FVG" else "WAITING"}" to s3)
+            stageLines.add(
+                "4. $obType 4H ORDER BLOCK [${if (s4) "✓" else " "}] ${if (ob != null) "$obType OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)} @ ${formatDateTime(ob.originEpoch)} · IDENTIFIED @ ${formatDateTime(ob.identifiedEpoch)} · ${if (ob.direction == "RISE") { if (ob.premiumDiscountOk) "DISCOUNT" else "PREMIUM · BLOCKED" } else { if (ob.premiumDiscountOk) "PREMIUM" else "DISCOUNT · BLOCKED" }} · EQUILIBRIUM ${formatPrice(symbol, ob.equilibriumPrice)}" else if (s1) "WAITING $obType 4H OB" else "WAITING"}" to s4)
+            stageLines.add(
+                "5. FILL FVG [${if (s5) "✓" else " "}] ${if (ob != null && s5) "FILLED @ ${formatDateTime(ob.fvgMitigatedEpoch)}" else if (s4) "WAITING FILL $fvgTf FVG ${formatPrice(symbol, ob?.fvgLow ?: 0.0)}-${formatPrice(symbol, ob?.fvgHigh ?: 0.0)}" else "WAITING"}" to s5)
+            stageLines.add(
+                "6. TAP/PENETRATE $obType 4H OB [${if (s6) "✓" else " "}] ${if (ob != null && s6) "TAPPED @ ${formatDateTime(ob.touchedEpoch)}" else if (s5) "WAITING TAP ${formatPrice(symbol, ob?.low ?: 0.0)}-${formatPrice(symbol, ob?.high ?: 0.0)}" else "WAITING"}" to s6)
+            // Pink is step 7 only: 15M CHoCH swing.
+            stageLines.add(
+                "7. 15M CHoCH (PINK) [${if (s7) "✓" else " "}] ${if (ob != null && s7) "PINK SWING ${formatPrice(symbol, ob.m15SwingPrice)} @ ${formatDateTime(ob.m15SwingEpoch)} BROKEN · 15M CLOSE ${formatPrice(symbol, ob.m15ConfirmationClose)} @ ${formatDateTime(ob.m15ConfirmationEpoch)} · TARGET ${if (ob.liquidityTargetPrice > 0.0) formatPrice(symbol, ob.liquidityTargetPrice) else "NONE"}" else if (ob != null && s6 && ob.m15SwingPrice > 0.0) "WAITING 15M CLOSE BEYOND PINK SWING ${if (ob.direction == "RISE") "HIGH" else "LOW"} ${formatPrice(symbol, ob.m15SwingPrice)}" else if (s6) "WAITING 15M SWING AFTER OB TAP" else "WAITING"}" to s7)
+            stageLines.add(
+                "8. EXECUTION [${if (s8) "✓" else " "}] ${if (ob != null && ob.firstExecutionEpoch > 0L) "$obType EXECUTED @ ${formatDateTime(ob.firstExecutionEpoch)} · ${executionStakeLabel(ob, riseFallWord)} · ${executionDurationLabel(ob)} · ENTRY ${formatPrice(symbol, ob.firstEntryPrice)}" else executionText}" to s8)
+            stageLines.add(
+                "PROFIT PROTECTION [${if (s8) "✓" else " "}] ${when {
+                    s8 && isOldSingleEndsOutside(ob) -> "HOLD TO EXPIRY · BARRIERS CALIBRATED TO +60% PROFIT"
+                    s8 && isFixedPairExecution(ob) -> "OLD PAIR LEGACY · EACH LEG INDEPENDENT · PROTECTS 10% REVERSAL FROM TRIGGER"
+                    s8 && ob?.recoveryExecution == true -> "RECOVERY TRAILING · PEAK +60% PROTECTS +50% · CLOSE +80% · LOSS -40%"
+                    s8 && isLegacyExecution(ob) -> "TRAILING · PEAK +30% PROTECTS +20% · CLOSE +92% · LOSS -40%"
+                    s8 -> "BASKET TRAILING · ARMS AFTER MAIN NEAR BARRIER + COMBINED +10% · FLOOR = COMBINED PEAK -10% · ALL 3 LEGS CLOSE TOGETHER"
+                    else -> "WAITING EXECUTION"
+                }}" to s8)
 
-            stageLines.forEach { (txt, done, colorOverride) ->
+            stageLines.forEach { (txt, done) ->
                 box.addView(TextView(this).apply {
-                    text = txt
+                    // Selection on the left: selected when achieved.
+                    text = (if (done) "☑ " else "☐ ") +
+                        txt.replace(" [✓]", "").replace(" [ ]", "")
                     textSize = 10.5f
-                    typeface = if (done || colorOverride != null) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(colorOverride ?: if (done) (if (isRunningSide) blue else accentColor) else cyan)
+                    typeface = if (done) {
+                        Typeface.DEFAULT_BOLD
+                    } else {
+                        Typeface.DEFAULT
+                    }
+                    setTextColor(
+                        if (txt.startsWith("7. 15M CHoCH (PINK)")) pink
+                        else if (done && isRunningSide) blue else accentColor
+                    )
                     setPadding(dp(6), dp(1), 0, dp(1))
                 })
             }
         }
 
         addSideSection(
-            headerTitle = "▲ BULLISH PIPELINE (BULLISH TOUCH)",
+            headerTitle = "▲ BULLISH EXTREME PIPELINE (RISE ONLY)",
+            directionWord = "BULLISH",
+            obType = "EXTREME",
             accentColor = green,
-            isRunningSide = bullRunning,
-            s1 = bullS1, sweepLvl = bullSweepLvl, sweepEp = bullSweepEp,
-            s2 = bullS2, chochLvl = bullChochLvl, chochEp = bullChochEp,
-            s3 = bullS3, ob = bullOb,
-            s4 = bullS4,
-            s5 = bullS5,
-            s6 = bullS6
+            isRunningSide = executedBlue(bullExtremeOb),
+            s1 = bullS1, sweepLvl = bullExtremeSweepLvl, sweepEp = bullExtremeSweepEp,
+            s2 = bullExtremeS2, chochLvl = bullExtremeChochLvl, chochEp = bullExtremeChochEp,
+            s3 = bullExtremeS3, ob = bullExtremeOb,
+            s4 = bullExtremeS4,
+            s5 = bullExtremeS5,
+            s6 = bullExtremeS6,
+            s7 = bullExtremeS7,
+            s8 = bullExtremeS8,
+            s9 = false
         )
 
         addSideSection(
-            headerTitle = "▼ BEARISH PIPELINE (BEARISH TOUCH)",
-            accentColor = red,
-            isRunningSide = bearRunning,
-            s1 = bearS1, sweepLvl = bearSweepLvl, sweepEp = bearSweepEp,
-            s2 = bearS2, chochLvl = bearChochLvl, chochEp = bearChochEp,
-            s3 = bearS3, ob = bearOb,
-            s4 = bearS4,
-            s5 = bearS5,
-            s6 = bearS6
+            headerTitle = "▲ BULLISH REGULAR PIPELINE (RISE ONLY)",
+            directionWord = "BULLISH",
+            obType = "REGULAR",
+            accentColor = bullishRegularObColor,
+            isRunningSide = executedBlue(bullRegularOb),
+            s1 = bullS1, sweepLvl = bullRegularSweepLvl, sweepEp = bullRegularSweepEp,
+            s2 = bullRegularS2, chochLvl = bullRegularChochLvl, chochEp = bullRegularChochEp,
+            s3 = bullRegularS3, ob = bullRegularOb,
+            s4 = bullRegularS4,
+            s5 = bullRegularS5,
+            s6 = bullRegularS6,
+            s7 = bullRegularS7,
+            s8 = bullRegularS8,
+            s9 = false
         )
 
-        box.addView(divider())
-        box.addView(text(
-            "${if (orderBlocksExpanded) "▼" else "▶"} ACTIVE ORDER BLOCKS (${validOrderBlocks.size}) · ${if (orderBlocksExpanded) "TAP TO COLLAPSE" else "TAP TO EXPAND"}",
-            11.5f, cyan, true
-        ).apply {
-            setPadding(0, dp(8), 0, dp(8))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (!expandedOrderBlockLists.add(symbol)) expandedOrderBlockLists.remove(symbol)
-                updateIndexCardLive(symbol, forceHeavy = true)
-            }
-        })
-        if (orderBlocksExpanded) {
-            if (validOrderBlocks.isEmpty()) {
-                box.addView(text("No active Order Blocks.", 10.5f, muted))
-            } else {
-                validOrderBlocks.sortedByDescending { it.identifiedEpoch }
-                    .forEachIndexed { index, ob ->
-                        val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
-                        val color = if (ob.direction == "RISE") green else red
-                        val sequenceText = if (hasH1ObFvg(ob)) {
-                            "1H OB ${formatPrice(symbol, ob.h1ObLow)}-${formatPrice(symbol, ob.h1ObHigh)} · FVG ${formatPrice(symbol, ob.fvgLow)}-${formatPrice(symbol, ob.fvgHigh)} identified ${formatDateTime(ob.h1ObIdentifiedEpoch)}" +
-                                when {
-                                    hasPinkOb(ob) && ob.m15ConfirmationEpoch > 0L -> " · balanced ${formatDateTime(ob.fvgBalancedEpoch)} · mitigated ${formatDateTime(ob.h1ObMitigationEpoch)} · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} tapped ${formatDateTime(ob.m15ObTouchEpoch)} · 15M close ${formatPrice(symbol, ob.m15ConfirmationClose)}"
-                                    hasPinkOb(ob) -> " · balanced ${formatDateTime(ob.fvgBalancedEpoch)} · mitigated ${formatDateTime(ob.h1ObMitigationEpoch)} · PINK ${formatPrice(symbol, ob.entryObLow)}-${formatPrice(symbol, ob.entryObHigh)} identified ${formatDateTime(ob.entryObIdentifiedEpoch)}${if (ob.m15ObTouched) " · tapped ${formatDateTime(ob.m15ObTouchEpoch)}" else " · waiting tap"}"
-                                    ob.h1ObMitigatedEndEpoch > 0L -> " · balanced ${formatDateTime(ob.fvgBalancedEpoch)} · mitigated ${formatDateTime(ob.h1ObMitigationEpoch)} · waiting pink"
-                                    ob.h1ObMitigationEpoch > 0L -> " · balanced ${formatDateTime(ob.fvgBalancedEpoch)} · mitigated ${formatDateTime(ob.h1ObMitigationEpoch)} · waiting H1 close"
-                                    ob.fvgBalanced -> " · balanced ${formatDateTime(ob.fvgBalancedEpoch)} · waiting mitigation"
-                                    else -> " · waiting FVG balance"
-                                }
-                        } else {
-                            "H1 OB + FVG not identified yet"
-                        }
-                        box.addView(text(
-                            "${index + 1}. $dirWord 4H OB ${formatPrice(symbol, ob.low)}-${formatPrice(symbol, ob.high)}\n" +
-                                "Origin ${formatDateTime(ob.originEpoch)} · Identified ${formatDateTime(ob.identifiedEpoch)}\n" +
-                                "Sweep ${formatPrice(symbol, ob.h1SweepPrice)} @ ${formatDateTime(ob.h1SweepEpoch)} · CHoCH ${formatPrice(symbol, ob.h1ChochPrice)} @ ${formatDateTime(ob.h1ChochEpoch)}\n" +
-                                "4H touch ${if (ob.touched) formatDateTime(ob.touchedEpoch) else "WAITING"} · $sequenceText\n" +
-                                stageText(ob),
-                            10.5f,
-                            color
-                        ))
-                        box.addView(space(4))
-                    }
-            }
-        }
+        addSideSection(
+            headerTitle = "▼ BEARISH EXTREME PIPELINE (FALL ONLY)",
+            directionWord = "BEARISH",
+            obType = "EXTREME",
+            accentColor = red,
+            isRunningSide = executedBlue(bearExtremeOb),
+            s1 = bearS1, sweepLvl = bearExtremeSweepLvl, sweepEp = bearExtremeSweepEp,
+            s2 = bearExtremeS2, chochLvl = bearExtremeChochLvl, chochEp = bearExtremeChochEp,
+            s3 = bearExtremeS3, ob = bearExtremeOb,
+            s4 = bearExtremeS4,
+            s5 = bearExtremeS5,
+            s6 = bearExtremeS6,
+            s7 = bearExtremeS7,
+            s8 = bearExtremeS8,
+            s9 = false
+        )
 
-        box.addView(divider())
-        box.addView(text(
-            "${if (liquiditySweepsExpanded) "▼" else "▶"} ACTIVE LIQUIDITY SWEEPS (${validLiquiditySweeps.size}) · ${if (liquiditySweepsExpanded) "TAP TO COLLAPSE" else "TAP TO EXPAND"}",
-            11.5f, Color.rgb(255, 152, 0), true
-        ).apply {
-            setPadding(0, dp(8), 0, dp(8))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                if (!expandedLiquiditySweepLists.add(symbol)) expandedLiquiditySweepLists.remove(symbol)
-                updateIndexCardLive(symbol, forceHeavy = true)
-            }
-        })
-        if (liquiditySweepsExpanded) {
-            if (validLiquiditySweeps.isEmpty()) {
-                box.addView(text("No active liquidity sweeps.", 10.5f, muted))
-            } else {
-                validLiquiditySweeps.sortedByDescending { it.sweepEpoch }
-                    .forEachIndexed { index, sweep ->
-                        val dirWord = if (sweep.direction == "RISE") "BULLISH" else "BEARISH"
-                        val color = if (sweep.direction == "RISE") green else red
-                        val chochText = if (sweep.chochEpoch > 0L) {
-                            "CHoCH ${formatPrice(symbol, sweep.chochPrice)} @ ${formatDateTime(sweep.chochEpoch)}"
-                        } else {
-                            "Waiting H4 CHoCH"
-                        }
-                        box.addView(text(
-                            "${index + 1}. $dirWord SWEEP ${formatPrice(symbol, sweep.level)} @ ${formatDateTime(sweep.sweepEpoch)}\n" +
-                                "Extreme ${if (sweep.extremePrice > 0.0) formatPrice(symbol, sweep.extremePrice) else "N/A"} · $chochText\n" +
-                                sweep.status,
-                            10.5f,
-                            color
-                        ))
-                        box.addView(space(4))
-                    }
-            }
-        }
+        addSideSection(
+            headerTitle = "▼ BEARISH REGULAR PIPELINE (FALL ONLY)",
+            directionWord = "BEARISH",
+            obType = "REGULAR",
+            accentColor = bearishRegularObColor,
+            isRunningSide = executedBlue(bearRegularOb),
+            s1 = bearS1, sweepLvl = bearRegularSweepLvl, sweepEp = bearRegularSweepEp,
+            s2 = bearRegularS2, chochLvl = bearRegularChochLvl, chochEp = bearRegularChochEp,
+            s3 = bearRegularS3, ob = bearRegularOb,
+            s4 = bearRegularS4,
+            s5 = bearRegularS5,
+            s6 = bearRegularS6,
+            s7 = bearRegularS7,
+            s8 = bearRegularS8,
+            s9 = false
+        )
 
         chartViews[symbol]?.invalidate()
     }
@@ -1999,37 +2317,47 @@ render()
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
         }
+        private val bullRegularObFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(45, 0, 191, 165)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val bullRegularObStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 191, 165)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(dp(5).toFloat(), dp(3).toFloat()), 0f
+            )
+        }
+        private val bearRegularObFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(45, 255, 145, 0)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val bearRegularObStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 145, 0)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(dp(5).toFloat(), dp(3).toFloat()), 0f
+            )
+        }
+        private val fvgFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(65, 33, 150, 243)
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val fvgStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = fvgBlue
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
         private val m15ObFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(90, 255, 64, 170)
             style = android.graphics.Paint.Style.FILL
         }
         private val m15ObStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 64, 170)
+            color = pink
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
-        }
-        private val fvgFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(75, 156, 39, 176)
-            style = android.graphics.Paint.Style.FILL
-        }
-        private val fvgStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(156, 39, 176)
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = dp(2).toFloat()
-        }
-        private val sweepPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 152, 0)
-            strokeWidth = dp(2).toFloat()
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 6f), 0f)
-        }
-        private val chochPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(33, 150, 243)
-            strokeWidth = dp(2).toFloat()
-        }
-        private val livePricePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 214, 0)
-            strokeWidth = dp(1).toFloat().coerceAtLeast(2.5f)
-            pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 4f), 0f)
         }
         private val livePriceBadgePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(255, 214, 0)
@@ -2040,9 +2368,62 @@ render()
             textSize = 9.5f * resources.displayMetrics.density
             typeface = Typeface.DEFAULT_BOLD
         }
-        private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 9.5f * resources.displayMetrics.density
-            typeface = Typeface.DEFAULT_BOLD
+        private var lastTouchX = 0f
+        private var lastTouchY = 0f
+        private var dragRemainderX = 0f
+        private var lastPlotH = 0f
+        private var lastTotalSpan = 0.0
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val tf = chartTimeframes[symbol] ?: "HIDE"
+            if (tf == "HIDE") return false
+            val scrollKey = "$symbol|$tf"
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    dragRemainderX = 0f
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastTouchX
+                    val dy = event.y - lastTouchY
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+
+                    // Drag right for older candles, drag left back to latest.
+                    dragRemainderX += dx
+                    val candleStepPx = dp(7).toFloat().coerceAtLeast(1f)
+                    val candleShift = (dragRemainderX / candleStepPx).toInt()
+                    if (candleShift != 0) {
+                        dragRemainderX -= candleShift * candleStepPx
+                        val current = chartCandleOffsets[scrollKey] ?: 0
+                        chartCandleOffsets[scrollKey] =
+                            (current + candleShift).coerceAtLeast(0)
+                    }
+
+                    // Drag down/up to scroll the price scale.
+                    if (lastPlotH > 0f && lastTotalSpan > 0.0 && dy != 0f) {
+                        val current = chartPriceOffsets[scrollKey] ?: 0.0
+                        chartPriceOffsets[scrollKey] = current +
+                            dy.toDouble() / lastPlotH.toDouble() * lastTotalSpan
+                    }
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    performClick()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
         }
 
         override fun onDraw(canvas: android.graphics.Canvas) {
@@ -2059,7 +2440,7 @@ render()
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), bgPaint)
             canvas.drawRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), borderPaint)
 
-            val tf = chartTimeframes[symbol] ?: "H4"
+            val tf = chartTimeframes[symbol] ?: "HIDE"
             val h1List = candlesByIndex[symbol]?.takeIf { it.size >= 2 }
                 ?: connectionService?.candlesByIndex?.get(symbol)
             fun aggregateH4(h1: List<DerivApiClient.Candle>): List<DerivApiClient.Candle> {
@@ -2087,115 +2468,114 @@ render()
                 "H4" -> h1List?.let { aggregateH4(it) }
                 else -> h1List
             }
-            val visibleCount = if (tf == "15M") 46 else 40
-            val candles = rawList?.takeLast(visibleCount).orEmpty()
+            val visibleCount = if (tf == "15M") 36 else 30
+            val allCandles = rawList.orEmpty()
+            val scrollKey = "$symbol|$tf"
+            val maxCandleOffset = (allCandles.size - visibleCount).coerceAtLeast(0)
+            val candleOffset = (chartCandleOffsets[scrollKey] ?: 0)
+                .coerceIn(0, maxCandleOffset)
+            chartCandleOffsets[scrollKey] = candleOffset
+            val endExclusive = allCandles.size - candleOffset
+            val startIndex = (endExclusive - visibleCount).coerceAtLeast(0)
+            val candles = if (endExclusive > startIndex) {
+                allCandles.subList(startIndex, endExclusive)
+            } else {
+                emptyList()
+            }
             if (candles.size < 2) {
-                labelPaint.color = cyan
-                canvas.drawText("Loading $tf candles...", dp(12).toFloat(), h / 2f, labelPaint)
+                // No words on the chart itself.
                 return
             }
 
             val svc = connectionService
-            // Chart rule: draw the exact OBs selected for the bullish and
-            // bearish pipelines. Do not independently select another OB
-            // from the active pool, because that can draw a different zone
-            // from the setup shown in the pipeline. The full active lists
-            // remain available in the collapsible sections.
-            val bullOb = svc?.bullishOrderBlocks?.get(symbol)
-                ?.takeIf { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
-            val bearOb = svc?.bearishOrderBlocks?.get(symbol)
-                ?.takeIf { !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low }
-            val activeObs = listOfNotNull(bullOb, bearOb)
-            val identifiedH1Obs = activeObs.filter { ob ->
-                val h4End = if (ob.touchedEpoch > 0L) {
-                    (ob.touchedEpoch / 14400L) * 14400L + 14400L
-                } else 0L
-                ob.touched && h4End > 0L &&
-                    ob.h1ObLow > 0.0 && ob.h1ObHigh > ob.h1ObLow &&
-                    ob.h1ObEpoch >= h4End &&
-                    ob.fvgLow > 0.0 && ob.fvgHigh > ob.fvgLow &&
-                    ob.fvgEpoch >= h4End &&
-                    ob.h1ObIdentifiedEpoch >= ob.fvgEpoch + 3600L &&
-                    ob.fvgIdentifiedEpoch == ob.h1ObIdentifiedEpoch
-            }
-            val identifiedPinkObs = identifiedH1Obs.filter { ob ->
-                ob.fvgBalanced && ob.h1ObMitigationEpoch > 0L &&
-                    ob.h1ObMitigatedEndEpoch > 0L &&
-                    ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-                    ob.entryObEpoch >= ob.h1ObMitigatedEndEpoch &&
-                    ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L
-            }
-
-            // Sweep and CHoCH markings also come from those same pipeline
-            // OBs, never from a different latest sweep in the pool.
-            val bullSweep = bullOb
-                ?.takeIf { it.h1SweepPrice > 0.0 && it.h1SweepEpoch > 0L }
-                ?.let {
-                    LiquiditySweepState(
-                        direction = "RISE",
-                        level = it.h1SweepPrice,
-                        sweepEpoch = it.h1SweepEpoch,
-                        chochPrice = it.h1ChochPrice,
-                        chochEpoch = it.h1ChochEpoch,
-                        status = "PIPELINE"
+            // Chart rule: draw the exact OBs selected for the four
+            // pipelines. Do not independently select another OB from
+            // the active pool, because that can draw a different zone
+            // from the setup shown in the pipeline.
+            // Extreme is solid, regular is dashed with lighter fill.
+            // Bullish green, bearish red, FVG blue, pink when identified.
+            val bullExtremeOb = svc?.bullishExtremeOrderBlocks?.get(symbol)
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
+                    !executionBasketClosed(
+                        it,
+                        svc?.positions?.values ?: positions.values
                     )
                 }
-            val bearSweep = bearOb
-                ?.takeIf { it.h1SweepPrice > 0.0 && it.h1SweepEpoch > 0L }
-                ?.let {
-                    LiquiditySweepState(
-                        direction = "FALL",
-                        level = it.h1SweepPrice,
-                        sweepEpoch = it.h1SweepEpoch,
-                        chochPrice = it.h1ChochPrice,
-                        chochEpoch = it.h1ChochEpoch,
-                        status = "PIPELINE"
+            val bullRegularOb = svc?.bullishRegularOrderBlocks?.get(symbol)
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
+                    !executionBasketClosed(
+                        it,
+                        svc?.positions?.values ?: positions.values
                     )
                 }
-            val activeSweeps = listOfNotNull(bullSweep, bearSweep)
-
-            val bullSweepLvl = bullSweep?.level ?: 0.0
-            val bullSweepEp = bullSweep?.sweepEpoch ?: 0L
-            val bearSweepLvl = bearSweep?.level ?: 0.0
-            val bearSweepEp = bearSweep?.sweepEpoch ?: 0L
-
-            val bullChochLvl = bullSweep?.chochPrice ?: 0.0
-            val bullChochEp = bullSweep?.chochEpoch ?: 0L
-            val bearChochLvl = bearSweep?.chochPrice ?: 0.0
-            val bearChochEp = bearSweep?.chochEpoch ?: 0L
+            val bearExtremeOb = svc?.bearishExtremeOrderBlocks?.get(symbol)
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
+                    !executionBasketClosed(
+                        it,
+                        svc?.positions?.values ?: positions.values
+                    )
+                }
+            val bearRegularOb = svc?.bearishRegularOrderBlocks?.get(symbol)
+                ?.takeIf {
+                    !it.consumed && !it.invalidated && it.low > 0.0 && it.high > it.low &&
+                    !executionBasketClosed(
+                        it,
+                        svc?.positions?.values ?: positions.values
+                    )
+                }
+            // Same candle labelled both types is one zone: keep extreme.
+            // Regular drawn first so solid extreme stays visible on top.
+            val activeObs = listOfNotNull(
+                bullExtremeOb, bearExtremeOb, bullRegularOb, bearRegularOb
+            ).distinctBy {
+                "${it.direction}|${it.originEpoch}|${it.low}|${it.high}"
+            }.sortedBy { if (it.obType == "REGULAR") 0 else 1 }
+            fun chartContainingH1(epoch: Long): DerivApiClient.Candle? =
+                h1List?.firstOrNull { epoch in it.epoch until it.epoch + 3600L }
+            fun chartObMitigated(ob: OrderBlockState): Boolean {
+                if (!ob.touched || ob.touchedEpoch < ob.identifiedEpoch + 14400L) return false
+                val proof = chartContainingH1(ob.touchedEpoch) ?: return false
+                return proof.high >= ob.low && proof.low <= ob.high
+            }
+            fun chartFvgBalanced(ob: OrderBlockState): Boolean {
+                if (ob.fvgMitigatedEpoch < ob.identifiedEpoch + 14400L) return false
+                val proof = chartContainingH1(ob.fvgMitigatedEpoch) ?: return false
+                return if (ob.direction == "RISE") {
+                    proof.low <= ob.fvgLow
+                } else {
+                    proof.high >= ob.fvgHigh
+                }
+            }
+            // Pink step 7: 15M swing level after fill + tap.
+            val identifiedM15Obs = activeObs.filter { ob ->
+                ob.touched && ob.fvgMitigatedEpoch > 0L &&
+                    (ob.touchedEpoch / 900L) >= (ob.fvgMitigatedEpoch / 900L) &&
+                    ob.m15SwingPrice > 0.0 && ob.m15SwingEpoch > 0L
+            }
 
             val liveQuote = latestPrices[symbol] ?: candles.last().close
 
             var minP = candles.minOf { it.low }
             var maxP = candles.maxOf { it.high }
-            if (liveQuote > 0.0) {
+            if (candleOffset == 0 && liveQuote > 0.0) {
                 minP = minOf(minP, liveQuote)
                 maxP = maxOf(maxP, liveQuote)
-            }
-            activeObs.forEach { zone ->
-                minP = minOf(minP, zone.low)
-                maxP = maxOf(maxP, zone.high)
-            }
-            identifiedH1Obs.forEach { zone ->
-                minP = minOf(minP, zone.h1ObLow, zone.fvgLow)
-                maxP = maxOf(maxP, zone.h1ObHigh, zone.fvgHigh)
-            }
-            identifiedPinkObs.forEach { zone ->
-                minP = minOf(minP, zone.entryObLow)
-                maxP = maxOf(maxP, zone.entryObHigh)
-            }
-            activeSweeps.flatMap { listOf(it.level, it.chochPrice) }
-                .filter { it > 0.0 }.forEach { lvl ->
-                minP = minOf(minP, lvl)
-                maxP = maxOf(maxP, lvl)
             }
 
             val span = (maxP - minP).coerceAtLeast(0.0001)
             minP -= span * 0.10
             maxP += span * 0.12
             val totalSpan = maxP - minP
+            val priceOffset = (chartPriceOffsets[scrollKey] ?: 0.0)
+                .coerceIn(-totalSpan * 3.0, totalSpan * 3.0)
+            chartPriceOffsets[scrollKey] = priceOffset
+            minP += priceOffset
+            maxP += priceOffset
 
-            val samplePrice = listOf(liveQuote, maxP, bullSweepLvl, bearSweepLvl).firstOrNull { it > 0.0 } ?: 10000.0
+            val samplePrice = listOf(liveQuote, maxP).firstOrNull { it > 0.0 } ?: 10000.0
             val badgePadX = dp(5).toFloat()
             val badgeW = livePriceTextPaint.measureText(formatPrice(symbol, samplePrice)) + badgePadX * 2f
 
@@ -2205,18 +2585,31 @@ render()
             val padBottom = dp(20).toFloat()
             val plotW = (w - padLeft - padRight).coerceAtLeast(10f)
             val plotH = (h - padTop - padBottom).coerceAtLeast(10f)
+            lastPlotH = plotH
+            lastTotalSpan = totalSpan
 
             fun priceToY(p: Double): Float {
-                val ratio = ((p - minP) / totalSpan).toFloat().coerceIn(0f, 1f)
+                val ratio = ((p - minP) / totalSpan).toFloat()
                 return padTop + plotH * (1f - ratio)
             }
 
             val stepX = plotW / candles.size.toFloat()
-            fun epochToX(ep: Long): Float {
+            val candleDurationSec = when (tf) {
+                "15M" -> 900L
+                "H4" -> 14400L
+                else -> 3600L
+            }
+            // Null when the OB was not yet identified in the visible
+            // scrolled window, so it does not appear before its time.
+            fun epochStartX(ep: Long): Float? {
                 if (ep <= 0L) return padLeft
+                if (ep >= candles.last().epoch + candleDurationSec) return null
                 val idx = candles.indexOfLast { it.epoch <= ep }
                 return if (idx < 0) padLeft else padLeft + (idx + 0.5f) * stepX
             }
+
+            canvas.save()
+            canvas.clipRect(padLeft, padTop, padLeft + plotW, padTop + plotH)
 
             for (g in 0..3) {
                 val frac = g / 3f
@@ -2225,69 +2618,55 @@ render()
                 canvas.drawLine(padLeft, gy, padLeft + plotW, gy, gridPaint)
             }
 
-            // 1. Dual Order Block Zones — Green for Bullish (RISE), Red for Bearish (FALL)
+            // ONLY markings on the chart:
+            // 1. 4H Bullish Extreme OB - solid green box.
+            // 2. 4H Bullish Regular OB - dashed green box, lighter fill.
+            // 3. 4H Bearish Extreme OB - solid red box.
+            // 4. 4H Bearish Regular OB - dashed red box, lighter fill.
+            // 5. FVG - Blue box, when identified. Bullish and bearish
+            //    FVG are both blue, drawn like the OB box from the
+            //    FVG candle extending right. No words on the chart.
+            // 6. Pink step 7: 15M CHoCH swing line, when identified.
             activeObs.forEach { zone ->
-                val obStartX = epochToX(zone.originEpoch)
-                val obTopY = priceToY(zone.high)
-                val obBotY = priceToY(zone.low)
-                val fill = if (zone.direction == "RISE") bullObFillPaint else bearObFillPaint
-                val stroke = if (zone.direction == "RISE") bullObStrokePaint else bearObStrokePaint
-                canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, fill)
-                canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, stroke)
+                epochStartX(zone.originEpoch)?.let { obStartX ->
+                    val obTopY = priceToY(zone.high)
+                    val obBotY = priceToY(zone.low)
+                    val fill = when {
+                        zone.direction == "RISE" && zone.obType == "REGULAR" ->
+                            bullRegularObFillPaint
+                        zone.direction == "RISE" -> bullObFillPaint
+                        zone.obType == "REGULAR" -> bearRegularObFillPaint
+                        else -> bearObFillPaint
+                    }
+                    val stroke = when {
+                        zone.direction == "RISE" && zone.obType == "REGULAR" ->
+                            bullRegularObStrokePaint
+                        zone.direction == "RISE" -> bullObStrokePaint
+                        zone.obType == "REGULAR" -> bearRegularObStrokePaint
+                        else -> bearObStrokePaint
+                    }
+                    canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, fill)
+                    canvas.drawRect(obStartX, obTopY, padLeft + plotW, obBotY, stroke)
+                }
             }
-
-            // FVG zones — Purple. 1H OB zones — green/red outline.
-            identifiedH1Obs.forEach { zone ->
-                val fvgStartX = epochToX(zone.fvgEpoch)
-                val fvgTopY = priceToY(zone.fvgHigh)
-                val fvgBotY = priceToY(zone.fvgLow)
-                canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgFillPaint)
-                canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgStrokePaint)
-
-                val h1StartX = epochToX(zone.h1ObEpoch)
-                val h1TopY = priceToY(zone.h1ObHigh)
-                val h1BotY = priceToY(zone.h1ObLow)
-                val h1Stroke = if (zone.direction == "RISE") bullObStrokePaint else bearObStrokePaint
-                canvas.drawRect(h1StartX, h1TopY, padLeft + plotW, h1BotY, h1Stroke)
+            activeObs.forEach { zone ->
+                if (zone.fvgLow > 0.0 && zone.fvgHigh > zone.fvgLow) {
+                    epochStartX(zone.fvgEpoch)?.let { fvgStartX ->
+                        val fvgTopY = priceToY(zone.fvgHigh)
+                        val fvgBotY = priceToY(zone.fvgLow)
+                        canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgFillPaint)
+                        canvas.drawRect(fvgStartX, fvgTopY, padLeft + plotW, fvgBotY, fvgStrokePaint)
+                    }
+                }
             }
-
-            // Pink 15M OB zones, drawn above the 4H, 1H and FVG zones.
-            identifiedPinkObs.forEach { zone ->
-                val pinkStartX = epochToX(zone.entryObEpoch)
-                val pinkTopY = priceToY(zone.entryObHigh)
-                val pinkBotY = priceToY(zone.entryObLow)
-                canvas.drawRect(pinkStartX, pinkTopY, padLeft + plotW, pinkBotY, m15ObFillPaint)
-                canvas.drawRect(pinkStartX, pinkTopY, padLeft + plotW, pinkBotY, m15ObStrokePaint)
-            }
-
-            val minLineStartX = padLeft + plotW - (stepX * 10f)
-
-            // 2. Dual H1 Liquidity Sweep Lines — Orange
-            activeSweeps.map { it.level to it.sweepEpoch }.forEach { (lvl, ep) ->
-                if (lvl > 0.0 && ep > 0L) {
-                    val candleX = epochToX(ep)
-                    val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
-                    val sy = priceToY(lvl)
-                    canvas.drawLine(startX, sy, padLeft + plotW, sy, sweepPaint)
-                    labelPaint.color = Color.rgb(255, 152, 0)
-                    canvas.drawCircle(candleX, sy, dp(3).toFloat(), labelPaint)
+            identifiedM15Obs.forEach { zone ->
+                epochStartX(zone.m15SwingEpoch)?.let { pinkStartX ->
+                    val pinkY = priceToY(zone.m15SwingPrice)
+                    canvas.drawLine(pinkStartX, pinkY, padLeft + plotW, pinkY, m15ObStrokePaint)
                 }
             }
 
-                        // 3. Dual H4 CHoCH Lines — Blue
-            activeSweeps.filter { it.chochEpoch > 0L && it.chochPrice > 0.0 }
-                .map { it.chochPrice to it.chochEpoch }.forEach { (lvl, ep) ->
-                if (lvl > 0.0 && ep > 0L) {
-                    val candleX = epochToX(ep)
-                    val startX = minOf(candleX, minLineStartX).coerceAtLeast(padLeft)
-                    val cy = priceToY(lvl)
-                    canvas.drawLine(startX, cy, padLeft + plotW, cy, chochPaint)
-                    labelPaint.color = Color.rgb(33, 150, 243)
-                    canvas.drawCircle(candleX, cy, dp(3).toFloat(), labelPaint)
-                }
-            }
-
-            // 4. Candlesticks
+            // Candlesticks
             val bodyHalfW = (stepX * 0.34f).coerceAtLeast(1.5f)
             candles.forEachIndexed { idx, c ->
                 val cx = padLeft + (idx + 0.5f) * stepX
@@ -2303,106 +2682,26 @@ render()
                 canvas.drawRect(cx - bodyHalfW, top, cx + bodyHalfW, bot, paint)
             }
 
-            // Pink close line at the far edge of pink:
-            // bullish closes above the pink high, bearish below the pink low.
-            identifiedPinkObs.filter { it.m15ConfirmationEpoch > 0L }.forEach { zone ->
-                val chochLvl = if (zone.direction == "RISE") zone.entryObHigh else zone.entryObLow
-                val chochStartX = epochToX(
-                    if (zone.m15ObTouchEpoch > 0L) zone.m15ObTouchEpoch else zone.entryObEpoch
-                )
-                val chochY = priceToY(chochLvl)
-                canvas.drawLine(chochStartX, chochY, padLeft + plotW, chochY, m15ObStrokePaint)
-                labelPaint.color = Color.rgb(255, 64, 170)
-                canvas.drawCircle(chochStartX, chochY, dp(3).toFloat(), labelPaint)
-            }
+            canvas.restore()
 
-            // 1H OB, FVG and pink direction labels.
-            identifiedH1Obs.forEach { zone ->
-                val h1StartX = epochToX(zone.h1ObEpoch)
-                val h1TopY = priceToY(zone.h1ObHigh)
-                val h1BotY = priceToY(zone.h1ObLow)
-                labelPaint.color = if (zone.direction == "RISE") Color.rgb(0, 200, 83) else Color.rgb(244, 67, 54)
-                val h1Label = if (zone.direction == "RISE") "1H OB ▲" else "1H OB ▼"
-                val h1LabelY = minOf(h1BotY - dp(2).toFloat(), h1TopY + dp(12).toFloat())
-                    .coerceAtLeast(padTop + dp(10).toFloat())
-                canvas.drawText(h1Label, h1StartX + dp(4).toFloat(), h1LabelY, labelPaint)
-
-                val fvgStartX = epochToX(zone.fvgEpoch)
-                val fvgTopY = priceToY(zone.fvgHigh)
-                val fvgBotY = priceToY(zone.fvgLow)
-                labelPaint.color = Color.rgb(156, 39, 176)
-                val fvgLabelY = minOf(fvgBotY - dp(2).toFloat(), fvgTopY + dp(12).toFloat())
-                    .coerceAtLeast(padTop + dp(10).toFloat())
-                canvas.drawText("FVG", fvgStartX + dp(4).toFloat(), fvgLabelY, labelPaint)
-            }
-            identifiedPinkObs.forEach { zone ->
-                val pinkStartX = epochToX(zone.entryObEpoch)
-                val pinkTopY = priceToY(zone.entryObHigh)
-                val pinkBotY = priceToY(zone.entryObLow)
-                labelPaint.color = Color.rgb(255, 64, 170)
-                val label = if (zone.direction == "RISE") "PINK ▲" else "PINK ▼"
-                val labelY = minOf(pinkBotY - dp(2).toFloat(), pinkTopY + dp(12).toFloat())
-                    .coerceAtLeast(padTop + dp(10).toFloat())
-                canvas.drawText(label, pinkStartX + dp(4).toFloat(), labelY, labelPaint)
-            }
-
-            // 5. Live Price Line + Right-Side Price Badges
+            // Only the live chart price badge on the right side.
+            // No live-price line across the chart.
             val badgeLeft = padLeft + plotW + dp(4).toFloat()
             val badgeRight = w - dp(6).toFloat()
             val fm = livePriceTextPaint.fontMetrics
             val badgeH = (fm.descent - fm.ascent) + dp(3).toFloat()
 
-            val rightTags = ArrayList<Triple<Double, Int, Int>>()
-            if (bullSweepLvl > 0.0 && bullSweepEp > 0L) rightTags.add(Triple(bullSweepLvl, Color.rgb(255, 152, 0), Color.BLACK))
-            if (bearSweepLvl > 0.0 && bearSweepEp > 0L) rightTags.add(Triple(bearSweepLvl, Color.rgb(255, 152, 0), Color.BLACK))
-            if (bullChochLvl > 0.0 && bullChochEp > 0L) rightTags.add(Triple(bullChochLvl, Color.rgb(33, 150, 243), Color.WHITE))
-            if (bearChochLvl > 0.0 && bearChochEp > 0L) rightTags.add(Triple(bearChochLvl, Color.rgb(33, 150, 243), Color.WHITE))
-            bullOb?.let {
-                rightTags.add(Triple(it.high, Color.rgb(0, 200, 83), Color.BLACK))
-                rightTags.add(Triple(it.low, Color.rgb(0, 200, 83), Color.BLACK))
-            }
-            bearOb?.let {
-                rightTags.add(Triple(it.high, Color.rgb(244, 67, 54), Color.WHITE))
-                rightTags.add(Triple(it.low, Color.rgb(244, 67, 54), Color.WHITE))
-            }
-            identifiedH1Obs.forEach { zone ->
-                val h1Color = if (zone.direction == "RISE") Color.rgb(0, 200, 83) else Color.rgb(244, 67, 54)
-                rightTags.add(Triple(zone.h1ObHigh, h1Color, if (zone.direction == "RISE") Color.BLACK else Color.WHITE))
-                rightTags.add(Triple(zone.h1ObLow, h1Color, if (zone.direction == "RISE") Color.BLACK else Color.WHITE))
-                rightTags.add(Triple(zone.fvgHigh, Color.rgb(156, 39, 176), Color.WHITE))
-                rightTags.add(Triple(zone.fvgLow, Color.rgb(156, 39, 176), Color.WHITE))
-            }
-            identifiedPinkObs.forEach { zone ->
-                rightTags.add(Triple(zone.entryObHigh, Color.rgb(255, 64, 170), Color.WHITE))
-                rightTags.add(Triple(zone.entryObLow, Color.rgb(255, 64, 170), Color.WHITE))
-            }
             if (liveQuote > 0.0) {
-                val liveY = priceToY(liveQuote)
-                canvas.drawLine(padLeft, liveY, badgeLeft, liveY, livePricePaint)
-                rightTags.add(Triple(liveQuote, Color.rgb(255, 214, 0), Color.BLACK))
-            }
-
-            val placedRects = ArrayList<android.graphics.RectF>()
-            val sortedTags = rightTags.sortedBy { priceToY(it.first) }
-            for ((priceVal, bgCol, txtCol) in sortedTags) {
-                var topY = (priceToY(priceVal) - badgeH / 2f).coerceIn(padTop, padTop + plotH - badgeH)
-                for (prev in placedRects) {
-                    if (topY < prev.bottom + 2f && (topY + badgeH) > prev.top - 2f) {
-                        topY = (prev.bottom + 2f).coerceAtMost(padTop + plotH - badgeH)
-                    }
-                }
+                val topY = (priceToY(liveQuote) - badgeH / 2f)
+                    .coerceIn(padTop, padTop + plotH - badgeH)
                 val bRect = android.graphics.RectF(badgeLeft, topY, badgeRight, topY + badgeH)
-                placedRects.add(bRect)
-
-                livePriceBadgePaint.color = bgCol
-                livePriceTextPaint.color = txtCol
+                livePriceBadgePaint.color = Color.rgb(255, 214, 0)
+                livePriceTextPaint.color = Color.BLACK
                 canvas.drawRoundRect(bRect, dp(4).toFloat(), dp(4).toFloat(), livePriceBadgePaint)
-                val label = formatPrice(symbol, priceVal)
+                val label = formatPrice(symbol, liveQuote)
                 val textBaseline = topY + (badgeH - (fm.descent - fm.ascent)) / 2f - fm.ascent
                 canvas.drawText(label, badgeLeft + badgePadX, textBaseline, livePriceTextPaint)
             }
-            livePriceBadgePaint.color = Color.rgb(255, 214, 0)
-            livePriceTextPaint.color = Color.BLACK
         }
         }
         private fun showTrade(body: LinearLayout) {
@@ -2411,7 +2710,7 @@ render()
         // Keep history clearing reachable at the top. The user must never
         // need to scroll through running cards to reach this button.
         body.addView(actionButton("CLEAR TRADING HISTORY", false) {
-            val closedIds = positions.values.filter { isHistoryTrade(it) }.map { it.localId }
+            val closedIds = positions.values.filter { isHistoryDisplay(it) }.map { it.localId }
             closedIds.forEach {
                 positions.remove(it)
                 connectionService?.positions?.remove(it)
@@ -2427,54 +2726,134 @@ render()
         tradeTrailViews.clear()
         tradeTimeViews.clear()
 
-        val running = positions.values.filter { isRunningTrade(it) }
-            .sortedByDescending { it.executionEpoch.takeIf { ep -> ep > 0L } ?: it.openedAtEpoch }
+        val running = positions.values.filter { isRunningDisplay(it) }
         if (running.isEmpty()) {
             val emptyCard = card()
             emptyCard.addView(text("No running trades.", 13f, muted))
             body.addView(emptyCard)
         } else {
-            running.forEach { p ->
+            // One card per index + direction. Stakes 1 to 4 of the
+            // same index stay together inside that card, in order.
+            val grouped = running.groupBy {
+                if (it.engineType.contains("ENDS_BASKET") &&
+                    (it.role == "ENDS_BASKET_MAIN" || it.role == "ENDS_BETWEEN" ||
+                        it.role == "ENDS_BASKET_SMALL")
+                ) {
+                    "${it.symbol}|ENDS_BASKET|${it.originalId.ifBlank { it.localId }}"
+                } else {
+                    "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
+                }
+            }.values.sortedWith(
+                compareBy<List<Position>> {
+                    it.minOf { p -> p.executionEpoch.takeIf { ep -> ep > 0L } ?: p.openedAtEpoch }
+                }.thenBy { displayIndexName(it.first().symbol) }
+            )
+            grouped.forEach { group ->
+                val stakes = group.sortedWith(
+                    compareBy<Position> {
+                        when (it.role) {
+                            "ENDS_BASKET_MAIN" -> 0
+                            "ENDS_BETWEEN" -> 1
+                            "ENDS_BASKET_SMALL" -> 2
+                            else -> it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                        }
+                    }.thenBy { it.executionEpoch }
+                )
+                val first = stakes.first()
                 val pc = card()
                 val dirTitle = when {
-                    p.contractType == "CALL" -> "BULLISH RISE"
-                    p.contractType == "PUT" -> "BEARISH FALL"
-                    p.direction == "RISE" -> "BULLISH TOUCH"
-                    p.direction == "FALL" -> "BEARISH TOUCH"
-                    else -> p.direction
+                    first.engineType.contains("ENDS_BASKET") ->
+                        if (first.direction == "FALL") "BEARISH ENDS BASKET"
+                        else "BULLISH ENDS BASKET"
+                    first.contractType.startsWith("EXPIRYMISS") ||
+                        first.role.startsWith("ENDS_OUTSIDE") ->
+                        if (first.direction == "FALL") "BEARISH ENDS OUTSIDE"
+                        else "BULLISH ENDS OUTSIDE"
+                    first.contractType == "CALL" -> "BULLISH RISE"
+                    first.contractType == "PUT" -> "BEARISH FALL"
+                    first.direction == "RISE" -> "BULLISH TOUCH"
+                    first.direction == "FALL" -> "BEARISH TOUCH"
+                    else -> first.direction
                 }
-                pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle · ${p.role} (${p.status})", 15f, if (p.direction == "FALL" || p.contractType == "PUT") red else green, true))
-                
-                pc.addView(text("Engine: ${p.engineType.ifBlank { "RISE_FALL_6_STAGE_REVERSAL" }}", 11f, cyan))
-                pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
-
-                val timeView = text("", 12f, cyan, true)
-                tradeTimeViews[p.localId] = timeView
-                pc.addView(timeView)
-
-                val plView = text("", 14f, if (p.profit >= 0) green else red, true)
-                tradePlViews[p.localId] = plView
-                pc.addView(plView)
-
-                val trailView = text("", 11f, yellow, true)
-                tradeTrailViews[p.localId] = trailView
-                pc.addView(trailView)
-
-                if (p.canSell && p.status == "OPEN") {
+                pc.addView(text("${displayIndexName(first.symbol)} · $dirTitle (OPEN)", 15f, green, true))
+                pc.addView(text(
+                    "Stakes: ${stakes.size} · Total Stake: ${formatMoney(stakes.sumOf { it.stake }, accountCurrency)}",
+                    12f, yellow, true
+                ))
+                stakes.forEach { p ->
                     pc.addView(space(8))
-                    pc.addView(actionButton("CLOSE TRADE NOW", false) {
-                        AlertDialog.Builder(this)
-                            .setTitle("Confirm Close Trade")
-                            .setMessage("Close ${displayIndexName(p.symbol)} (${p.direction}) now?\nCurrent P/L: ${formatSignedMoney(p.profit)}")
-                            .setPositiveButton("YES, CLOSE TRADE") { _, _ ->
-                                connectionService?.closeRunningPosition(p.localId)
-                                syncFromService()
-                                render()
-                                toast("Closing ${displayIndexName(p.symbol)}...")
-                            }
-                            .setNegativeButton("CANCEL", null)
-                            .show()
-                    })
+                    pc.addView(divider())
+                    // Label shows this trade's actual stake % and
+                    // duration, so old trades are not relabelled
+                    // as new 2% 12H pair trades.
+                    val stakePctValue = if (dailyCapital > 0.0) {
+                        (p.initialStake.takeIf { it > 0.0 } ?: p.stake) /
+                            dailyCapital * 100.0
+                    } else 2.0
+                    val stakePct = if (
+                        kotlin.math.abs(
+                            stakePctValue - kotlin.math.round(stakePctValue)
+                        ) < 0.05
+                    ) {
+                        kotlin.math.round(stakePctValue).toInt().toString()
+                    } else {
+                        String.format(Locale.US, "%.1f", stakePctValue)
+                    }
+                    val durHours = ((p.durationSeconds.takeIf { it > 0L }
+                        ?: (p.expiryEpoch - p.executionEpoch).takeIf { it > 0L }
+                        ?: 43200L) / 3600L).toInt()
+                    pc.addView(text(
+                        when {
+                            p.role == "ENDS_BASKET_MAIN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} MAIN ENDS OUTSIDE · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            p.role == "ENDS_BETWEEN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS BETWEEN · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            p.role == "ENDS_BASKET_SMALL" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} SMALL OPPOSITE ENDS OUTSIDE · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            p.role.startsWith("ENDS_OUTSIDE") ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS OUTSIDE · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            p.role.startsWith("RISE_FALL_") ->
+                                "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size} · $stakePct% · ${durHours}H" +
+                                    if (p.status == "CLOSED") " · CLOSED" else ""
+                            else -> p.role
+                        },
+                        13f, cyan, true
+                    ))
+                    pc.addView(text("Engine: ${p.engineType.ifBlank { "CONFIRMATION_EXECUTION_1" }}", 11f, cyan))
+                    pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
+
+                    val timeView = text("", 12f, cyan, true)
+                    tradeTimeViews[p.localId] = timeView
+                    pc.addView(timeView)
+
+                    val plView = text("", 14f, if (p.profit >= 0) green else red, true)
+                    tradePlViews[p.localId] = plView
+                    pc.addView(plView)
+
+                    val trailView = text("", 11f, yellow, true)
+                    tradeTrailViews[p.localId] = trailView
+                    pc.addView(trailView)
+
+                    if (p.canSell && p.status == "OPEN") {
+                        pc.addView(space(8))
+                        pc.addView(actionButton("CLOSE TRADE NOW", false) {
+                            AlertDialog.Builder(this)
+                                .setTitle("Confirm Close Trade")
+                                .setMessage("Close ${displayIndexName(p.symbol)} (${p.direction}) now?\nCurrent P/L: ${formatSignedMoney(p.profit)}")
+                                .setPositiveButton("YES, CLOSE TRADE") { _, _ ->
+                                    connectionService?.closeRunningPosition(p.localId)
+                                    syncFromService()
+                                    render()
+                                    toast("Closing ${displayIndexName(p.symbol)}...")
+                                }
+                                .setNegativeButton("CANCEL", null)
+                                .show()
+                        })
+                    }
                 }
                 body.addView(pc)
             }
@@ -2482,9 +2861,9 @@ render()
 
         body.addView(divider())
         body.addView(text("TRADE HISTORY", 16f, cyan, true))
-        body.addView(text("Completed contracts with full 6-stage timestamp audit.", 12f, if (darkInterface) Color.WHITE else muted))
+        body.addView(text("Completed contracts with full 1-7 instruction timestamp audit.", 12f, if (darkInterface) Color.WHITE else muted))
         body.addView(space(8))
-        val closed = positions.values.filter { isHistoryTrade(it) }
+        val closed = positions.values.filter { isHistoryDisplay(it) }
             .sortedByDescending { maxOf(it.closedAt, it.executionEpoch) }
         lastRenderedRunningCount = running.size
         lastRenderedClosedCount = closed.size
@@ -2496,56 +2875,116 @@ render()
             emptyHist.addView(text("No completed trades yet.", 13f, muted))
             body.addView(emptyHist)
         } else {
-            closed.forEach { p ->
-                val hc = card()
-                val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
-                val dirTitle = when {
-                    p.contractType == "CALL" -> "BULLISH RISE"
-                    p.contractType == "PUT" -> "BEARISH FALL"
-                    p.direction == "RISE" -> "BULLISH TOUCH"
-                    p.direction == "FALL" -> "BEARISH TOUCH"
-                    else -> p.direction
-                }
-                hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle · ${p.role} (${p.status})", 14f, if (p.direction == "FALL" || p.contractType == "PUT") red else green, true))
-                hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
-                if (p.status.startsWith("ERROR")) {
-                    hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
+            // One history card per index execution. Stakes 1 to 4
+            // together, audit 1-5 once, stake 6-7 under each stake.
+            val groupedClosed = closed.groupBy {
+                if (it.engineType.contains("ENDS_BASKET") &&
+                    (it.role == "ENDS_BASKET_MAIN" || it.role == "ENDS_BETWEEN" ||
+                        it.role == "ENDS_BASKET_SMALL")
+                ) {
+                    "${it.symbol}|ENDS_BASKET|${it.originalId.ifBlank { it.localId }}"
                 } else {
-                    hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
+                    "${it.symbol}|${it.direction}|${it.contractType}|${it.originalId.ifBlank { it.localId }}"
                 }
-                val finalPercent = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
-val peakPercent = maxOf(p.trailingPeakPercent, finalPercent, 0.0)
-val growthLabel = when {
-    peakPercent <= 0.0 -> "NEVER GREW"
-    peakPercent < 10.0 -> "WEAK GROWTH"
-    peakPercent < 20.0 -> "GREW 10-19%"
-    peakPercent < 30.0 -> "GREW 20-29%"
-    else -> "GREW 30%+"
-}
-val peakText = if (!p.peakProfitRecorded && peakPercent < 30.0) {
-    "Peak profit: NOT RECORDED BELOW OLD +30% TRIGGER"
-} else {
-    "Peak profit: +${String.format(Locale.US, "%.1f", peakPercent)}% · $growthLabel"
-}
-hc.addView(text(peakText, 12f, when {
-    !p.peakProfitRecorded && peakPercent < 30.0 -> yellow
-    peakPercent >= 20.0 -> green
-    peakPercent > 0.0 -> yellow
-    else -> red
-}, true))
-                hc.addView(text("Executed: ${formatDateTime(p.executionEpoch)}", 11f, cyan))
-                hc.addView(text("Exited: ${formatDateTime(maxOf(p.closedAt, p.executionEpoch))}${if (p.exitPrice > 0.0) " @ ${formatPrice(p.symbol, p.exitPrice)}" else ""}", 11f, cyan))
-                val auditLines = listOf(p.auditStage1Text, p.auditStage2Text, p.auditStage3Text, p.auditStage4Text, p.auditStage5Text, p.auditStage6Text).filter { it.isNotBlank() }
-                if (auditLines.isNotEmpty()) {
+            }.values.sortedByDescending { group ->
+                group.maxOf { maxOf(it.closedAt, it.executionEpoch) }
+            }
+            groupedClosed.forEach { group ->
+                val stakes = group.sortedWith(
+                    compareBy<Position> {
+                        when (it.role) {
+                            "ENDS_BASKET_MAIN" -> 0
+                            "ENDS_BETWEEN" -> 1
+                            "ENDS_BASKET_SMALL" -> 2
+                            else -> it.role.removePrefix("RISE_FALL_").toIntOrNull() ?: 99
+                        }
+                    }.thenBy { it.executionEpoch }
+                )
+                val first = stakes.first()
+                val hc = card()
+                val dirTitle = when {
+                    first.engineType.contains("ENDS_BASKET") ->
+                        if (first.direction == "FALL") "BEARISH ENDS BASKET"
+                        else "BULLISH ENDS BASKET"
+                    first.contractType.startsWith("EXPIRYMISS") ||
+                        first.role.startsWith("ENDS_OUTSIDE") ->
+                        if (first.direction == "FALL") "BEARISH ENDS OUTSIDE"
+                        else "BULLISH ENDS OUTSIDE"
+                    first.contractType == "CALL" -> "BULLISH RISE"
+                    first.contractType == "PUT" -> "BEARISH FALL"
+                    first.direction == "RISE" -> "BULLISH TOUCH"
+                    first.direction == "FALL" -> "BEARISH TOUCH"
+                    else -> first.direction
+                }
+                val totalProfit = stakes.sumOf { it.profit }
+                hc.addView(text("${displayIndexName(first.symbol)} · $dirTitle (${first.status})", 14f, if (totalProfit >= 0) green else red, true))
+                hc.addView(text(
+                    "Stakes: ${stakes.size} · Total Stake: ${formatMoney(stakes.sumOf { it.stake }, accountCurrency)} · Total Final P/L: ${formatSignedMoney(totalProfit)}",
+                    12f, if (totalProfit >= 0) green else red, true
+                ))
+                hc.addView(text("Executed: ${formatDateTime(stakes.minOf { it.executionEpoch })}", 11f, cyan))
+                val exitedEpoch = stakes.maxOf { maxOf(it.closedAt, it.executionEpoch) }
+                hc.addView(text("Exited: ${formatDateTime(exitedEpoch)}${if (first.exitPrice > 0.0) " @ ${formatPrice(first.symbol, first.exitPrice)}" else ""}", 11f, cyan))
+
+                val commonAudit = listOf(
+                    first.auditStage1Text, first.auditStage2Text, first.auditStage3Text,
+                    first.auditStage4Text, first.auditStage5Text
+                ).filter { it.isNotBlank() }
+                if (commonAudit.isNotEmpty()) {
                     hc.addView(divider())
-                    val newAudit = p.auditStage6Text.contains("PINK") || p.auditStage6Text.contains("1H CHoCH") || p.auditStage6Text.contains("1H OB TOUCH")
-                    hc.addView(text(if (newAudit) "6-STAGE EXECUTION AUDIT:" else "EXECUTION AUDIT:", 11f, green, true))
-                    auditLines.forEach { line ->
-                        hc.addView(text(line, 10.5f, muted))
+                    hc.addView(text("1-7 INSTRUCTION EXECUTION AUDIT:", 11f, green, true))
+                    commonAudit.forEach { line -> hc.addView(text(line, 10.5f, muted)) }
+                }
+
+                stakes.forEach { p ->
+                    hc.addView(space(8))
+                    hc.addView(divider())
+                    hc.addView(text(
+                        when {
+                            p.role == "ENDS_BASKET_MAIN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} MAIN ENDS OUTSIDE"
+                            p.role == "ENDS_BETWEEN" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS BETWEEN"
+                            p.role == "ENDS_BASKET_SMALL" ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} SMALL OPPOSITE ENDS OUTSIDE"
+                            p.role.startsWith("ENDS_OUTSIDE") ->
+                                "${if (p.direction == "FALL") "BEARISH" else "BULLISH"} ENDS OUTSIDE"
+                            p.role.startsWith("RISE_FALL_") ->
+                                "STAKE ${p.role.removePrefix("RISE_FALL_")} OF ${stakes.size}"
+                            else -> p.role
+                        },
+                        13f, cyan, true
+                    ))
+                    val initStk = if (p.initialStake > 0.0) p.initialStake else p.stake
+                    hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
+                    if (p.status.startsWith("ERROR")) {
+                        hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
+                    } else {
+                        hc.addView(text("Final P/L: ${formatSignedMoney(p.profit)}", 13f, if (p.profit >= 0) green else red, true))
                     }
-                    if (!newAudit) {
-                        hc.addView(text("${if (p.direction == "RISE") "BULLISH" else "BEARISH"} EXECUTION @ ${formatDateTime(p.executionEpoch)}", 10.5f, muted))
+                    val finalPercent = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
+                    val peakPercent = maxOf(p.trailingPeakPercent, p.basketPeakPercent, finalPercent, 0.0)
+                    val growthLabel = when {
+                        peakPercent <= 0.0 -> "NEVER GREW"
+                        peakPercent < 10.0 -> "WEAK GROWTH"
+                        peakPercent < 20.0 -> "GREW 10-19%"
+                        peakPercent < 30.0 -> "GREW 20-29%"
+                        else -> "GREW 30%+"
                     }
+                    val peakText = if (!p.peakProfitRecorded && peakPercent < 30.0) {
+                        "Peak profit: NOT RECORDED BELOW OLD +30% TRIGGER"
+                    } else {
+                        "Peak profit: +${String.format(Locale.US, "%.1f", peakPercent)}% · $growthLabel"
+                    }
+                    hc.addView(text(peakText, 12f, when {
+                        !p.peakProfitRecorded && peakPercent < 30.0 -> yellow
+                        peakPercent >= 20.0 -> green
+                        peakPercent > 0.0 -> yellow
+                        else -> red
+                    }, true))
+                    listOf(p.auditStage6Text, p.auditStage7Text, p.auditStage8Text, p.auditStage9Text)
+                        .filter { it.isNotBlank() }
+                        .forEach { line -> hc.addView(text(line, 10.5f, muted)) }
                 }
                 body.addView(hc)
             }
@@ -2581,7 +3020,7 @@ hc.addView(text(peakText, 12f, when {
         val nowSec = System.currentTimeMillis() / 1000L
         positions.values.forEach { p ->
             val execEp = p.executionEpoch.takeIf { it > 0L } ?: p.openedAtEpoch
-            val expEp = p.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + (p.durationSeconds.takeIf { it > 0L } ?: 10800L) else 0L
+            val expEp = p.expiryEpoch.takeIf { it > 0L } ?: if (execEp > 0L) execEp + (p.durationSeconds.takeIf { it > 0L } ?: 43200L) else 0L
 
             val remSec = (expEp - nowSec).coerceAtLeast(0L)
             val countdownStr = if (expEp > 0L) {
@@ -2596,7 +3035,22 @@ hc.addView(text(peakText, 12f, when {
                 "Syncing..."
             }
             tradeTimeViews[p.localId]?.text = buildString {
-                appendLine("Contract Type: ${p.contractType.ifBlank { "ONETOUCH" }}")
+                appendLine("Contract Type: ${when {
+                            p.role == "ENDS_BETWEEN" ||
+                                p.contractType.startsWith("EXPIRYRANGE") ->
+                                "ENDS BETWEEN (EXPIRYRANGE)"
+                            p.role == "ENDS_BASKET_MAIN" ->
+                                "MAIN ENDS OUTSIDE (EXPIRYMISS)"
+                            p.role == "ENDS_BASKET_SMALL" ->
+                                "SMALL OPPOSITE ENDS OUTSIDE (EXPIRYMISS)"
+                            p.contractType.startsWith("EXPIRYMISS") ||
+                                p.role.startsWith("ENDS_OUTSIDE") ->
+                                "ENDS OUTSIDE (EXPIRYMISS)"
+                            p.contractType == "CALL" -> "RISE"
+                            p.contractType == "PUT" -> "FALL"
+                            p.contractType == "ONETOUCH" -> "TOUCH"
+                            else -> p.contractType.ifBlank { p.direction }
+                        }}")
                 appendLine("Duration: $durationStr")
                 appendLine("Execution Time: ${if (execEp > 0L) formatDateTime(execEp) else "Syncing..."}")
                 appendLine("Expiry Time: ${if (expEp > 0L) formatDateTime(expEp) else "Syncing..."}")
@@ -2605,19 +3059,95 @@ hc.addView(text(peakText, 12f, when {
 
             val pct = if (p.stake > 0.0) (p.profit / p.stake) * 100.0 else 0.0
             tradePlViews[p.localId]?.apply {
-                text = "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
+                text = if (p.status == "CLOSED") {
+                    "Final P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)}) · CLOSED"
+                } else {
+                    "Live P/L: ${formatSignedMoney(p.profit)} (${String.format(Locale.US, "%+.1f%%", pct)})"
+                }
                 setTextColor(if (p.profit >= 0) green else red)
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
+            // Execution legs and any legacy pyramid legs activate profit
+            // protection at +30%, with 15 points of room below the peak.
+            val basketStakeCount = positions.values.count { leg ->
+                leg.role.startsWith("RISE_FALL_") &&
+                    leg.symbol == p.symbol && leg.direction == p.direction &&
+                    leg.originalId.ifBlank { leg.localId } ==
+                    p.originalId.ifBlank { p.localId }
+            }.coerceAtLeast(1)
             val triggerLabel = when (p.role) {
-                "SECOND" -> "+15.0%"
-                "THIRD" -> "+25.0%"
+                "RISE_FALL_2" -> "+40.0%"
+                "RISE_FALL_3" -> "+50.0%"
+                "RISE_FALL_4" -> "+60.0%"
                 else -> "+30.0%"
             }
-                if (p.basketClosePending && p.basketCloseAtMarket) {
+                val isFixedEndsOutside =
+                    (p.role == "ENDS_OUTSIDE_BULLISH" ||
+                        p.role == "ENDS_OUTSIDE_BEARISH") &&
+                        p.engineType.contains("ENDS_OUTSIDE_FIXED")
+                val isOldEndsOutside = p.role == "ENDS_OUTSIDE" &&
+                    p.engineType.contains("ENDS_OUTSIDE_60")
+                val isEndsBasket =
+                    (p.role == "ENDS_BASKET_MAIN" || p.role == "ENDS_BETWEEN" ||
+                        p.role == "ENDS_BASKET_SMALL") &&
+                        p.engineType.contains("ENDS_BASKET")
+                if (isEndsBasket && p.basketClosePending) {
                     setTextColor(red)
-                    text = if (!p.canSell) {
+                    text = "Basket Trailing Exit: PENDING · Closing all 3 legs · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" +
+                        if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                } else if (isEndsBasket && p.basketTrailingActivated) {
+                    setTextColor(green)
+                    text = "Basket Trailing: ON · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · All 3 legs close together at floor"
+                } else if (isEndsBasket) {
+                    setTextColor(yellow)
+                    val mainLeg = positions.values.firstOrNull { leg ->
+                        leg.originalId == p.originalId &&
+                            leg.role == "ENDS_BASKET_MAIN"
+                    }
+                    val triggerPrice = mainLeg?.endsOutsideTriggerPrice ?: 0.0
+                    val triggerPart = if (triggerPrice > 0.0) {
+                        " @ ${formatPrice(p.symbol, triggerPrice)}"
+                    } else ""
+                    text = if (mainLeg?.endsOutsideTriggerReached == true) {
+                        "Basket Trailing: MAIN BARRIER REACHED$triggerPart · WAITING COMBINED +10% TO ARM · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · No close while combined negative · Then floor = combined peak -10%"
+                    } else {
+                        "Basket Trailing: WAITING PRICE TO REACH MAIN NEAR BARRIER$triggerPart · Combined ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} on total 6% stake · Arms only at combined +10% · Then floor = combined peak -10%"
+                    }
+                } else if (isFixedEndsOutside && p.basketClosePending) {
+                    setTextColor(red)
+                    text = "Trailing Exit: PENDING · Closing this leg only · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" +
+                        if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                } else if (isFixedEndsOutside && p.trailingActivated) {
+                    setTextColor(green)
+                    text = "Trailing Protection: ON · Independent leg · Triggered @ ${String.format(Locale.US, "+%.1f%%", p.endsOutsideTriggerPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Protected floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)} · Grow +10% raises floor +10%" +
+                        if (p.liquidityTargetPrice > 0.0) " · Liquidity target ${formatPrice(p.symbol, p.liquidityTargetPrice)}" else ""
+                } else if (isFixedEndsOutside) {
+                    setTextColor(yellow)
+                    val barrierWord = if (p.direction == "FALL") "LOWER" else "UPPER"
+                    val triggerPart = if (p.endsOutsideTriggerPrice > 0.0) {
+                        " @ ${formatPrice(p.symbol, p.endsOutsideTriggerPrice)}"
+                    } else ""
+                    text = "Trailing Protection: WAITING PRICE TO REACH $barrierWord BARRIER$triggerPart · Then protects 10% reversal from trigger · Grows and protects with +10%" +
+                        if (p.liquidityTargetPrice > 0.0) " · Liquidity target ${formatPrice(p.symbol, p.liquidityTargetPrice)} · Recorded only, no early close" else ""
+                } else if (isOldEndsOutside && p.basketClosePending) {
+                    setTextColor(red)
+                    text = "Ends Outside Exit: PENDING · Closing contract" +
+                        if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                } else if (isOldEndsOutside) {
+                    setTextColor(green)
+                    text = "No profit protection · Hold to expiry · Barriers calibrated to +60% profit"
+                } else if (p.basketClosePending && p.basketCloseAtMarket) {
+                    setTextColor(red)
+                    text = if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
+                        if (!p.canSell) {
+                            "Leg 2+3 Basket Exit: BLOCKED · Deriv NOT VALID TO SELL · Basket net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
+                        } else {
+                            "Leg 2+3 Basket Exit: PENDING · Closing both legs · Basket net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                        }
+                    } else if (p.role.startsWith("RISE_FALL_")) {
+                        "Trailing / Loss Exit: PENDING · Closing $basketStakeCount stake(s) · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}" + if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else ""
+                    } else if (!p.canSell) {
                         "Basket Exit: BLOCKED · Deriv NOT VALID TO SELL" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else ""
                     } else {
                         "Basket Exit: PENDING · Closing with original" + if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
@@ -2625,6 +3155,22 @@ hc.addView(text(peakText, 12f, when {
                 } else if (p.basketClosePending) {
                     setTextColor(red)
                     text = "Profit Protection: EXIT TRIGGERED" + (if (!p.canSell) " · BLOCKED NOT VALID TO SELL" else "") + " · Peak ${String.format(Locale.US, "+%.1f%%", p.trailingPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.trailingStopPercent)}" + if (p.lastSellError.isNotBlank()) " · ${p.lastSellError}" else if (p.trailingCloseAttempts > 0) " · Sell attempts ${p.trailingCloseAttempts}" else ""
+                } else if (p.role.startsWith("RISE_FALL_")) {
+                    if (p.basketTrailingActivated) {
+                        setTextColor(green)
+                        text = "${if (p.recoveryBasket) "Recovery Trailing" else "Trailing"} Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · Close ${if (p.recoveryBasket) "+80%" else "+92%"} · Loss -40%"
+                    } else {
+                        setTextColor(yellow)
+                        text = "${if (p.recoveryBasket) "Recovery Trailing" else "Trailing"} Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · ${if (p.recoveryBasket) "Waiting peak +60% protects +50% · Close +80%" else "Waiting peak +30% protects +20% · Close +92%"} · Loss -40%"
+                    }
+                } else if (p.role == "RETEST_TOUCH" || p.role == "RETEST_RISEFALL") {
+                    if (p.basketTrailingActivated) {
+                        setTextColor(green)
+                        text = "Leg 2+3 Basket Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)} · +100% peak protects +85%"
+                    } else {
+                        setTextColor(yellow)
+                        text = "Leg 2+3 Basket Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Waiting basket trigger at $triggerLabel of 1 stake"
+                    }
                 } else if (p.role == "ORIGINAL" && p.basketStopPercent > 0.0) {
                     setTextColor(green)
                     text = "Basket Net Protection: ON · Net ${String.format(Locale.US, "%+.1f%%", p.basketNetPercent)} · Peak ${String.format(Locale.US, "+%.1f%%", p.basketPeakPercent)} · Floor ${String.format(Locale.US, "+%.1f%%", p.basketStopPercent)}"
@@ -2655,9 +3201,23 @@ hc.addView(text(peakText, 12f, when {
         sCard.addView(settingRow("Auto trading", if (autoTradingEnabled) "ON" else "OFF") {
             toggleAutoTrading()
         })
-sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H4 sweep → H4 CHoCH → 4H OB → 4H touch → H4/H1 + 1H OB/FVG balance/mitigation → Pink tap/close") {})
-sCard.addView(settingRow("Profit Protection", "3 x 2% · 3H · Original +30% protects +30% · Second +15% protects +10% · Third +25% protects +20% · Legs independent") {})
-sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
+        sCard.addView(settingRow("Notifications", if (notificationsEnabled) "ON" else "OFF") {
+            notificationsEnabled = !notificationsEnabled
+            settingsPrefs.edit().putBoolean("notifications_enabled", notificationsEnabled).apply()
+            if (!notificationsEnabled) {
+                connectionService?.clearAlertNotifications()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9105)
+                    }
+                } catch (_: Throwable) { }
+            }
+            render()
+        })
+sCard.addView(settingRow("Strategy Engine", "1 4H direction only, no momentum → 2 Extreme + Regular 4H OB independent + displacement FVG + premium/discount (failed OB flips to breaker) → 3 4H OB mitigation (other-side mitigation closes ALL open trades on index) → 4 1H pink on mitigated 4H expiry → 5 Tap pink + completed 1H close beyond pink, execute after that candle closes within 2H, pink height no value (sweep recorded, not required) → 6 Execution Ends Basket simultaneous · Main Ends Outside 3% + Ends Between 2% + Small opposite Ends Outside 1% = 6% · 12H · Fixed barriers") {})
+sCard.addView(settingRow("Profit Protection", "Basket trailing · Arms only after price reaches main near barrier AND combined reaches +10% on total 6% stake · Barrier touch while combined negative does not arm or close · Floor = combined peak -10% · All 3 legs close together at floor while combined positive") {})
+sCard.addView(settingRow("Market feed", if (isMarketFeedLive()) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
 })
@@ -3035,6 +3595,13 @@ body.addView(sCard)
     private fun openPaymentProofPicker(proofType: String, targetUserId: String = "") {
         pendingProofType = proofType
         pendingProofUserId = targetUserId
+        // Persist before the picker opens: if Android kills the app
+        // while choosing the file, the proof type and target user
+        // are restored instead of resetting to defaults.
+        settingsPrefs.edit()
+            .putString("pending_proof_type", pendingProofType)
+            .putString("pending_proof_user_id", pendingProofUserId)
+            .commit()
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/jpeg", "image/png"))
@@ -3046,9 +3613,18 @@ body.addView(sCard)
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 9102 && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            uploadPaymentProof(uri)
+        if (requestCode == 9102) {
+            pendingProofType = settingsPrefs.getString("pending_proof_type", pendingProofType)
+                ?.ifBlank { "subscription" } ?: "subscription"
+            pendingProofUserId = settingsPrefs.getString("pending_proof_user_id", pendingProofUserId).orEmpty()
+            settingsPrefs.edit()
+                .remove("pending_proof_type")
+                .remove("pending_proof_user_id")
+                .apply()
+            if (resultCode == RESULT_OK) {
+                val uri = data?.data ?: return
+                uploadPaymentProof(uri)
+            }
         }
     }
 
@@ -3383,6 +3959,7 @@ body.addView(sCard)
     }
 
     private fun addNotification(page: String, title: String, message: String) {
+        if (!notificationsEnabled) return
         loadNotifications()
         val obj = JSONObject()
             .put("page", page)
