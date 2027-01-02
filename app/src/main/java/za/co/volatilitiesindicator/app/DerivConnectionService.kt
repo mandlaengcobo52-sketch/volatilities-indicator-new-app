@@ -3945,13 +3945,13 @@ client.getAccountType()?.equals(executionMode, true) == true
 
                 override fun onLost(network: Network) {
                     availableInternetNetworks.remove(network)
-                    internetWasLost = true
-                    serviceHandler.postDelayed({
-                        if (internetWasLost && availableInternetNetworks.isNotEmpty()) {
-                            internetWasLost = false
-                            reconnectStoredSessionIfAllowed(forceReconnect = true)
-                        }
-                    }, 2_000L)
+                    // Losing one network (e.g. Wi-Fi) while another
+                    // (e.g. mobile data) remains must not tear down a
+                    // working Deriv socket. Only a total loss counts;
+                    // onAvailable then force-reconnects.
+                    if (availableInternetNetworks.isEmpty()) {
+                        internetWasLost = true
+                    }
                 }
             }
             cm.registerNetworkCallback(request, cb)
