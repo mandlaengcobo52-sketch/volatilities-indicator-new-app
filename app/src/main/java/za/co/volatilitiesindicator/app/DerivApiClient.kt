@@ -83,22 +83,19 @@ class DerivApiClient(
     private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private var heartbeatFuture: ScheduledFuture<*>? = null
     private var reconnectFuture: ScheduledFuture<*>? = null
-    private var connectWatchdogFuture: ScheduledFuture<*>? = null
     private var sessionRefreshFuture: ScheduledFuture<*>? = null
     private var plannedRefreshDeadlineFuture: ScheduledFuture<*>? = null
     @Volatile private var plannedSessionRefresh = false
     @Volatile private var plannedRefreshConnectInProgress = false
     @Volatile private var plannedRefreshDeadlineAt = 0L
-    @Volatile private var webSocket: WebSocket? = null
-    @Volatile private var pendingWebSocket: WebSocket? = null
-    @Volatile private var connectedSinceAt: Long = 0L
+    private var webSocket: WebSocket? = null
 
     @Volatile private var lastAuthenticatedMessageAt: Long = 0L
     @Volatile private var lastMarketDataMessageAt: Long = 0L
     private var marketDataWatchdogFuture: ScheduledFuture<*>? = null
     @Volatile private var connectingStartedAt: Long = 0L
 
-    @Volatile private var marketDataSocket: WebSocket? = null
+    private var marketDataSocket: WebSocket? = null
     private var marketDataEndpointIndex = 0
     private var marketDataAttempt = 0
     private var marketDataTimeout: ScheduledFuture<*>? = null
@@ -120,18 +117,18 @@ class DerivApiClient(
         "1HZ10V", "1HZ15V", "1HZ25V", "1HZ30V", "1HZ50V", "1HZ75V", "1HZ90V", "1HZ100V"
     )
 
-    @Volatile private var accessToken: String? = null
-    @Volatile private var accountType: String = "DEMO"
-    @Volatile private var accountId: String? = null
-    @Volatile private var preferredAccountId: String? = null
+    private var accessToken: String? = null
+    private var accountType: String = "DEMO"
+    private var accountId: String? = null
+    private var preferredAccountId: String? = null
     @Volatile var availableAccounts: List<DerivAccountInfo> = emptyList()
 
-    @Volatile private var connected = false
-    @Volatile private var connecting = false
-    @Volatile private var manuallyDisconnected = false
-    @Volatile private var accountManuallyDisconnected = false
-    @Volatile private var reconnectScheduled = false
-    @Volatile private var reconnectAttempt = 0
+    private var connected = false
+    private var connecting = false
+    private var manuallyDisconnected = false
+    private var accountManuallyDisconnected = false
+    private var reconnectScheduled = false
+    private var reconnectAttempt = 0
     @Volatile private var connectionGeneration = 0
     private val subscriptionSymbols = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Boolean>>()
 
@@ -156,197 +153,35 @@ class DerivApiClient(
     private fun plannedRefreshInGrace(): Boolean =
         plannedSessionRefresh && System.currentTimeMillis() <= plannedRefreshDeadlineAt
 
-    private fun notifyError(message: String) {
-        if (!plannedRefreshInGrace()) callback.onError(message)
-    }
-
-    private fun activeSocketConnected(): Boolean = connected && webSocket != null
-
-    private fun closePendingSocketOnly(reason: String = "Superseded socket") {
-        val socket = pendingWebSocket
-        pendingWebSocket = null
-        try { socket?.close(1000, reason) } catch (_: Exception) {}
-    }
-
-    private fun closeActiveSocketOnly(reason: String = "Reconnecting") {
-        val socket = webSocket
-        webSocket = null
-        connected = false
-        connectedSinceAt = 0L
-        lastAuthenticatedMessageAt = 0L
-        try { socket?.close(1000, reason) } catch (_: Exception) {}
-    }
-
-    private fun cancelConnectWatchdog() {
-        connectWatchdogFuture?.cancel(false)
-        connectWatchdogFuture = null
-    }
-
-    private fun scheduleConnectWatchdog(generation: Int) {
-        cancelConnectWatchdog()
-        try {
-            connectWatchdogFuture = scheduler.schedule({
-                try { handleConnectWatchdog(generation) } catch (_: Exception) {}
-            }, 60, TimeUnit.SECONDS)
-        } catch (_: Exception) {}
-    }
-
-    private fun handleConnectWatchdog(generation: Int) {
-        if (generation != connectionGeneration || manuallyDisconnected ||
-            accountManuallyDisconnected || !connecting
-        ) return
-        // Invalidate a stuck accounts/OTP/authorize attempt. A working
-        // active socket is kept during planned refresh; only the stuck
-        // replacement attempt is abandoned and retried.
-        connectionGeneration++
-        connecting = false
-        closePendingSocketOnly("Connection timeout")
-        if (activeSocketConnected()) {
-            plannedSessionRefresh = true
-            plannedRefreshDeadlineAt = System.currentTimeMillis() + 90_000L
-            scheduleReconnect()
-        } else {
-            connected = false
-            connectedSinceAt = 0L
-            stopHeartbeat()
-            callback.onError("Deriv connection timed out. Auto-reconnect active.")
-            callback.onDisconnected()
-            scheduleReconnect()
-        }
-    }
-
-    private fun failConnectAttempt(message: String?, generation: Int) {
-        if (generation != connectionGeneration || manuallyDisconnected ||
-            accountManuallyDisconnected
-        ) return
-        connecting = false
-        closePendingSocketOnly("Connection failed")
-        if (!activeSocketConnected()) {
-            connected = false
-            connectedSinceAt = 0L
-        }
-        if (!message.isNullOrBlank()) notifyError(message)
-        scheduleReconnect()
-    }
-
-    private fun promotePendingSocket(socket: WebSocket) {
-        val oldSocket = webSocket
-        pendingWebSocket = null
-        webSocket = socket
-        connecting = false
-        connected = true
-        connectedSinceAt = System.currentTimeMillis()
-        lastAuthenticatedMessageAt = connectedSinceAt
-        cancelReconnect()
-        cancelConnectWatchdog()
-        if (oldSocket != null && oldSocket !== socket) {
-            try { oldSocket.close(1000, "Session refreshed") } catch (_: Exception) {}
-        }
-        scheduleSessionRefresh()
-        callback.onConnected(accountId ?: "", accountType)
-        startHeartbeat()
-        requestBalance(socket)
-        requestHistoricalCandles()
-    }
-
-    private fun handleAccountSocketClosed(socket: WebSocket, errorMessage: String?) {
-        val wasActive = webSocket === socket
-        val wasPending = pendingWebSocket === socket
-        if (!wasActive && !wasPending) return
-        if (wasPending) pendingWebSocket = null
-        if (wasActive) {
-            webSocket = null
-            connected = false
-            connectedSinceAt = 0L
-            stopHeartbeat()
-        }
-        if (manuallyDisconnected || accountManuallyDisconnected) {
-            connecting = false
-            return
-        }
-        if (wasPending && activeSocketConnected()) {
-            // Replacement failed, but the old account socket is still usable.
-            connecting = false
-            if (!errorMessage.isNullOrBlank()) notifyError(errorMessage)
-            scheduleReconnect()
-            return
-        }
-        if (wasActive && connecting) {
-            // A replacement attempt is already running. Report the real
-            // disconnect and let that attempt succeed or fail on its own.
-            callback.onDisconnected()
-            return
-        }
-        connecting = false
-        if (!errorMessage.isNullOrBlank()) notifyError(errorMessage)
-        if (!plannedRefreshInGrace()) callback.onDisconnected()
-        scheduleReconnect()
-    }
-
-    private fun handleAccountSocketClosedFromListener(
-        socket: WebSocket,
-        generation: Int,
-        errorMessage: String?
-    ) {
-        // OkHttp can theoretically call back before newWebSocket() returns
-        // and the caller assigns pendingWebSocket.
-        if (webSocket !== socket && pendingWebSocket == null &&
-            generation == connectionGeneration
-        ) {
-            pendingWebSocket = socket
-        }
-        handleAccountSocketClosed(socket, errorMessage)
-    }
-
-    private fun handleActiveSocketSendFailure(socket: WebSocket) {
-        if (webSocket !== socket || !connected) return
-        webSocket = null
-        connected = false
-        connectedSinceAt = 0L
-        stopHeartbeat()
-        try { socket.cancel() } catch (_: Exception) {}
-        if (manuallyDisconnected || accountManuallyDisconnected) return
-        callback.onDisconnected()
-        if (!connecting) scheduleReconnect()
-    }
-
     private fun scheduleSessionRefresh() {
         cancelPlannedSessionRefresh()
         try {
             sessionRefreshFuture = scheduler.schedule({
-                try {
-                    if (manuallyDisconnected || accountManuallyDisconnected ||
-                        !activeSocketConnected()
-                    ) {
-                        return@schedule
-                    }
-                    val token = accessToken
-                    if (token.isNullOrBlank()) return@schedule
-                    plannedSessionRefresh = true
-                    plannedRefreshDeadlineAt = System.currentTimeMillis() + 90_000L
-                    callback.onPlannedSessionRefresh()
-                    try {
-                        plannedRefreshDeadlineFuture = scheduler.schedule({
-                            if (plannedSessionRefresh && !activeSocketConnected() &&
-                                !manuallyDisconnected && !accountManuallyDisconnected
-                            ) {
-                                plannedSessionRefresh = false
-                                plannedRefreshDeadlineAt = 0L
-                                callback.onError(
-                                    "Deriv planned session refresh did not reconnect in time. Auto-reconnect active."
-                                )
-                                callback.onDisconnected()
-                            }
-                        }, 90, TimeUnit.SECONDS)
-                    } catch (_: Exception) {
-                    }
-                    plannedRefreshConnectInProgress = true
-                    connectWithAccessToken(token, accountType, preferredAccountId)
-                } catch (_: Exception) {
-                    if (!manuallyDisconnected && !accountManuallyDisconnected) {
-                        scheduleReconnect()
-                    }
+                if (manuallyDisconnected || accountManuallyDisconnected || !connected) {
+                    return@schedule
                 }
+                val token = accessToken
+                if (token.isNullOrBlank()) return@schedule
+                plannedSessionRefresh = true
+                plannedRefreshDeadlineAt = System.currentTimeMillis() + 90_000L
+                callback.onPlannedSessionRefresh()
+                try {
+                    plannedRefreshDeadlineFuture = scheduler.schedule({
+                        if (plannedSessionRefresh && !connected &&
+                            !manuallyDisconnected && !accountManuallyDisconnected
+                        ) {
+                            plannedSessionRefresh = false
+                            plannedRefreshDeadlineAt = 0L
+                            callback.onError(
+                                "Deriv planned session refresh did not reconnect in time. Auto-reconnect active."
+                            )
+                            callback.onDisconnected()
+                        }
+                    }, 90, TimeUnit.SECONDS)
+                } catch (_: Exception) {
+                }
+                plannedRefreshConnectInProgress = true
+                connectWithAccessToken(token, accountType, preferredAccountId)
             }, 54, TimeUnit.MINUTES)
         } catch (_: Exception) {
         }
@@ -374,30 +209,14 @@ class DerivApiClient(
         manuallyDisconnected = false
         accountManuallyDisconnected = false
         connectionGeneration++
-        val generation = connectionGeneration
         cancelReconnect()
-
-        // Planned 54-minute refresh must not disconnect a working socket
-        // before its replacement is ready. Keep sending/heartbeat on the
-        // old socket and swap only in promotePendingSocket().
-        val keepActiveForPlannedRefresh =
-            plannedConnect && plannedSessionRefresh && activeSocketConnected()
-        closePendingSocketOnly(
-            if (keepActiveForPlannedRefresh) "Refreshing Deriv session" else "Reconnecting"
-        )
-        if (keepActiveForPlannedRefresh) {
-            plannedRefreshDeadlineAt = System.currentTimeMillis() + 90_000L
-            connected = true
-        } else {
-            stopHeartbeat()
-            closeActiveSocketOnly()
-            connected = false
-        }
+        stopHeartbeat()
+        closeSocketOnly()
         connecting = true
         connectingStartedAt = System.currentTimeMillis()
+        connected = false
 
         notifyConnecting("Connecting to Deriv account...")
-        scheduleConnectWatchdog(generation)
         loadAccountsAndConnect()
     }
 
@@ -409,7 +228,8 @@ class DerivApiClient(
         val generation = connectionGeneration
         val token = accessToken
         if (token.isNullOrBlank()) {
-            failConnectAttempt("No Deriv access token available.", generation)
+            connecting = false
+            callback.onError("No Deriv access token available.")
             return
         }
         if (manuallyDisconnected || accountManuallyDisconnected) return
@@ -423,34 +243,30 @@ class DerivApiClient(
 
         httpClient.newCall(request).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                failConnectAttempt(
-                    "Unable to load Deriv accounts: ${e.message ?: "network error"}",
-                    generation
-                )
+                if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
+                if (!plannedRefreshInGrace()) callback.onError("Unable to load Deriv accounts: ${e.message ?: "network error"}")
+                scheduleReconnect()
             }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
+         override fun onResponse(call: okhttp3.Call, response: Response) {                       
                 response.use { res ->
-                    if (manuallyDisconnected || accountManuallyDisconnected ||
-                        generation != connectionGeneration
-                    ) return
+                    if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
                     val body = res.body?.string().orEmpty()
-                    if (!res.isSuccessful) {
+                     if (!res.isSuccessful) {
                         val message = formatApiError(res.code, body)
                         if (res.code == 401 || res.code == 403) {
                             openLegacyAuthorizeWebSocket(token, generation)
                             return
                         }
-                        failConnectAttempt("Deriv account request failed: $message", generation)
+                        if (!plannedRefreshInGrace()) callback.onError("Deriv account request failed: $message")
+                        scheduleReconnect()
                         return
-                    }
-                    try {
+                                        }
+                                        
+                             try {
                         handleAccountsResponse(JSONObject(body), generation)
                     } catch (e: Exception) {
-                        failConnectAttempt(
-                            "Invalid Deriv accounts response: ${e.message ?: "invalid response"}",
-                            generation
-                        )
+                        if (!plannedRefreshInGrace()) callback.onError("Invalid Deriv accounts response: ${e.message ?: "invalid response"}")
+                        scheduleReconnect()
                     }
                 }
             }
@@ -468,7 +284,8 @@ class DerivApiClient(
         }
 
         if (accounts.isEmpty()) {
-            failConnectAttempt("No Deriv trading accounts were returned.", generation)
+            connecting = false
+            callback.onError("No Deriv trading accounts were returned.")
             return
         }
 
@@ -503,19 +320,15 @@ class DerivApiClient(
 
         if (selectedAccount == null) {
             val available = accounts.joinToString(", ") { it.optString("account_type", "unknown") }
-            failConnectAttempt(
-                "No ${accountType.lowercase()} Deriv account was found. Available account types: $available",
-                generation
-            )
+            connecting = false
+            callback.onError("No ${accountType.lowercase()} Deriv account was found. Available account types: $available")
             return
         }
 
         val selectedId = selectedAccount.optString("account_id", "").trim()
         if (selectedId.isEmpty()) {
-            failConnectAttempt(
-                "Deriv returned a ${accountType.lowercase()} account without an account ID.",
-                generation
-            )
+            connecting = false
+            callback.onError("Deriv returned a ${accountType.lowercase()} account without an account ID.")
             return
         }
 
@@ -527,7 +340,8 @@ class DerivApiClient(
     private fun requestWebSocketOtp(selectedAccountId: String, generation: Int = connectionGeneration) {
         val token = accessToken
         if (token.isNullOrBlank()) {
-            failConnectAttempt("No Deriv access token available for WebSocket authentication.", generation)
+            connecting = false
+            callback.onError("No Deriv access token available for WebSocket authentication.")
             return
         }
 
@@ -540,35 +354,32 @@ class DerivApiClient(
 
         httpClient.newCall(request).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                failConnectAttempt(
-                    "Unable to obtain Deriv WebSocket OTP: ${e.message ?: "network error"}",
-                    generation
-                )
+                if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
+                if (!plannedRefreshInGrace()) callback.onError("Unable to obtain Deriv WebSocket OTP: ${e.message ?: "network error"}")
+                scheduleReconnect()
             }
 
             override fun onResponse(call: okhttp3.Call, response: Response) {
                 val body = response.use { it.body?.string().orEmpty() }
-                if (manuallyDisconnected || accountManuallyDisconnected ||
-                    generation != connectionGeneration
-                ) return
+                if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
                 if (!response.isSuccessful) {
                     val message = formatApiError(response.code, body)
-                    failConnectAttempt("Deriv WebSocket authentication failed: $message", generation)
+                    if (!plannedRefreshInGrace()) callback.onError("Deriv WebSocket authentication failed: $message")
+                    scheduleReconnect()
                     return
                 }
                 try {
                     val json = JSONObject(body)
                     val websocketUrl = extractWebSocketUrl(json)
                     if (websocketUrl.isNullOrBlank()) {
-                        failConnectAttempt("Deriv did not return a WebSocket URL.", generation)
+                        if (!plannedRefreshInGrace()) callback.onError("Deriv did not return a WebSocket URL.")
+                        scheduleReconnect()
                         return
                     }
                     openAuthenticatedWebSocket(websocketUrl, generation)
                 } catch (e: Exception) {
-                    failConnectAttempt(
-                        "Invalid Deriv OTP response: ${e.message ?: "invalid response"}",
-                        generation
-                    )
+                    if (!plannedRefreshInGrace()) callback.onError("Invalid Deriv OTP response: ${e.message ?: "invalid response"}")
+                    scheduleReconnect()
                 }
             }
         })
@@ -593,34 +404,33 @@ class DerivApiClient(
         return null
     }
     private fun openAuthenticatedWebSocket(websocketUrl: String, generation: Int = connectionGeneration) {
-        if (manuallyDisconnected || accountManuallyDisconnected ||
-            generation != connectionGeneration
-        ) return
+        if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
 
         connecting = true
         connectingStartedAt = System.currentTimeMillis()
-        if (!activeSocketConnected()) connected = false
+        connected = false
         notifyConnecting("Connecting to authenticated Deriv WebSocket...")
 
         val request = Request.Builder().url(websocketUrl).build()
-        val socket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
+        webSocket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(socket: WebSocket, response: Response) {
-                if (manuallyDisconnected || accountManuallyDisconnected ||
-                    generation != connectionGeneration
-                ) {
-                    if (pendingWebSocket === socket) pendingWebSocket = null
-                    socket.close(1000, "Superseded socket")
+                if (webSocket !== socket) { socket.close(1000, "Superseded socket"); return }
+                if (manuallyDisconnected || accountManuallyDisconnected) {
+                    socket.close(1000, "Manual disconnect")
                     return
                 }
-                if (pendingWebSocket !== socket) {
-                    if (pendingWebSocket == null) {
-                        pendingWebSocket = socket
-                    } else {
-                        socket.close(1000, "Superseded socket")
-                        return
-                    }
-                }
-                promotePendingSocket(socket)
+                connecting = false
+                connected = true
+                lastAuthenticatedMessageAt = System.currentTimeMillis()
+                reconnectScheduled = false
+                reconnectAttempt = 0
+                lastMarketDataMessageAt = System.currentTimeMillis()
+
+                scheduleSessionRefresh()
+                callback.onConnected(accountId ?: "", accountType)
+                startHeartbeat()
+                requestBalance(socket)
+                requestHistoricalCandles()
             }
 
             override fun onMessage(socket: WebSocket, text: String) {
@@ -630,101 +440,78 @@ class DerivApiClient(
             }
 
             override fun onClosing(socket: WebSocket, code: Int, reason: String) {
-                handleAccountSocketClosedFromListener(socket, generation, null)
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
             }
 
             override fun onClosed(socket: WebSocket, code: Int, reason: String) {
-                handleAccountSocketClosedFromListener(socket, generation, null)
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
+                webSocket = null
+                if (!plannedRefreshInGrace()) callback.onDisconnected()
+                if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
             }
 
             override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) {
-                val message = t.message?.takeIf { it.isNotBlank() }
-                    ?: "WebSocket connection failed"
-                handleAccountSocketClosedFromListener(
-                    socket,
-                    generation,
-                    "Deriv WebSocket error: $message"
-                )
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
+                webSocket = null
+                val message = t.message?.takeIf { it.isNotBlank() } ?: "WebSocket connection failed"
+                if (!plannedRefreshInGrace()) {
+                    callback.onError("Deriv WebSocket error: $message")
+                    callback.onDisconnected()
+                }
+                if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
             }
         })
-        if (generation == connectionGeneration && connecting &&
-            webSocket !== socket && pendingWebSocket == null
-        ) {
-            pendingWebSocket = socket
-        }
     }
     private fun openLegacyAuthorizeWebSocket(token: String, generation: Int = connectionGeneration) {
-        if (manuallyDisconnected || accountManuallyDisconnected ||
-            generation != connectionGeneration
-        ) return
+        if (manuallyDisconnected || accountManuallyDisconnected || generation != connectionGeneration) return
         connecting = true
         connectingStartedAt = System.currentTimeMillis()
-        if (!activeSocketConnected()) connected = false
+        connected = false
         notifyConnecting("Authorizing Deriv token on WebSocket...")
 
-        val wsUrl = "wss://" + listOf("ws", "derivws", "com").joinToString(".") +
-            "/websockets/v3?app_id=1089"
+        val wsUrl = "wss://" + listOf("ws", "derivws", "com").joinToString(".") + "/websockets/v3?app_id=1089"
         val request = Request.Builder().url(wsUrl).build()
-        val socket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
+        webSocket = webSocketClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(socket: WebSocket, response: Response) {
-                if (manuallyDisconnected || accountManuallyDisconnected ||
-                    generation != connectionGeneration
-                ) {
-                    if (pendingWebSocket === socket) pendingWebSocket = null
-                    socket.close(1000, "Superseded socket")
+                if (webSocket !== socket) { socket.close(1000, "Superseded socket"); return }
+                if (manuallyDisconnected || accountManuallyDisconnected) {
+                    socket.close(1000, "Manual disconnect")
                     return
                 }
-                if (pendingWebSocket !== socket) {
-                    if (pendingWebSocket == null) {
-                        pendingWebSocket = socket
-                    } else {
-                        socket.close(1000, "Superseded socket")
-                        return
-                    }
-                }
-                val sent = socket.send(JSONObject().put("authorize", token).toString())
-                if (!sent) {
-                    handleAccountSocketClosed(
-                        socket,
-                        "Deriv authorization request could not be sent. Auto-reconnect active."
-                    )
-                    try { socket.cancel() } catch (_: Exception) {}
-                }
+                socket.send(JSONObject().put("authorize", token).toString())
             }
 
             override fun onMessage(socket: WebSocket, text: String) {
-                if (webSocket === socket) {
-                    lastAuthenticatedMessageAt = System.currentTimeMillis()
-                    handleWebSocketMessage(text)
-                    return
-                }
-                if (pendingWebSocket !== socket ||
-                    generation != connectionGeneration
-                ) return
+                if (webSocket !== socket) return
+                lastAuthenticatedMessageAt = System.currentTimeMillis()
                 val json = try { JSONObject(text) } catch (_: Exception) { return }
-                if (json.has("error")) {
+                if (json.has("error") && !connected) {
                     val errorObj = json.optJSONObject("error")
                     val errCode = errorObj?.optString("code", "") ?: ""
-                    val err = errorObj?.optString("message", "Authorization failed")
-                        ?: "Authorization failed"
-                    pendingWebSocket = null
+                    val err = errorObj?.optString("message", "Authorization failed") ?: "Authorization failed"
                     connecting = false
+                    connected = false
+                    webSocket = null
+                    if (errCode.equals("InvalidToken", true)) cancelPlannedSessionRefresh()
+                    if (!plannedRefreshInGrace()) {
+                        callback.onError("Deriv authorization failed ($err). Auto-reconnect active.")
+                        callback.onDisconnected()
+                    }
                     try { socket.close(1000, "Auth failed") } catch (_: Exception) {}
                     if (errCode.equals("InvalidToken", true)) {
-                        // Do not permanently trap the client in a manual-
-                        // disconnect state. Back off and keep auto-reconnect
-                        // available for a refreshed/stored token.
-                        reconnectAttempt = 6
-                    }
-                    if (activeSocketConnected()) {
-                        notifyError("Deriv authorization failed ($err). Auto-reconnect active.")
+                        accountManuallyDisconnected = true
                     } else {
-                        connected = false
-                        connectedSinceAt = 0L
-                        notifyError("Deriv authorization failed ($err). Auto-reconnect active.")
-                        if (!plannedRefreshInGrace()) callback.onDisconnected()
+                        scheduleReconnect()
                     }
-                    scheduleReconnect()
                     return
                 }
                 if (json.optString("msg_type") == "authorize") {
@@ -742,38 +529,57 @@ class DerivApiClient(
                             val item = acctList.optJSONObject(i) ?: continue
                             val id = item.optString("loginid", "").trim()
                             val type = if (item.optInt("is_virtual", 0) == 1) "DEMO" else "REAL"
-                            val curr = item.optString("currency", "USD").trim()
-                                .uppercase().ifBlank { "USD" }
+                            val curr = item.optString("currency", "USD").trim().uppercase().ifBlank { "USD" }
                             if (id.isNotEmpty()) infos.add(DerivAccountInfo(id, type, curr))
                         }
                         availableAccounts = infos
                         callback.onAccountsLoaded(infos)
                     }
-                    promotePendingSocket(socket)
+
+                    connecting = false
+                    connected = true
+                    reconnectScheduled = false
+                    reconnectAttempt = 0
+                    scheduleSessionRefresh()
+                    callback.onConnected(loginId, accountType)
+                    startHeartbeat()
+                    requestBalance(socket)
+                    requestHistoricalCandles()
+                    return
                 }
+                handleWebSocketMessage(text)
             }
 
             override fun onClosing(socket: WebSocket, code: Int, reason: String) {
-                handleAccountSocketClosedFromListener(socket, generation, null)
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
             }
 
             override fun onClosed(socket: WebSocket, code: Int, reason: String) {
-                handleAccountSocketClosedFromListener(socket, generation, null)
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
+                webSocket = null
+                if (!plannedRefreshInGrace()) callback.onDisconnected()
+                if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
             }
 
             override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) {
-                handleAccountSocketClosedFromListener(
-                    socket,
-                    generation,
-                    "Deriv WebSocket error: ${t.message ?: "connection failed"}"
-                )
+                if (webSocket !== socket) return
+                connected = false
+                connecting = false
+                stopHeartbeat()
+                webSocket = null
+                if (!plannedRefreshInGrace()) {
+                    callback.onError("Deriv WebSocket error: ${t.message ?: "connection failed"}")
+                    callback.onDisconnected()
+                }
+                if (!manuallyDisconnected && !accountManuallyDisconnected) scheduleReconnect()
             }
         })
-        if (generation == connectionGeneration && connecting &&
-            webSocket !== socket && pendingWebSocket == null
-        ) {
-            pendingWebSocket = socket
-        }
     }
         private val liveIndexes = listOf(
         "R_10", "R_25", "R_50", "R_75", "R_100",
@@ -781,7 +587,7 @@ class DerivApiClient(
     )
 
     fun subscribeToLiveTicks() {
-        if (!activeSocketConnected()) {
+        if (!connected) {
             if (!plannedRefreshInGrace()) callback.onError("Cannot subscribe to prices: Deriv is not connected.")
             return
         }
@@ -795,19 +601,12 @@ class DerivApiClient(
     }
 
     fun requestHistoricalCandles() {
-        if (marketDataSocket != null) {
-            startMarketDataWatchdog()
-            return
-        }
+        if (marketDataSocket != null) return
         connectMarketDataEndpoint()
     }
 
     private fun connectMarketDataEndpoint() {
-        if (marketDataSocket != null) {
-            startMarketDataWatchdog()
-            return
-        }
-        startMarketDataWatchdog()
+        if (marketDataSocket != null) return
         val endpoint = marketDataEndpoints[marketDataEndpointIndex]
         lastMarketDataMessageAt = System.currentTimeMillis()
         val request = Request.Builder().url(endpoint).build()
@@ -1034,7 +833,7 @@ class DerivApiClient(
 
     private fun scheduleMarketDataReconnect(delayMs: Long) {
         if (manuallyDisconnected) return
-        val safeDelay = delayMs.coerceIn(500L, 5000L)
+        val safeDelay = delayMs.coerceIn(500L, 2500L)
         marketDataReconnectFuture?.cancel(false)
         marketDataReconnectFuture = scheduler.schedule({
             if (!manuallyDisconnected && marketDataSocket == null) {
@@ -1044,7 +843,7 @@ class DerivApiClient(
     }
 
     private fun startMarketDataWatchdog() {
-        if (marketDataWatchdogFuture?.isDone == false) return
+        marketDataWatchdogFuture?.cancel(false)
         marketDataWatchdogFuture = scheduler.scheduleAtFixedRate({
             try {
                 if (manuallyDisconnected) return@scheduleAtFixedRate
@@ -1071,23 +870,8 @@ class DerivApiClient(
     fun forceReconnectNow() {
         if (manuallyDisconnected) return
         marketDataAttempt = 0
-        val socket = marketDataSocket
-        val stale = lastMarketDataMessageAt > 0L &&
-            System.currentTimeMillis() - lastMarketDataMessageAt > 45_000L
-        if (socket == null) {
-            connectMarketDataEndpoint()
-        } else if (stale) {
-            marketDataSocket = null
-            candleRequestSymbols.clear()
-            m15CandleRequestSymbols.clear()
-            candleSubscriptionSymbols.clear()
-            m15CandleSubscriptionSymbols.clear()
-            subscriptionSymbols.clear()
-            try { socket.cancel() } catch (_: Exception) {}
-            connectMarketDataEndpoint()
-        } else {
-            refreshHistoricalCandles()
-        }
+        if (marketDataSocket == null) connectMarketDataEndpoint()
+        refreshHistoricalCandles()
     }
 
         @Volatile private var lastRefreshRequestedAt: Long = 0L
@@ -1099,17 +883,6 @@ class DerivApiClient(
             return
         }
         val now = System.currentTimeMillis()
-        if (lastMarketDataMessageAt > 0L && now - lastMarketDataMessageAt > 45_000L) {
-            marketDataSocket = null
-            candleRequestSymbols.clear()
-            m15CandleRequestSymbols.clear()
-            candleSubscriptionSymbols.clear()
-            m15CandleSubscriptionSymbols.clear()
-            subscriptionSymbols.clear()
-            try { socket.cancel() } catch (_: Exception) {}
-            connectMarketDataEndpoint()
-            return
-        }
         if (now - lastRefreshRequestedAt < 25_000L) return
         lastRefreshRequestedAt = now
 
@@ -1207,7 +980,7 @@ class DerivApiClient(
     }
 
     private fun requestBalance(socket: WebSocket) {
-        if (!connected || webSocket !== socket) return
+        if (!connected) return
         try {
             val request = JSONObject().put("balance", 1).put("req_id", System.currentTimeMillis().toInt())
             socket.send(request.toString())
@@ -1217,7 +990,7 @@ class DerivApiClient(
     }
 
     fun requestBalance() {
-        if (!activeSocketConnected()) {
+        if (!connected) {
             if (!plannedRefreshInGrace()) callback.onError("Deriv is not connected.")
             return
         }
@@ -1231,39 +1004,31 @@ class DerivApiClient(
         stopHeartbeat()
         heartbeatFuture = scheduler.scheduleAtFixedRate({
             try {
-                if (manuallyDisconnected || accountManuallyDisconnected || !connected) {
-                    return@scheduleAtFixedRate
-                }
+                if (manuallyDisconnected || accountManuallyDisconnected || !connected) return@scheduleAtFixedRate
                 val socket = webSocket ?: run {
-                    if (!connecting) scheduleReconnect()
+                    scheduleReconnect()
                     return@scheduleAtFixedRate
                 }
                 val now = System.currentTimeMillis()
-                if (connectedSinceAt > 0L && now - connectedSinceAt > 60_000L) {
-                    reconnectAttempt = 0
-                }
                 val lastMessage = lastAuthenticatedMessageAt
                 if (lastMessage > 0L && now - lastMessage > 65_000L) {
-                    val replacementInProgress = connecting
                     connected = false
-                    connectedSinceAt = 0L
-                    if (!replacementInProgress) connecting = false
+                    connecting = false
                     stopHeartbeat()
                     try { socket.cancel() } catch (_: Exception) {}
                     if (webSocket === socket) webSocket = null
                     callback.onDisconnected()
-                    if (!replacementInProgress) scheduleReconnect()
+                    scheduleReconnect()
                     return@scheduleAtFixedRate
                 }
-                val pingSent = socket.send(JSONObject().put("ping", 1).toString())
+                socket.send(JSONObject().put("ping", 1).toString())
                 requestBalance(socket)
-                if (!pingSent) handleActiveSocketSendFailure(socket)
             } catch (_: Exception) { }
         }, 15, 15, TimeUnit.SECONDS)
     }
 
     private fun stopHeartbeat() {
-        heartbeatFuture?.cancel(false)
+        heartbeatFuture?.cancel(true)
         heartbeatFuture = null
     }
 
@@ -1303,56 +1068,54 @@ class DerivApiClient(
     }
 
     private fun scheduleReconnect() {
-        if (manuallyDisconnected || accountManuallyDisconnected || reconnectScheduled) return
         connecting = false
+        if (manuallyDisconnected || accountManuallyDisconnected || reconnectScheduled) return
         reconnectScheduled = true
-        val delaySeconds = when {
-            plannedRefreshInGrace() && activeSocketConnected() -> 15L
-            plannedRefreshInGrace() -> 2L
-            else -> minOf(60L, 2L shl reconnectAttempt.coerceAtMost(5))
+        val delaySeconds = if (plannedRefreshInGrace()) {
+            2L
+        } else {
+            minOf(60L, 5L shl reconnectAttempt.coerceAtMost(4))
         }
         if (!plannedRefreshInGrace()) {
             reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
         }
         reconnectFuture = scheduler.schedule({
             reconnectScheduled = false
-            try {
-                if (manuallyDisconnected || accountManuallyDisconnected) return@schedule
-                val token = accessToken
-                if (token.isNullOrBlank()) {
-                    callback.onError("Cannot reconnect: Deriv access token is unavailable.")
-                    return@schedule
-                }
-                if (plannedSessionRefresh) plannedRefreshConnectInProgress = true
-                connectWithAccessToken(token, accountType, preferredAccountId)
-            } catch (_: Exception) {
-                if (!manuallyDisconnected && !accountManuallyDisconnected) {
-                    scheduleReconnect()
-                }
+            if (manuallyDisconnected || accountManuallyDisconnected) return@schedule
+            val token = accessToken
+            if (token.isNullOrBlank()) {
+                callback.onError("Cannot reconnect: Deriv access token is unavailable.")
+                return@schedule
             }
+            if (plannedSessionRefresh) plannedRefreshConnectInProgress = true
+            connectWithAccessToken(token, accountType, preferredAccountId)
         }, delaySeconds, TimeUnit.SECONDS)
     }
 
     private fun cancelReconnect() {
-        reconnectFuture?.cancel(false)
+        reconnectFuture?.cancel(true)
         reconnectFuture = null
         reconnectScheduled = false
     }
 
+    private fun closeSocketOnly() {
+        try { webSocket?.close(1000, "Reconnecting") } catch (_: Exception) {}
+        webSocket = null
+        connected = false
+        lastAuthenticatedMessageAt = 0L
+        connecting = false
+    }
     fun disconnect() {
         connectionGeneration++
         manuallyDisconnected = true
         accountManuallyDisconnected = true
         cancelPlannedSessionRefresh()
         cancelReconnect()
-        cancelConnectWatchdog()
         marketDataReconnectFuture?.cancel(false)
         marketDataReconnectFuture = null
-        marketDataWatchdogFuture?.cancel(false)
-        marketDataWatchdogFuture = null
         stopHeartbeat()
-        closePendingSocketOnly("Manual disconnect")
-        closeActiveSocketOnly("Manual disconnect")
+        try { webSocket?.close(1000, "Manual disconnect") } catch (_: Exception) {}
+        webSocket = null
         try { marketDataSocket?.close(1000, "Manual disconnect") } catch (_: Exception) {}
         marketDataSocket = null
         marketDataTimeout?.cancel(false)
@@ -1361,7 +1124,7 @@ class DerivApiClient(
         m15CandleRequestSymbols.clear()
         candleSubscriptionSymbols.clear()
         m15CandleSubscriptionSymbols.clear()
-        subscriptionSymbols.clear()
+                subscriptionSymbols.clear()
         connected = false
         connecting = false
         accountId = null
@@ -1373,35 +1136,30 @@ class DerivApiClient(
         accountManuallyDisconnected = true
         cancelPlannedSessionRefresh()
         cancelReconnect()
-        cancelConnectWatchdog()
         stopHeartbeat()
-        closePendingSocketOnly("Trading account disconnected")
-        closeActiveSocketOnly("Trading account disconnected")
+        try { webSocket?.close(1000, "Trading account disconnected") } catch (_: Exception) {}
+        webSocket = null
         connected = false
         connecting = false
+        lastAuthenticatedMessageAt = 0L
         accountId = null
         accessToken = null
         callback.onDisconnected()
     }
 
-    fun isConnected(): Boolean = activeSocketConnected()
+    fun isConnected(): Boolean = connected
 
     fun ensureConnectedOnResume(token: String, selectedAccountType: String, targetAccountId: String? = null) {
-        if (manuallyDisconnected || token.isBlank()) return
-        // Callers check the saved manual-disconnect preference before using
-        // stored-session reconnect. Clear only the internal account flag so
-        // InvalidToken/platform-user disconnect cannot trap auto-reconnect.
-        accountManuallyDisconnected = false
-        if (marketDataSocket == null) connectMarketDataEndpoint()
+    if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
+            
+        if (marketDataSocket == null && !manuallyDisconnected) connectMarketDataEndpoint()
         val now = System.currentTimeMillis()
         val stuckConnecting = connecting && (now - connectingStartedAt > 20_000L)
         if (connecting && !stuckConnecting) return
-        if (reconnectScheduled && !stuckConnecting) return
         val socket = webSocket
         val lastMessageAt = lastAuthenticatedMessageAt
         val stale = lastMessageAt > 0L && now - lastMessageAt > 20_000L
-        if (activeSocketConnected() && socket != null && !stale && !connecting) return
-        if (activeSocketConnected() && socket != null && !stale && connecting) return
+        if (connected && socket != null && !stale) return
         connecting = false
         cancelReconnect()
         if (plannedSessionRefresh) plannedRefreshConnectInProgress = true
@@ -1409,25 +1167,19 @@ class DerivApiClient(
     }
 
     fun reconnectAfterNetworkChange(token: String, selectedAccountType: String, targetAccountId: String? = null) {
-        if (manuallyDisconnected || token.isBlank()) return
-        accountManuallyDisconnected = false
+        if (manuallyDisconnected || accountManuallyDisconnected || token.isBlank()) return
         cancelPlannedSessionRefresh()
         cancelReconnect()
-        cancelConnectWatchdog()
         marketDataReconnectFuture?.cancel(false)
         marketDataReconnectFuture = null
         stopHeartbeat()
 
         val oldAccountSocket = webSocket
-        val oldPendingSocket = pendingWebSocket
         webSocket = null
-        pendingWebSocket = null
         connected = false
         connecting = false
-        connectedSinceAt = 0L
         lastAuthenticatedMessageAt = 0L
         try { oldAccountSocket?.cancel() } catch (_: Exception) {}
-        try { oldPendingSocket?.cancel() } catch (_: Exception) {}
 
         val oldMarketSocket = marketDataSocket
         marketDataSocket = null
@@ -1458,9 +1210,7 @@ class DerivApiClient(
     fun switchAccount(newAccountType: String, targetAccountId: String? = null) {
         val normalized = if (newAccountType.equals("REAL", ignoreCase = true)) "REAL" else "DEMO"
         val cleanTarget = targetAccountId?.trim()?.takeIf { it.isNotEmpty() }
-        if (normalized == accountType && activeSocketConnected() &&
-            (cleanTarget == null || cleanTarget.equals(accountId, ignoreCase = true))
-        ) {
+        if (normalized == accountType && connected && (cleanTarget == null || cleanTarget.equals(accountId, ignoreCase = true))) {
             return
         }
         val token = accessToken
@@ -1472,25 +1222,22 @@ class DerivApiClient(
         accountType = normalized
         if (cleanTarget != null) preferredAccountId = cleanTarget
         connectionGeneration++
-        val generation = connectionGeneration
         manuallyDisconnected = false
         accountManuallyDisconnected = false
         marketDataReconnectFuture?.cancel(false)
         marketDataReconnectFuture = null
         cancelReconnect()
         stopHeartbeat()
-        closePendingSocketOnly("Switching account")
-        closeActiveSocketOnly("Switching account")
+        closeSocketOnly()
         connecting = true
         connectingStartedAt = System.currentTimeMillis()
         connected = false
         callback.onConnecting("Switching to Deriv $accountType${if (cleanTarget != null) " ($cleanTarget)" else ""} account...")
-        scheduleConnectWatchdog(generation)
         loadAccountsAndConnect()
     }
 
     fun send(request: JSONObject): Boolean {
-        if (!activeSocketConnected()) {
+        if (!connected) {
             if (!plannedRefreshInGrace()) callback.onError("Deriv is not connected.")
             return false
         }
@@ -1499,12 +1246,9 @@ class DerivApiClient(
             return false
         }
         return try {
-            val sent = socket.send(request.toString())
-            if (!sent) handleActiveSocketSendFailure(socket)
-            sent
+            socket.send(request.toString())
         } catch (e: Exception) {
             callback.onError("Unable to send Deriv request: ${e.message ?: "send failed"}")
-            handleActiveSocketSendFailure(socket)
             false
         }
     }
@@ -1514,7 +1258,7 @@ class DerivApiClient(
     }
 
     fun requestOpenTrades() {
-        if (!activeSocketConnected()) {
+        if (!connected) {
             callback.onError("Cannot request open trades: Deriv is not connected.")
             return
         }
@@ -1523,7 +1267,7 @@ class DerivApiClient(
     }
 
     fun refreshBalance() {
-        if (!activeSocketConnected()) {
+        if (!connected) {
             callback.onError("Deriv is not connected.")
             return
         }
@@ -1536,14 +1280,11 @@ class DerivApiClient(
         accountManuallyDisconnected = true
         cancelPlannedSessionRefresh()
         cancelReconnect()
-        cancelConnectWatchdog()
         marketDataReconnectFuture?.cancel(false)
         marketDataReconnectFuture = null
-        marketDataWatchdogFuture?.cancel(false)
-        marketDataWatchdogFuture = null
         stopHeartbeat()
-        closePendingSocketOnly("Client destroyed")
-        closeActiveSocketOnly("Client destroyed")
+        try { webSocket?.close(1000, "Client destroyed") } catch (_: Exception) {}
+        webSocket = null
         try { marketDataSocket?.close(1000, "Client destroyed") } catch (_: Exception) {}
         marketDataSocket = null
         marketDataTimeout?.cancel(false)
