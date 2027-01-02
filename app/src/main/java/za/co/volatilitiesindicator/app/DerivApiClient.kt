@@ -971,7 +971,7 @@ class DerivApiClient(
                             val cache = cachedM15Candles.getOrPut(symbol) { java.util.concurrent.ConcurrentHashMap() }
                             if (candles.size >= 100) cache.clear()
                             candles.forEach { cache[it.epoch] = it }
-                            if (cache.size > 650) { val cutoff = (cache.keys.maxOrNull() ?: 0L) - 650L * 900L; cache.keys.removeIf { it < cutoff } }
+                            if (cache.size > 1100) { val cutoff = (cache.keys.maxOrNull() ?: 0L) - 1100L * 900L; cache.keys.removeIf { it < cutoff } }
                             callback.onM15Candles(symbol, cache.values.sortedBy { it.epoch })
                         } else {
                             candleRequestSymbols.remove(requestId)
