@@ -165,12 +165,15 @@ class DerivConnectionService : Service() {
     private val contractDurationCache = ConcurrentHashMap<String, String>()
     private val lastH1EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastM15EvalEpoch = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastEntrySequenceRefreshMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val entryCandleRefreshAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // Required sequence: H4 liquidity sweep -> H4 CHoCH -> 4H OB identification
-    // -> 4H OB touch -> that 4H candle expires -> 1H OB identification
-    // -> 1H CHoCH candle closes beyond the 1H OB -> execution.
-    // This applies to the Extreme OB and to the Regular OB fallback.
+    // -> 4H OB touch -> that 4H candle expires -> H4 and H1 structure agree
+    // -> H1 OB + FVG in the same direction -> price balances the FVG
+    // -> price mitigates the H1 OB -> that H1 candle closes without closing
+    // beyond the OB -> pink 15M OB forms -> a later 15M candle taps pink
+    // and closes beyond it -> H4/H1 structure is rechecked -> execution.
     @Volatile private var lastPositionsSaveAt = 0L
     val consumedEngineSignals = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
     val originalTriggered = Collections.newSetFromMap(ConcurrentHashMap(mapOf("init" to true)).apply { clear() })
@@ -203,6 +206,30 @@ class DerivConnectionService : Service() {
         var touchedCandleLow: Double = 0.0,
         var m15SwingPrice: Double = 0.0,
         var m15SwingEpoch: Long = 0L,
+        var h4StructureDirection: String = "",
+        var h4StructureEpoch: Long = 0L,
+        var h4StructurePrice: Double = 0.0,
+        var h1StructureDirection: String = "",
+        var h1StructureEpoch: Long = 0L,
+        var h1StructurePrice: Double = 0.0,
+        var h1ObLow: Double = 0.0,
+        var h1ObHigh: Double = 0.0,
+        var h1ObEpoch: Long = 0L,
+        var h1ObIdentifiedEpoch: Long = 0L,
+        var fvgLow: Double = 0.0,
+        var fvgHigh: Double = 0.0,
+        var fvgEpoch: Long = 0L,
+        var fvgIdentifiedEpoch: Long = 0L,
+        var fvgBalanced: Boolean = false,
+        var fvgBalancedEpoch: Long = 0L,
+        var fvgBalancedPrice: Double = 0.0,
+        var h1ObMitigationEpoch: Long = 0L,
+        var h1ObMitigationPrice: Double = 0.0,
+        var h1ObMitigatedEndEpoch: Long = 0L,
+        var h1ObMitigationClose: Double = 0.0,
+        var structureRecheckEpoch: Long = 0L,
+        // entryOb* is the pink 15M OB. The legacy field names are kept so
+        // saved state and the web pipeline remain readable.
         var entryObLow: Double = 0.0,
         var entryObHigh: Double = 0.0,
         var entryObEpoch: Long = 0L,
@@ -222,6 +249,38 @@ class DerivConnectionService : Service() {
         var entryEpoch: Long = 0L,
         var consumed: Boolean = false,
         var invalidated: Boolean = false
+    )
+
+    private data class StructureEvent(
+        val direction: String,
+        val epoch: Long,
+        val price: Double
+    )
+
+    private data class EntrySequenceCandidate(
+        val progress: Int,
+        val h1ObLow: Double,
+        val h1ObHigh: Double,
+        val h1ObEpoch: Long,
+        val h1ObIdentifiedEpoch: Long,
+        val fvgLow: Double,
+        val fvgHigh: Double,
+        val fvgEpoch: Long,
+        val fvgIdentifiedEpoch: Long,
+        val fvgBalancedEpoch: Long,
+        val fvgBalancedPrice: Double,
+        val h1ObMitigationEpoch: Long,
+        val h1ObMitigationPrice: Double,
+        val h1ObMitigatedEndEpoch: Long,
+        val h1ObMitigationClose: Double,
+        val pinkLow: Double,
+        val pinkHigh: Double,
+        val pinkEpoch: Long,
+        val pinkIdentifiedEpoch: Long,
+        val pinkTouchEpoch: Long,
+        val pinkTouchPrice: Double,
+        val confirmationEpoch: Long,
+        val confirmationClose: Double
     )
 
     data class LiquiditySweepState(
@@ -553,6 +612,15 @@ class DerivConnectionService : Service() {
                 if (symbol !in indexes || candles.isEmpty()) return
                 val sorted = candles.sortedBy { it.epoch }
                 m15CandlesByIndex[symbol] = sorted
+                val nowSec = System.currentTimeMillis() / 1000L
+                val latestClosedEpoch = sorted.lastOrNull { it.epoch + 900L <= nowSec }?.epoch ?: 0L
+                if (latestClosedEpoch > 0L && lastM15EvalEpoch[symbol] != latestClosedEpoch) {
+                    lastM15EvalEpoch[symbol] = latestClosedEpoch
+                    candlesByIndex[symbol]?.let { evaluateOrderBlockTouchState(symbol, it) }
+                    if (accountConnected && autoTradingEnabled) {
+                        latestPrices[symbol]?.let { evaluateOriginalEntries(symbol, it) }
+                    }
+                }
                 activityCallback?.onM15Candles(symbol, candles)
             }
 
@@ -716,7 +784,7 @@ class DerivConnectionService : Service() {
             .put("stage2", running || ob != null || (chochLevel > 0.0 && chochEpoch > 0L))
             .put("stage3", running || ob != null)
             .put("stage4", running || (ob != null && ob.touched))
-            .put("stage5", running || (ob != null && hasValidM15OrderBlock(ob)))
+            .put("stage5", running || (ob != null && hasH1ObFvg(ob)))
             .put("stage6", running || executionReady)
             .put("sweep_level", sweepLevel)
             .put("sweep_epoch", sweepEpoch)
@@ -728,6 +796,28 @@ class DerivConnectionService : Service() {
             .put("identified_epoch", ob?.identifiedEpoch ?: 0L)
             .put("touched", ob?.touched ?: false)
             .put("touched_epoch", ob?.touchedEpoch ?: 0L)
+            .put("h4_structure_direction", ob?.h4StructureDirection ?: "")
+            .put("h4_structure_epoch", ob?.h4StructureEpoch ?: 0L)
+            .put("h1_structure_direction", ob?.h1StructureDirection ?: "")
+            .put("h1_structure_epoch", ob?.h1StructureEpoch ?: 0L)
+            .put("h1_ob_low", ob?.h1ObLow ?: 0.0)
+            .put("h1_ob_high", ob?.h1ObHigh ?: 0.0)
+            .put("h1_ob_epoch", ob?.h1ObEpoch ?: 0L)
+            .put("h1_ob_identified_epoch", ob?.h1ObIdentifiedEpoch ?: 0L)
+            .put("fvg_low", ob?.fvgLow ?: 0.0)
+            .put("fvg_high", ob?.fvgHigh ?: 0.0)
+            .put("fvg_epoch", ob?.fvgEpoch ?: 0L)
+            .put("fvg_identified_epoch", ob?.fvgIdentifiedEpoch ?: 0L)
+            .put("fvg_balanced", ob?.fvgBalanced ?: false)
+            .put("fvg_balanced_epoch", ob?.fvgBalancedEpoch ?: 0L)
+            .put("h1_ob_mitigation_epoch", ob?.h1ObMitigationEpoch ?: 0L)
+            .put("h1_ob_mitigated_end_epoch", ob?.h1ObMitigatedEndEpoch ?: 0L)
+            .put("pink_ob_low", ob?.entryObLow ?: 0.0)
+            .put("pink_ob_high", ob?.entryObHigh ?: 0.0)
+            .put("pink_ob_epoch", ob?.entryObEpoch ?: 0L)
+            .put("pink_ob_identified_epoch", ob?.entryObIdentifiedEpoch ?: 0L)
+            .put("pink_ob_touched", ob?.m15ObTouched ?: false)
+            .put("pink_ob_touch_epoch", ob?.m15ObTouchEpoch ?: 0L)
             .put("m15_ob_low", ob?.entryObLow ?: 0.0)
             .put("m15_ob_high", ob?.entryObHigh ?: 0.0)
             .put("m15_ob_epoch", ob?.entryObEpoch ?: 0L)
@@ -744,12 +834,17 @@ class DerivConnectionService : Service() {
                 "execution_text",
                 when {
                     running -> "RUNNING (${runningPos?.stake ?: 0.0} $accountCurrency)"
-                    executionReady && !autoTradingEnabled -> "1H CHoCH CONFIRMED · READY · AUTO OFF"
-                    executionReady -> "1H CHoCH CONFIRMED · READY TO EXECUTE"
-                    ob != null && hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "1H CHoCH CONFIRMED · EXECUTION NOT READY"
-                    ob != null && hasValidM15OrderBlock(ob) -> "WAITING 1H CHoCH"
+                    executionReady && !autoTradingEnabled -> "PINK TAP + 15M CLOSE CONFIRMED · READY · AUTO OFF"
+                    executionReady -> "PINK TAP + 15M CLOSE CONFIRMED · READY TO EXECUTE"
+                    ob != null && hasValidPinkOrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "PINK CONFIRMED · WAITING H4/H1 STRUCTURE RECHECK"
+                    ob != null && hasValidPinkOrderBlock(ob) && ob.m15ObTouched -> "PINK TAPPED · WAITING 15M CLOSE BEYOND PINK"
+                    ob != null && hasValidPinkOrderBlock(ob) -> "PINK IDENTIFIED · WAITING PINK TAP"
+                    ob != null && hasH1ObFvg(ob) && ob.h1ObMitigatedEndEpoch > 0L -> "H1 OB MITIGATED · WAITING PINK FORMATION"
+                    ob != null && hasH1ObFvg(ob) && ob.h1ObMitigationEpoch > 0L -> "H1 OB MITIGATED · WAITING H1 CANDLE CLOSE"
+                    ob != null && hasH1ObFvg(ob) && ob.fvgBalanced -> "FVG BALANCED · WAITING H1 OB MITIGATION"
+                    ob != null && hasH1ObFvg(ob) -> "H1 OB + FVG IDENTIFIED · WAITING FVG BALANCE"
                     ob != null && ob.touched && nowSec < h1TouchCandleEndEpoch(ob) -> "WAITING 4H TOUCH CANDLE EXPIRY"
-                    ob != null && ob.touched -> "WAITING 1H OB IDENTIFICATION"
+                    ob != null && ob.touched -> "WAITING H4/H1 STRUCTURE + H1 OB + FVG"
                     ob != null -> "WAITING 4H OB TOUCH"
                     else -> "WAITING"
                 }
@@ -775,6 +870,24 @@ class DerivConnectionService : Service() {
                         .put("choch_epoch", ob.h1ChochEpoch)
                         .put("touched", ob.touched)
                         .put("touched_epoch", ob.touchedEpoch)
+                        .put("h4_structure_direction", ob.h4StructureDirection)
+                        .put("h1_structure_direction", ob.h1StructureDirection)
+                        .put("h1_ob_low", ob.h1ObLow)
+                        .put("h1_ob_high", ob.h1ObHigh)
+                        .put("h1_ob_epoch", ob.h1ObEpoch)
+                        .put("h1_ob_identified_epoch", ob.h1ObIdentifiedEpoch)
+                        .put("fvg_low", ob.fvgLow)
+                        .put("fvg_high", ob.fvgHigh)
+                        .put("fvg_balanced", ob.fvgBalanced)
+                        .put("fvg_balanced_epoch", ob.fvgBalancedEpoch)
+                        .put("h1_ob_mitigation_epoch", ob.h1ObMitigationEpoch)
+                        .put("h1_ob_mitigated_end_epoch", ob.h1ObMitigatedEndEpoch)
+                        .put("pink_ob_low", ob.entryObLow)
+                        .put("pink_ob_high", ob.entryObHigh)
+                        .put("pink_ob_epoch", ob.entryObEpoch)
+                        .put("pink_ob_identified_epoch", ob.entryObIdentifiedEpoch)
+                        .put("pink_ob_touched", ob.m15ObTouched)
+                        .put("pink_ob_touch_epoch", ob.m15ObTouchEpoch)
                         .put("m15_ob_low", ob.entryObLow)
                         .put("m15_ob_high", ob.entryObHigh)
                         .put("m15_ob_epoch", ob.entryObEpoch)
@@ -2187,10 +2300,26 @@ if (currentPercent > position.trailingPeakPercent) {
         return if (ob.touchedEpoch > 0L) (ob.touchedEpoch / 14400L) * 14400L + 14400L else 0L
     }
 
-    private fun clearM15OrderBlock(ob: OrderBlockState, rememberExpired: Boolean = false) {
+    private fun clearEntrySequence(ob: OrderBlockState, rememberExpired: Boolean = false) {
         if (rememberExpired && ob.entryObIdentifiedEpoch > 0L) {
             ob.m15ExpiredIdentifiedEpoch = maxOf(ob.m15ExpiredIdentifiedEpoch, ob.entryObIdentifiedEpoch)
         }
+        ob.h1ObLow = 0.0
+        ob.h1ObHigh = 0.0
+        ob.h1ObEpoch = 0L
+        ob.h1ObIdentifiedEpoch = 0L
+        ob.fvgLow = 0.0
+        ob.fvgHigh = 0.0
+        ob.fvgEpoch = 0L
+        ob.fvgIdentifiedEpoch = 0L
+        ob.fvgBalanced = false
+        ob.fvgBalancedEpoch = 0L
+        ob.fvgBalancedPrice = 0.0
+        ob.h1ObMitigationEpoch = 0L
+        ob.h1ObMitigationPrice = 0.0
+        ob.h1ObMitigatedEndEpoch = 0L
+        ob.h1ObMitigationClose = 0.0
+        ob.structureRecheckEpoch = 0L
         ob.entryObLow = 0.0
         ob.entryObHigh = 0.0
         ob.entryObEpoch = 0L
@@ -2199,16 +2328,28 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.m15ObTouchEpoch = 0L
         ob.m15ObTouchPrice = 0.0
         ob.m15ObRearmRequired = false
+        ob.h1ObRearmRequired = false
         ob.m15ConfirmationEpoch = 0L
         ob.m15ConfirmationClose = 0.0
     }
 
-    private fun hasValidM15OrderBlock(ob: OrderBlockState): Boolean {
-        val h1End = h1TouchCandleEndEpoch(ob)
-        return ob.touched && h1End > 0L &&
+    private fun hasH1ObFvg(ob: OrderBlockState): Boolean {
+        val h4End = h1TouchCandleEndEpoch(ob)
+        return ob.touched && h4End > 0L &&
+            ob.h1ObLow > 0.0 && ob.h1ObHigh > ob.h1ObLow &&
+            ob.h1ObEpoch >= h4End &&
+            ob.fvgLow > 0.0 && ob.fvgHigh > ob.fvgLow &&
+            ob.fvgEpoch >= h4End &&
+            ob.h1ObIdentifiedEpoch >= ob.fvgEpoch + 3600L &&
+            ob.fvgIdentifiedEpoch == ob.h1ObIdentifiedEpoch
+    }
+
+    private fun hasValidPinkOrderBlock(ob: OrderBlockState): Boolean {
+        return hasH1ObFvg(ob) && ob.fvgBalanced &&
+            ob.h1ObMitigationEpoch > 0L && ob.h1ObMitigatedEndEpoch > 0L &&
             ob.entryObLow > 0.0 && ob.entryObHigh > ob.entryObLow &&
-            ob.entryObEpoch >= h1End &&
-            ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 3600L
+            ob.entryObEpoch >= ob.h1ObMitigatedEndEpoch &&
+            ob.entryObIdentifiedEpoch >= ob.entryObEpoch + 900L
     }
 
     private fun lastClosedTradeEpoch(symbol: String, direction: String): Long {
@@ -2223,31 +2364,39 @@ if (currentPercent > position.trailingPeakPercent) {
         } else {
             ob.m15ConfirmationClose > 0.0 && ob.m15ConfirmationClose < ob.entryObLow
         }
-        return isValidH1OrderBlock(ob, nowSec) && hasValidM15OrderBlock(ob) &&
-            ob.m15ObTouched && ob.m15ConfirmationEpoch > ob.entryObIdentifiedEpoch &&
+        return isValidH1OrderBlock(ob, nowSec) && hasValidPinkOrderBlock(ob) &&
+            ob.m15ObTouched &&
+            ob.m15ObTouchEpoch >= ob.entryObIdentifiedEpoch &&
+            ob.m15ConfirmationEpoch >= ob.m15ObTouchEpoch + 900L &&
             closeBeyond &&
-            ob.m15ObTouchEpoch >= ob.entryObEpoch + 3600L &&
-            ob.m15ConfirmationEpoch == ob.m15ObTouchEpoch + 3600L &&
+            ob.h4StructureDirection == ob.direction &&
+            ob.h1StructureDirection == ob.direction &&
+            ob.structureRecheckEpoch >= ob.m15ConfirmationEpoch &&
             nowSec >= ob.m15ConfirmationEpoch
     }
 
     private fun orderBlockStageRank(ob: OrderBlockState, nowSec: Long): Int = when {
         m15ExecutionReady(ob, nowSec) -> 6
-        ob.m15ConfirmationEpoch > 0L -> 5
-        ob.m15ObTouched -> 5
-        hasValidM15OrderBlock(ob) -> 4
-        ob.touched -> 3
-        else -> 2
+        hasValidPinkOrderBlock(ob) -> 6
+        hasH1ObFvg(ob) && ob.h1ObMitigatedEndEpoch > 0L -> 5
+        hasH1ObFvg(ob) -> 5
+        ob.touched -> 4
+        else -> 3
     }
 
     private fun orderBlockStageText(ob: OrderBlockState, nowSec: Long): String {
         val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
         return when {
-            m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord 1H CHoCH CONFIRMED · EXECUTION READY"
-            hasValidM15OrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "$dirWord 1H CHoCH CONFIRMED · EXECUTION NOT READY"
-            hasValidM15OrderBlock(ob) -> "STAGE 5 $dirWord 1H OB IDENTIFIED · WAITING 1H CHoCH"
+            m15ExecutionReady(ob, nowSec) -> "STAGE 6 $dirWord PINK TAP + 15M CLOSE CONFIRMED · EXECUTION READY"
+            hasValidPinkOrderBlock(ob) && ob.m15ConfirmationEpoch > 0L -> "STAGE 6 $dirWord PINK CONFIRMED · WAITING H4/H1 STRUCTURE RECHECK"
+            hasValidPinkOrderBlock(ob) && ob.m15ObTouched -> "STAGE 6 $dirWord PINK TAPPED · WAITING 15M CLOSE BEYOND PINK"
+            hasValidPinkOrderBlock(ob) -> "STAGE 6 $dirWord PINK IDENTIFIED · WAITING PINK TAP"
+            hasH1ObFvg(ob) && ob.h1ObMitigatedEndEpoch > 0L -> "STAGE 5 $dirWord H1 OB MITIGATED · WAITING PINK FORMATION"
+            hasH1ObFvg(ob) && ob.h1ObMitigationEpoch > 0L -> "STAGE 5 $dirWord H1 OB MITIGATED · WAITING H1 CANDLE CLOSE"
+            hasH1ObFvg(ob) && ob.fvgBalanced -> "STAGE 5 $dirWord FVG BALANCED · WAITING H1 OB MITIGATION"
+            hasH1ObFvg(ob) -> "STAGE 5 $dirWord H1 OB + FVG IDENTIFIED · WAITING FVG BALANCE"
             ob.touched && nowSec < h1TouchCandleEndEpoch(ob) -> "STAGE 4 $dirWord 4H OB TOUCHED · WAITING 4H CANDLE EXPIRY"
-            ob.touched -> "STAGE 4 $dirWord 4H OB TOUCHED · WAITING 1H OB IDENTIFICATION"
+            ob.touched -> "STAGE 4 $dirWord 4H OB TOUCHED · WAITING H4/H1 STRUCTURE + H1 OB + FVG"
             else -> "STAGE 3 $dirWord 4H OB IDENTIFIED · WAITING 4H OB TOUCH"
         }
     }
@@ -2278,135 +2427,429 @@ if (currentPercent > position.trailingPeakPercent) {
         ob.touchedEpoch = 0L
         ob.touchedCandleHigh = 0.0
         ob.touchedCandleLow = 0.0
-        ob.entryObLow = 0.0
-        ob.entryObHigh = 0.0
-        ob.entryObEpoch = 0L
-        ob.entryObIdentifiedEpoch = 0L
-        ob.m15ObTouched = false
-        ob.m15ObTouchEpoch = 0L
-        ob.m15ObTouchPrice = 0.0
-        ob.m15ObRearmRequired = false
-        ob.h1ObRearmRequired = false
-        ob.m15ConfirmationEpoch = 0L
-        ob.m15ConfirmationClose = 0.0
+        clearEntrySequence(ob)
         ob.m15ExpiredIdentifiedEpoch = 0L
         touchedOrderBlockEpochs.remove("$symbol|${ob.identifiedEpoch}")
         return true
     }
 
-    private fun identifyM15OrderBlock(
-        ob: OrderBlockState,
+    private fun aggregateClosedCandles(
         candles: List<DerivApiClient.Candle>,
+        durationSec: Long,
+        nowSec: Long
+    ): List<DerivApiClient.Candle> {
+        return candles.sortedBy { it.epoch }
+            .groupBy { (it.epoch / durationSec) * durationSec }
+            .entries.sortedBy { it.key }
+            .filter { it.key + durationSec <= nowSec && it.value.isNotEmpty() }
+            .map { (epoch, bucket) ->
+                val ordered = bucket.sortedBy { it.epoch }
+                DerivApiClient.Candle(
+                    epoch = epoch,
+                    open = ordered.first().open,
+                    high = ordered.maxOf { it.high },
+                    low = ordered.minOf { it.low },
+                    close = ordered.last().close
+                )
+            }
+    }
+
+    private fun structureEvents(
+        candles: List<DerivApiClient.Candle>,
+        durationSec: Long,
+        nowSec: Long
+    ): List<StructureEvent> {
+        val closed = candles.sortedBy { it.epoch }
+            .filter { it.epoch + durationSec <= nowSec }
+        if (closed.size < 3) return emptyList()
+        val events = ArrayList<StructureEvent>()
+        var latestSwingHighIndex = -1
+        var latestSwingHigh = 0.0
+        var latestSwingLowIndex = -1
+        var latestSwingLow = 0.0
+        var lastBullishSwingIndex = -1
+        var lastBearishSwingIndex = -1
+
+        for (i in 2..closed.lastIndex) {
+            val swingIndex = i - 1
+            val swing = closed[swingIndex]
+            if (swing.high >= closed[swingIndex - 1].high && swing.high > closed[i].high) {
+                latestSwingHighIndex = swingIndex
+                latestSwingHigh = swing.high
+            }
+            if (swing.low <= closed[swingIndex - 1].low && swing.low < closed[i].low) {
+                latestSwingLowIndex = swingIndex
+                latestSwingLow = swing.low
+            }
+            val candle = closed[i]
+            if (latestSwingHighIndex > lastBullishSwingIndex &&
+                latestSwingHigh > 0.0 && candle.close > latestSwingHigh
+            ) {
+                events.add(StructureEvent("RISE", candle.epoch + durationSec, latestSwingHigh))
+                lastBullishSwingIndex = latestSwingHighIndex
+            } else if (latestSwingLowIndex > lastBearishSwingIndex &&
+                latestSwingLow > 0.0 && candle.close < latestSwingLow
+            ) {
+                events.add(StructureEvent("FALL", candle.epoch + durationSec, latestSwingLow))
+                lastBearishSwingIndex = latestSwingLowIndex
+            }
+        }
+        return events
+    }
+
+    private fun refreshEntrySequence(
+        symbol: String,
+        ob: OrderBlockState,
+        h1Candles: List<DerivApiClient.Candle>,
         nowSec: Long
     ): Boolean {
-        val h1End = h1TouchCandleEndEpoch(ob)
-        if (!ob.touched || h1End <= 0L || nowSec < h1End) return false
-        val closed = candles.sortedBy { it.epoch }.filter { it.epoch + 3600L <= nowSec }
-        if (closed.isEmpty()) return false
+        val h4TouchEnd = h1TouchCandleEndEpoch(ob)
+        if (!ob.touched || h4TouchEnd <= 0L || nowSec < h4TouchEnd) return false
+        val closedH1 = h1Candles.sortedBy { it.epoch }
+            .filter { it.epoch + 3600L <= nowSec }
+        if (closedH1.isEmpty()) return false
+        val m15 = m15CandlesByIndex[symbol].orEmpty().sortedBy { it.epoch }
+        val bullish = ob.direction == "RISE"
+        val oppositeDirection = if (bullish) "FALL" else "RISE"
 
-        // Corrected sequence:
-        // 1) After the 4H touch candle expires, identify the 1H OB from
-        //    the latest opposing 1H candle overlapping the 4H OB. It is
-        //    identified when that candle completes.
-        // 2) Wait for 1H CHoCH. Execution is confirmed when a later 1H
-        //    candle completes closing above the bullish 1H OB, or below
-        //    the bearish 1H OB, and beyond the intervening structure.
-        //    No time limits. There is no retouch of the 1H OB.
-        var candidate: DerivApiClient.Candle? = null
-        var candidateIdentifiedEpoch = 0L
-        var structureExtreme = 0.0
-        var confirmation: DerivApiClient.Candle? = null
-        var locallyExpiredIdentifiedEpoch = ob.m15ExpiredIdentifiedEpoch
+        val h1Events = structureEvents(closedH1, 3600L, nowSec)
+        val h4Candles = aggregateClosedCandles(closedH1, 14400L, nowSec)
+        val h4Events = structureEvents(h4Candles, 14400L, nowSec)
 
-        for (candle in closed) {
-            if (candle.epoch < h1End) continue
-            val candleEnd = candle.epoch + 3600L
+        fun structureAt(events: List<StructureEvent>, epoch: Long): StructureEvent? =
+            events.lastOrNull { it.epoch <= epoch }
 
-            val activeCandidate = candidate
-            if (activeCandidate != null && candle.epoch > activeCandidate.epoch) {
-                val chochConfirmed = if (ob.direction == "RISE") {
-                    candle.close > activeCandidate.high && candle.close > structureExtreme
-                } else {
-                    candle.close < activeCandidate.low && candle.close < structureExtreme
-                }
-                if (chochConfirmed) {
-                    confirmation = candle
+        fun h4AgreesAt(epoch: Long): Boolean =
+            h4Events.none {
+                it.direction == oppositeDirection &&
+                    it.epoch > ob.h1ChochEpoch && it.epoch <= epoch
+            }
+
+        fun isOpposing(candle: DerivApiClient.Candle): Boolean =
+            if (bullish) candle.close < candle.open else candle.close > candle.open
+
+        fun overlaps(candle: DerivApiClient.Candle, low: Double, high: Double): Boolean =
+            candle.high >= low && candle.low <= high
+
+        fun closesBeyond(candle: DerivApiClient.Candle, low: Double, high: Double): Boolean =
+            if (bullish) candle.close > high else candle.close < low
+
+        fun closesThrough(candle: DerivApiClient.Candle, low: Double, high: Double): Boolean =
+            if (bullish) candle.close < low else candle.close > high
+
+        val candidates = ArrayList<EntrySequenceCandidate>()
+
+        for (cIndex in 2..closedH1.lastIndex) {
+            val a = closedH1[cIndex - 2]
+            val b = closedH1[cIndex - 1]
+            val c = closedH1[cIndex]
+            if (b.epoch < h4TouchEnd || c.epoch < h4TouchEnd) continue
+
+            val fvgLow: Double
+            val fvgHigh: Double
+            if (bullish) {
+                if (a.high >= c.low) continue
+                fvgLow = a.high
+                fvgHigh = c.low
+            } else {
+                if (a.low <= c.high) continue
+                fvgLow = c.high
+                fvgHigh = a.low
+            }
+            val pairIdentifiedEpoch = c.epoch + 3600L
+            if (pairIdentifiedEpoch > nowSec) continue
+
+            // H4 structure comes from the pipeline H4 CHoCH and must not
+            // have flipped against the setup. H1 structure must already
+            // agree when the H1 OB + FVG pair is identified.
+            if (!h4AgreesAt(pairIdentifiedEpoch)) continue
+            val h1Structure = structureAt(h1Events, pairIdentifiedEpoch)
+            if (h1Structure?.direction != ob.direction) continue
+
+            var h1ObCandle: DerivApiClient.Candle? = null
+            for (k in (cIndex - 2) downTo 0) {
+                val candle = closedH1[k]
+                if (candle.epoch < h4TouchEnd) break
+                if (isOpposing(candle)) {
+                    h1ObCandle = candle
                     break
                 }
             }
+            val h1Ob = h1ObCandle ?: continue
 
-            val opposing = if (ob.direction == "RISE") {
-                candle.close < candle.open
+            // Balancing means price returns through the full FVG.
+            // Mitigation means price then taps/penetrates the H1 OB.
+            // 15M candles order the two events inside the H1 candle.
+            // If the pair is older than the retained 15M history, H1
+            // candles are used for the same ordering.
+            val firstM15Epoch = m15.firstOrNull()?.epoch ?: Long.MAX_VALUE
+            val useM15Events = firstM15Epoch <= pairIdentifiedEpoch + 900L
+            val eventCandles = if (useM15Events) {
+                m15.filter { it.epoch >= pairIdentifiedEpoch }
             } else {
-                candle.close > candle.open
+                closedH1.filter { it.epoch >= pairIdentifiedEpoch }
             }
-            if (opposing && candleOverlapsZone(candle, ob.low, ob.high) &&
-                candleEnd > locallyExpiredIdentifiedEpoch
-            ) {
-                candidate = candle
-                candidateIdentifiedEpoch = candleEnd
-                structureExtreme = if (ob.direction == "RISE") candle.high else candle.low
-            } else if (candidate != null) {
-                structureExtreme = if (ob.direction == "RISE") {
-                    maxOf(structureExtreme, candle.high)
-                } else {
-                    minOf(structureExtreme, candle.low)
+
+            var balancedCandle: DerivApiClient.Candle? = null
+            var mitigationCandle: DerivApiClient.Candle? = null
+            var sequenceBroken = false
+            for (candle in eventCandles) {
+                val fullyBalanced = if (bullish) candle.low <= fvgLow else candle.high >= fvgHigh
+                if (balancedCandle == null && fullyBalanced) {
+                    balancedCandle = candle
+                }
+                if (balancedCandle != null && overlaps(candle, h1Ob.low, h1Ob.high)) {
+                    mitigationCandle = candle
+                    break
+                }
+                if (balancedCandle == null && overlaps(candle, h1Ob.low, h1Ob.high)) {
+                    sequenceBroken = true
+                    break
                 }
             }
-        }
+            if (sequenceBroken) continue
 
-        val chosen = candidate
-        if (chosen == null) {
-            val hadM15State = ob.entryObLow > 0.0 || ob.entryObHigh > 0.0 ||
-                ob.entryObEpoch > 0L || ob.entryObIdentifiedEpoch > 0L ||
-                ob.m15ConfirmationEpoch > 0L
-            if (!hadM15State &&
-                ob.m15ExpiredIdentifiedEpoch == locallyExpiredIdentifiedEpoch
-            ) return false
-            clearM15OrderBlock(ob)
-            ob.m15ExpiredIdentifiedEpoch = maxOf(
-                ob.m15ExpiredIdentifiedEpoch,
-                locallyExpiredIdentifiedEpoch
+            val mitigationHourEpoch = mitigationCandle?.let { (it.epoch / 3600L) * 3600L } ?: 0L
+            val mitigationH1 = if (mitigationHourEpoch > 0L) {
+                closedH1.firstOrNull { it.epoch == mitigationHourEpoch }
+            } else null
+            if (mitigationH1 != null && closesThrough(mitigationH1, h1Ob.low, h1Ob.high)) continue
+
+            val firstInvalidH1Close = closedH1.firstOrNull { candle ->
+                candle.epoch >= pairIdentifiedEpoch &&
+                    closesThrough(candle, h1Ob.low, h1Ob.high)
+            }
+            if (firstInvalidH1Close != null &&
+                (mitigationCandle == null || firstInvalidH1Close.epoch < mitigationHourEpoch)
+            ) continue
+
+            val mitigatedEndEpoch = mitigationH1?.let { it.epoch + 3600L } ?: 0L
+            val mitigationClose = mitigationH1?.close ?: 0.0
+
+            // Pink forms only after the mitigation H1 candle has closed
+            // without closing beyond the H1 OB. Pink is the latest
+            // opposing 15M candle before a 15M displacement close beyond
+            // its far edge. A later 15M candle must tap pink, then a 15M
+            // candle must close beyond pink. The tap and close may be in
+            // the same 15M candle or on different 15M candles.
+            var potentialPink: DerivApiClient.Candle? = null
+            var pink: DerivApiClient.Candle? = null
+            var pinkIdentifiedEpoch = 0L
+            var pinkTouchCandle: DerivApiClient.Candle? = null
+            var confirmationCandle: DerivApiClient.Candle? = null
+
+            if (mitigatedEndEpoch > 0L) {
+                for (candle in m15) {
+                    if (candle.epoch < mitigatedEndEpoch) continue
+                    val closed = candle.epoch + 900L <= nowSec
+                    val activePink = pink
+
+                    if (activePink != null && candle.epoch >= pinkIdentifiedEpoch) {
+                        if (pinkTouchCandle == null && overlaps(candle, activePink.low, activePink.high)) {
+                            pinkTouchCandle = candle
+                        }
+                        val touchCandle = pinkTouchCandle
+                        // Confirmation may close in the tap candle itself
+                        // or in any later 15M candle after the tap.
+                        if (touchCandle != null && closed &&
+                            candle.epoch >= touchCandle.epoch &&
+                            closesBeyond(candle, activePink.low, activePink.high)
+                        ) {
+                            confirmationCandle = candle
+                            break
+                        }
+                        if (closed && closesThrough(candle, activePink.low, activePink.high)) {
+                            pink = null
+                            pinkIdentifiedEpoch = 0L
+                            pinkTouchCandle = null
+                            potentialPink = if (isOpposing(candle)) candle else null
+                            continue
+                        }
+                    }
+
+                    val potential = potentialPink
+                    if (potential != null && closed && candle.epoch > potential.epoch) {
+                        if (closesBeyond(candle, potential.low, potential.high)) {
+                            // A newer pink replaces an untouched older pink.
+                            // Once pink has been tapped, that pink governs
+                            // until confirmation or invalidation.
+                            if (pink == null || pinkTouchCandle == null) {
+                                pink = potential
+                                pinkIdentifiedEpoch = candle.epoch + 900L
+                                pinkTouchCandle = null
+                            }
+                            potentialPink = null
+                            continue
+                        }
+                        if (closesThrough(candle, potential.low, potential.high)) {
+                            potentialPink = null
+                        }
+                    }
+
+                    if (closed && isOpposing(candle)) {
+                        potentialPink = candle
+                    }
+                }
+            }
+
+            val confirmationEpoch = confirmationCandle?.let { it.epoch + 900L } ?: 0L
+            if (firstInvalidH1Close != null && mitigatedEndEpoch > 0L &&
+                firstInvalidH1Close.epoch >= mitigationHourEpoch &&
+                (confirmationEpoch == 0L || firstInvalidH1Close.epoch + 3600L <= confirmationEpoch)
+            ) continue
+
+            val progress = when {
+                confirmationCandle != null -> 6
+                pinkTouchCandle != null -> 5
+                pink != null -> 4
+                mitigatedEndEpoch > 0L -> 3
+                mitigationCandle != null -> 2
+                balancedCandle != null -> 1
+                else -> 0
+            }
+
+            candidates.add(
+                EntrySequenceCandidate(
+                    progress = progress,
+                    h1ObLow = h1Ob.low,
+                    h1ObHigh = h1Ob.high,
+                    h1ObEpoch = h1Ob.epoch,
+                    h1ObIdentifiedEpoch = pairIdentifiedEpoch,
+                    fvgLow = fvgLow,
+                    fvgHigh = fvgHigh,
+                    fvgEpoch = b.epoch,
+                    fvgIdentifiedEpoch = pairIdentifiedEpoch,
+                    fvgBalancedEpoch = balancedCandle?.epoch ?: 0L,
+                    fvgBalancedPrice = if (balancedCandle != null) {
+                        if (bullish) fvgLow else fvgHigh
+                    } else 0.0,
+                    h1ObMitigationEpoch = mitigationCandle?.epoch ?: 0L,
+                    h1ObMitigationPrice = mitigationCandle?.let { candle ->
+                        if (bullish) maxOf(candle.low, h1Ob.low) else minOf(candle.high, h1Ob.high)
+                    } ?: 0.0,
+                    h1ObMitigatedEndEpoch = mitigatedEndEpoch,
+                    h1ObMitigationClose = mitigationClose,
+                    pinkLow = pink?.low ?: 0.0,
+                    pinkHigh = pink?.high ?: 0.0,
+                    pinkEpoch = pink?.epoch ?: 0L,
+                    pinkIdentifiedEpoch = pinkIdentifiedEpoch,
+                    pinkTouchEpoch = pinkTouchCandle?.epoch ?: 0L,
+                    pinkTouchPrice = run {
+                        val pinkZone = pink
+                        val touchZone = pinkTouchCandle
+                        if (pinkZone != null && touchZone != null) {
+                            if (bullish) maxOf(touchZone.low, pinkZone.low)
+                            else minOf(touchZone.high, pinkZone.high)
+                        } else 0.0
+                    },
+                    confirmationEpoch = confirmationEpoch,
+                    confirmationClose = confirmationCandle?.close ?: 0.0
+                )
             )
-            return true
         }
 
-        val confirmationEpoch = confirmation?.let { it.epoch + 3600L } ?: 0L
-        val changed = ob.entryObLow != chosen.low ||
-            ob.entryObHigh != chosen.high ||
-            ob.entryObEpoch != chosen.epoch ||
-            ob.entryObIdentifiedEpoch != candidateIdentifiedEpoch ||
-            ob.m15ObTouched != (confirmation != null) ||
-            ob.m15ObTouchEpoch != (confirmation?.epoch ?: 0L) ||
-            ob.m15ObTouchPrice != (confirmation?.close ?: 0.0) ||
-            ob.m15ConfirmationEpoch != confirmationEpoch ||
-            ob.m15ConfirmationClose != (confirmation?.close ?: 0.0)
-        if (!changed) return false
+        val chosen = candidates.maxWithOrNull(
+            compareBy<EntrySequenceCandidate> { it.progress }
+                .thenBy { it.fvgIdentifiedEpoch }
+                .thenBy { it.h1ObEpoch }
+        )
 
-        ob.entryObLow = chosen.low
-        ob.entryObHigh = chosen.high
-        ob.entryObEpoch = chosen.epoch
-        ob.entryObIdentifiedEpoch = candidateIdentifiedEpoch
-        // These legacy field names now store the 1H CHoCH candle, not a
-        // retouch candle: touched=true means CHoCH has completed.
-        ob.m15ObTouched = confirmation != null
-        ob.m15ObTouchEpoch = confirmation?.epoch ?: 0L
-        ob.m15ObTouchPrice = confirmation?.close ?: 0.0
-        ob.m15ObRearmRequired = false
-        ob.m15ConfirmationEpoch = confirmationEpoch
-        ob.m15ConfirmationClose = confirmation?.close ?: 0.0
-        return true
-    }
+        val latestH4Event = structureAt(h4Events, nowSec)
+        val currentH4Direction: String
+        val currentH4Epoch: Long
+        val currentH4Price: Double
+        if (latestH4Event != null && latestH4Event.epoch > ob.h1ChochEpoch) {
+            currentH4Direction = latestH4Event.direction
+            currentH4Epoch = latestH4Event.epoch
+            currentH4Price = latestH4Event.price
+        } else {
+            currentH4Direction = ob.direction
+            currentH4Epoch = ob.h1ChochEpoch
+            currentH4Price = ob.h1ChochPrice
+        }
+        val latestH1Event = structureAt(h1Events, nowSec)
+        val currentH1Direction = latestH1Event?.direction ?: ""
+        val currentH1Epoch = latestH1Event?.epoch ?: 0L
+        val currentH1Price = latestH1Event?.price ?: 0.0
 
-    private fun refreshOrderBlockWindows(
-        symbol: String,
-        ob: OrderBlockState,
-        candles: List<DerivApiClient.Candle>,
-        quote: Double,
-        nowSec: Long
-    ): Boolean {
-        // No time limits: nothing expires here.
-        return false
+        val before = listOf<Any>(
+            ob.h4StructureDirection, ob.h4StructureEpoch, ob.h4StructurePrice,
+            ob.h1StructureDirection, ob.h1StructureEpoch, ob.h1StructurePrice,
+            ob.h1ObLow, ob.h1ObHigh, ob.h1ObEpoch, ob.h1ObIdentifiedEpoch,
+            ob.fvgLow, ob.fvgHigh, ob.fvgEpoch, ob.fvgIdentifiedEpoch,
+            ob.fvgBalanced, ob.fvgBalancedEpoch, ob.fvgBalancedPrice,
+            ob.h1ObMitigationEpoch, ob.h1ObMitigationPrice,
+            ob.h1ObMitigatedEndEpoch, ob.h1ObMitigationClose,
+            ob.entryObLow, ob.entryObHigh, ob.entryObEpoch, ob.entryObIdentifiedEpoch,
+            ob.m15ObTouched, ob.m15ObTouchEpoch, ob.m15ObTouchPrice,
+            ob.m15ConfirmationEpoch, ob.m15ConfirmationClose
+        ).joinToString("|")
+
+        ob.h4StructureDirection = currentH4Direction
+        ob.h4StructureEpoch = currentH4Epoch
+        ob.h4StructurePrice = currentH4Price
+        ob.h1StructureDirection = currentH1Direction
+        ob.h1StructureEpoch = currentH1Epoch
+        ob.h1StructurePrice = currentH1Price
+
+        if (chosen == null) {
+            val hadSequence = ob.h1ObLow > 0.0 || ob.fvgLow > 0.0 || ob.entryObLow > 0.0
+            if (hadSequence) clearEntrySequence(ob)
+            ob.h4StructureDirection = currentH4Direction
+            ob.h4StructureEpoch = currentH4Epoch
+            ob.h4StructurePrice = currentH4Price
+            ob.h1StructureDirection = currentH1Direction
+            ob.h1StructureEpoch = currentH1Epoch
+            ob.h1StructurePrice = currentH1Price
+        } else {
+            ob.h1ObLow = chosen.h1ObLow
+            ob.h1ObHigh = chosen.h1ObHigh
+            ob.h1ObEpoch = chosen.h1ObEpoch
+            ob.h1ObIdentifiedEpoch = chosen.h1ObIdentifiedEpoch
+            ob.fvgLow = chosen.fvgLow
+            ob.fvgHigh = chosen.fvgHigh
+            ob.fvgEpoch = chosen.fvgEpoch
+            ob.fvgIdentifiedEpoch = chosen.fvgIdentifiedEpoch
+            ob.fvgBalanced = chosen.fvgBalancedEpoch > 0L
+            ob.fvgBalancedEpoch = chosen.fvgBalancedEpoch
+            ob.fvgBalancedPrice = chosen.fvgBalancedPrice
+            ob.h1ObMitigationEpoch = chosen.h1ObMitigationEpoch
+            ob.h1ObMitigationPrice = chosen.h1ObMitigationPrice
+            ob.h1ObMitigatedEndEpoch = chosen.h1ObMitigatedEndEpoch
+            ob.h1ObMitigationClose = chosen.h1ObMitigationClose
+            ob.entryObLow = chosen.pinkLow
+            ob.entryObHigh = chosen.pinkHigh
+            ob.entryObEpoch = chosen.pinkEpoch
+            ob.entryObIdentifiedEpoch = chosen.pinkIdentifiedEpoch
+            ob.m15ObTouched = chosen.pinkTouchEpoch > 0L
+            ob.m15ObTouchEpoch = chosen.pinkTouchEpoch
+            ob.m15ObTouchPrice = chosen.pinkTouchPrice
+            ob.m15ObRearmRequired = false
+            ob.h1ObRearmRequired = false
+            ob.m15ConfirmationEpoch = chosen.confirmationEpoch
+            ob.m15ConfirmationClose = chosen.confirmationClose
+            if (chosen.confirmationEpoch > 0L) {
+                ob.structureRecheckEpoch = maxOf(ob.structureRecheckEpoch, nowSec)
+            } else {
+                ob.structureRecheckEpoch = 0L
+            }
+        }
+
+        val after = listOf<Any>(
+            ob.h4StructureDirection, ob.h4StructureEpoch, ob.h4StructurePrice,
+            ob.h1StructureDirection, ob.h1StructureEpoch, ob.h1StructurePrice,
+            ob.h1ObLow, ob.h1ObHigh, ob.h1ObEpoch, ob.h1ObIdentifiedEpoch,
+            ob.fvgLow, ob.fvgHigh, ob.fvgEpoch, ob.fvgIdentifiedEpoch,
+            ob.fvgBalanced, ob.fvgBalancedEpoch, ob.fvgBalancedPrice,
+            ob.h1ObMitigationEpoch, ob.h1ObMitigationPrice,
+            ob.h1ObMitigatedEndEpoch, ob.h1ObMitigationClose,
+            ob.entryObLow, ob.entryObHigh, ob.entryObEpoch, ob.entryObIdentifiedEpoch,
+            ob.m15ObTouched, ob.m15ObTouchEpoch, ob.m15ObTouchPrice,
+            ob.m15ConfirmationEpoch, ob.m15ConfirmationClose
+        ).joinToString("|")
+
+        return before != after ||
+            (ob.m15ConfirmationEpoch > 0L && ob.structureRecheckEpoch < ob.m15ConfirmationEpoch)
     }
 
     private fun updateObStatus(symbol: String) {
@@ -2455,12 +2898,13 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             if (ob.touched) {
-                val m15 = candlesByIndex[symbol].orEmpty()
-                if (refreshOrderBlockWindows(symbol, ob, m15, quote, nowSec)) stateChanged = true
-                if (m15.isNotEmpty() && identifyM15OrderBlock(ob, m15, nowSec)) {
-                    stateChanged = true
+                val h1 = candlesByIndex[symbol].orEmpty()
+                val nowMs = System.currentTimeMillis()
+                val lastRefreshMs = lastEntrySequenceRefreshMs[symbol] ?: 0L
+                if (h1.isNotEmpty() && nowMs - lastRefreshMs >= 5000L) {
+                    lastEntrySequenceRefreshMs[symbol] = nowMs
+                    if (refreshEntrySequence(symbol, ob, h1, nowSec)) stateChanged = true
                 }
-                if (refreshOrderBlockWindows(symbol, ob, m15, quote, nowSec)) stateChanged = true
             }
         }
 
@@ -3027,17 +3471,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 ob.touchedEpoch = 0L
                 ob.touchedCandleHigh = 0.0
                 ob.touchedCandleLow = 0.0
-                ob.entryObLow = 0.0
-                ob.entryObHigh = 0.0
-                ob.entryObEpoch = 0L
-                ob.entryObIdentifiedEpoch = 0L
-                ob.m15ObTouched = false
-                ob.m15ObTouchEpoch = 0L
-                ob.m15ObTouchPrice = 0.0
-                ob.m15ObRearmRequired = false
-                ob.h1ObRearmRequired = false
-                ob.m15ConfirmationEpoch = 0L
-                ob.m15ConfirmationClose = 0.0
+                clearEntrySequence(ob)
                 ob.m15ExpiredIdentifiedEpoch = 0L
                 touchedOrderBlockEpochs.remove("$symbol|${ob.identifiedEpoch}")
                 anyStateChanged = true
@@ -3068,14 +3502,8 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             if (ob.touched) {
-                val quote = latestPrices[symbol] ?: 0.0
-                if (refreshOrderBlockWindows(symbol, ob, candles, quote, nowSec)) {
-                    anyStateChanged = true
-                }
-                if (identifyM15OrderBlock(ob, candles, nowSec)) anyStateChanged = true
-                if (refreshOrderBlockWindows(symbol, ob, candles, quote, nowSec)) {
-                    anyStateChanged = true
-                }
+                lastEntrySequenceRefreshMs[symbol] = System.currentTimeMillis()
+                if (refreshEntrySequence(symbol, ob, candles, nowSec)) anyStateChanged = true
                 if (m15ExecutionReady(ob, nowSec)) anyExecutionReady = true
             }
         }
@@ -3102,10 +3530,10 @@ if (currentPercent > position.trailingPeakPercent) {
         val activeList = activeOrderBlocksByIndex[symbol] ?: return
         val nowSec = System.currentTimeMillis() / 1000L
 
-        // Stage 6 execution gate: the 4H touch candle must expire first;
-        // then the 1H OB is identified; then a later 1H CHoCH candle must
-        // complete closing beyond the 1H OB. No time limits.
-        // No retouch of the 1H OB is required.
+        // Stage 6 execution gate: H4/H1 structure agree; H1 OB + FVG;
+        // FVG balances first; H1 OB is mitigated; that H1 candle closes
+        // without closing beyond the OB; pink forms; a later 15M candle
+        // taps pink and closes beyond it; H4/H1 structure is rechecked.
         // No Ends Outside trade is submitted.
         // Only the latest valid OB on each side can execute. An older OB
         // that reached Stage 5/6 before a newer OB was identified is
@@ -3125,7 +3553,9 @@ if (currentPercent > position.trailingPeakPercent) {
                 continue
             }
             val setupKey = "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|" +
-                "${ob.touchedEpoch}|${ob.entryObIdentifiedEpoch}|${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
+                "${ob.touchedEpoch}|${ob.h1ObIdentifiedEpoch}|${ob.fvgIdentifiedEpoch}|" +
+                "${ob.fvgBalancedEpoch}|${ob.h1ObMitigatedEndEpoch}|${ob.entryObIdentifiedEpoch}|" +
+                "${ob.m15ObTouchEpoch}|${ob.m15ConfirmationEpoch}"
             val consumedPrefix = "$symbol|${ob.direction}|${ob.h1SweepEpoch}|${ob.identifiedEpoch}|"
             val consumedSuffix = "|${ob.m15ConfirmationEpoch}"
             if (consumedEngineSignals.any { it.startsWith(consumedPrefix) && it.endsWith(consumedSuffix) }) {
@@ -3189,8 +3619,8 @@ if (currentPercent > position.trailingPeakPercent) {
                 auditStage2Text = "2. $dirWord H4 CHoCH @ ${ob.h1ChochPrice} (${ts(ob.h1ChochEpoch)})"
                 auditStage3Text = "3. $dirWord 4H OB IDENTIFIED ${ob.low}-${ob.high} (origin ${ts(ob.originEpoch)}, identified ${ts(ob.identifiedEpoch)})"
                 auditStage4Text = "4. $dirWord 4H OB TOUCHED (${ts(ob.touchedEpoch)}) · H4 CANDLE ENDED ${ts(h1TouchCandleEndEpoch(ob))}"
-                auditStage5Text = "5. $dirWord 1H OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)})"
-                auditStage6Text = "6. $dirWord 1H CHoCH CANDLE ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} 1H OB"
+                auditStage5Text = "5. $dirWord H4/H1 STRUCTURE AGREE · 1H OB ${ob.h1ObLow}-${ob.h1ObHigh} (origin ${ts(ob.h1ObEpoch)}, identified ${ts(ob.h1ObIdentifiedEpoch)}) · FVG ${ob.fvgLow}-${ob.fvgHigh} BALANCED ${ts(ob.fvgBalancedEpoch)} · 1H OB MITIGATED ${ts(ob.h1ObMitigationEpoch)} · H1 CLOSE ${ob.h1ObMitigationClose} ${if (ob.direction == "RISE") "NOT BELOW" else "NOT ABOVE"} 1H OB (${ts(ob.h1ObMitigatedEndEpoch)})"
+                auditStage6Text = "6. $dirWord PINK 15M OB ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)}) · PINK TAPPED ${ts(ob.m15ObTouchEpoch)} · 15M CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} PINK (${ts(ob.m15ConfirmationEpoch)}) · H4/H1 STRUCTURE RECHECKED"
             } }
 
             ob.consumed = true
@@ -3203,7 +3633,7 @@ if (currentPercent > position.trailingPeakPercent) {
             freshChochEpoch.remove(symbol)
             freshChochPrice.remove(symbol)
             syncPrimaryOrderBlock(symbol)
-            obStatus[symbol] = "STAGE 6 $dirWord SMC EXECUTED 3 x 2% (${ob.direction}) · SCANNING NEXT SETUP"
+            obStatus[symbol] = "STAGE 6 $dirWord PINK SMC EXECUTED 3 x 2% (${ob.direction}) · SCANNING NEXT SETUP"
             saveOrderBlockState(symbol)
             savePositions()
             return
@@ -3494,12 +3924,14 @@ if (currentPercent > position.trailingPeakPercent) {
                         .takeIf { it == "RISE" || it == "FALL" } ?: pos.direction
                     val matchingOb = if (pos.role == "ORIGINAL" && pos.entryChochCloseEpoch > 0L)
                         activeOrderBlocksByIndex[sym]?.firstOrNull {
-                            it.direction == signalDirection && it.touched && hasValidM15OrderBlock(it) &&
+                            it.direction == signalDirection && it.touched && hasValidPinkOrderBlock(it) &&
                                 it.m15ObTouched && it.m15ObTouchEpoch == pos.entryChochCloseEpoch
                         } else null
                     if (matchingOb != null) {
                         val setupKey = "$sym|${matchingOb.direction}|${matchingOb.h1SweepEpoch}|${matchingOb.identifiedEpoch}|" +
-                            "${matchingOb.touchedEpoch}|${matchingOb.entryObIdentifiedEpoch}|${matchingOb.m15ObTouchEpoch}|${matchingOb.m15ConfirmationEpoch}"
+                            "${matchingOb.touchedEpoch}|${matchingOb.h1ObIdentifiedEpoch}|${matchingOb.fvgIdentifiedEpoch}|" +
+                            "${matchingOb.fvgBalancedEpoch}|${matchingOb.h1ObMitigatedEndEpoch}|${matchingOb.entryObIdentifiedEpoch}|" +
+                            "${matchingOb.m15ObTouchEpoch}|${matchingOb.m15ConfirmationEpoch}"
                         matchingOb.consumed = true
                         consumedEngineSignals.add(setupKey)
                         activeOrderBlocksByIndex[sym]?.remove(matchingOb)
@@ -3536,6 +3968,28 @@ if (currentPercent > position.trailingPeakPercent) {
         .put("touchedCandleLow", ob.touchedCandleLow)
         .put("m15SwingPrice", ob.m15SwingPrice)
         .put("m15SwingEpoch", ob.m15SwingEpoch)
+        .put("h4StructureDirection", ob.h4StructureDirection)
+        .put("h4StructureEpoch", ob.h4StructureEpoch)
+        .put("h4StructurePrice", ob.h4StructurePrice)
+        .put("h1StructureDirection", ob.h1StructureDirection)
+        .put("h1StructureEpoch", ob.h1StructureEpoch)
+        .put("h1StructurePrice", ob.h1StructurePrice)
+        .put("h1ObLow", ob.h1ObLow)
+        .put("h1ObHigh", ob.h1ObHigh)
+        .put("h1ObEpoch", ob.h1ObEpoch)
+        .put("h1ObIdentifiedEpoch", ob.h1ObIdentifiedEpoch)
+        .put("fvgLow", ob.fvgLow)
+        .put("fvgHigh", ob.fvgHigh)
+        .put("fvgEpoch", ob.fvgEpoch)
+        .put("fvgIdentifiedEpoch", ob.fvgIdentifiedEpoch)
+        .put("fvgBalanced", ob.fvgBalanced)
+        .put("fvgBalancedEpoch", ob.fvgBalancedEpoch)
+        .put("fvgBalancedPrice", ob.fvgBalancedPrice)
+        .put("h1ObMitigationEpoch", ob.h1ObMitigationEpoch)
+        .put("h1ObMitigationPrice", ob.h1ObMitigationPrice)
+        .put("h1ObMitigatedEndEpoch", ob.h1ObMitigatedEndEpoch)
+        .put("h1ObMitigationClose", ob.h1ObMitigationClose)
+        .put("structureRecheckEpoch", ob.structureRecheckEpoch)
         .put("entryObLow", ob.entryObLow)
         .put("entryObHigh", ob.entryObHigh)
         .put("entryObEpoch", ob.entryObEpoch)
@@ -3579,6 +4033,28 @@ if (currentPercent > position.trailingPeakPercent) {
             touchedCandleLow = j.optDouble("touchedCandleLow", 0.0),
             m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
             m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
+            h4StructureDirection = j.optString("h4StructureDirection", ""),
+            h4StructureEpoch = j.optLong("h4StructureEpoch", 0L),
+            h4StructurePrice = j.optDouble("h4StructurePrice", 0.0),
+            h1StructureDirection = j.optString("h1StructureDirection", ""),
+            h1StructureEpoch = j.optLong("h1StructureEpoch", 0L),
+            h1StructurePrice = j.optDouble("h1StructurePrice", 0.0),
+            h1ObLow = j.optDouble("h1ObLow", 0.0),
+            h1ObHigh = j.optDouble("h1ObHigh", 0.0),
+            h1ObEpoch = j.optLong("h1ObEpoch", 0L),
+            h1ObIdentifiedEpoch = j.optLong("h1ObIdentifiedEpoch", 0L),
+            fvgLow = j.optDouble("fvgLow", 0.0),
+            fvgHigh = j.optDouble("fvgHigh", 0.0),
+            fvgEpoch = j.optLong("fvgEpoch", 0L),
+            fvgIdentifiedEpoch = j.optLong("fvgIdentifiedEpoch", 0L),
+            fvgBalanced = j.optBoolean("fvgBalanced", false),
+            fvgBalancedEpoch = j.optLong("fvgBalancedEpoch", 0L),
+            fvgBalancedPrice = j.optDouble("fvgBalancedPrice", 0.0),
+            h1ObMitigationEpoch = j.optLong("h1ObMitigationEpoch", 0L),
+            h1ObMitigationPrice = j.optDouble("h1ObMitigationPrice", 0.0),
+            h1ObMitigatedEndEpoch = j.optLong("h1ObMitigatedEndEpoch", 0L),
+            h1ObMitigationClose = j.optDouble("h1ObMitigationClose", 0.0),
+            structureRecheckEpoch = j.optLong("structureRecheckEpoch", 0L),
             entryObLow = j.optDouble("entryObLow", 0.0),
             entryObHigh = j.optDouble("entryObHigh", 0.0),
             entryObEpoch = j.optLong("entryObEpoch", 0L),
@@ -4037,7 +4513,7 @@ client.getAccountType()?.equals(executionMode, true) == true
     private fun notifyTradeExecuted(position: Position) {
         val label = indexLabel(position.symbol)
         val title = "$label · ${position.direction} EXECUTED"
-        val body = "Stake: ${String.format(Locale.US, "%.${moneyScale()}f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "6-STAGE 4H OB / 1H CHoCH" }}"
+        val body = "Stake: ${String.format(Locale.US, "%.${moneyScale()}f", position.stake)} $accountCurrency ($executionMode) · ${position.engineType.ifBlank { "6-STAGE H4/H1 FVG PINK" }}"
         postSystemNotification(
             page = "Trade",
             title = title,
