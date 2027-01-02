@@ -2292,7 +2292,7 @@ render()
                     p.direction == "FALL" -> "BEARISH TOUCH"
                     else -> p.direction
                 }
-                pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 15f, green, true))
+                pc.addView(text("${displayIndexName(p.symbol)} · $dirTitle · ${p.role} (${p.status})", 15f, if (p.direction == "FALL" || p.contractType == "PUT") red else green, true))
                 
                 pc.addView(text("Engine: ${p.engineType.ifBlank { "RISE_FALL_6_STAGE_REVERSAL" }}", 11f, cyan))
                 pc.addView(text("Stake: ${formatMoney(p.stake, accountCurrency)}", 13f, yellow, true))
@@ -2355,7 +2355,7 @@ render()
                     p.direction == "FALL" -> "BEARISH TOUCH"
                     else -> p.direction
                 }
-                hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle (${p.status})", 14f, if (p.profit >= 0) green else red, true))
+                hc.addView(text("${displayIndexName(p.symbol)} · $dirTitle · ${p.role} (${p.status})", 14f, if (p.direction == "FALL" || p.contractType == "PUT") red else green, true))
                 hc.addView(text("Initial Stake: ${formatMoney(initStk, accountCurrency)} · Last Stake: ${formatMoney(p.stake, accountCurrency)}", 12f, ink, true))
                 if (p.status.startsWith("ERROR")) {
                     hc.addView(text("Proposal rejected. No contract was bought.", 13f, red, true))
@@ -2459,8 +2459,11 @@ hc.addView(text(peakText, 12f, when {
             }
             tradeTrailViews[p.localId]?.apply {
                 visibility = View.VISIBLE
-            // Original and every pyramid leg use the same progressive ladder.
-            val triggerLabel = "+30.0%"
+            val triggerLabel = when (p.role) {
+                "SECOND" -> "+15.0%"
+                "THIRD" -> "+25.0%"
+                else -> "+30.0%"
+            }
                 if (p.basketClosePending && p.basketCloseAtMarket) {
                     setTextColor(red)
                     text = if (!p.canSell) {
@@ -2502,7 +2505,7 @@ hc.addView(text(peakText, 12f, when {
             toggleAutoTrading()
         })
 sCard.addView(settingRow("Strategy Engine", "6-Stage SMC · H4 sweep → H4 CHoCH → 4H OB → 4H touch → 1H OB → 1H CHoCH") {})
-sCard.addView(settingRow("Profit Protection", "ON · +30%→+15% · +45%→+30% · +60%→+45% · +75%→+65% · +85%→+75% · +90% close · Pyramids at original +30%/+60% and close with original") {})
+sCard.addView(settingRow("Profit Protection", "3 x 2% · 3H · Original +30% protects +30% · Second +15% protects +10% · Third +25% protects +20% · Legs independent") {})
 sCard.addView(settingRow("Market feed", if (marketFeedConnected) "Live" else "Connecting") {})
 sCard.addView(settingRow("Trading account", "$executionMode · $accountLabel") {
 showAccountModeDialog()
