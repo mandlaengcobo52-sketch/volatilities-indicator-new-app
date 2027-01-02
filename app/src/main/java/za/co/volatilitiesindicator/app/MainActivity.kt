@@ -107,6 +107,8 @@ class MainActivity : Activity() {
     private var lastRenderedClosedCount = -1
     private var lastRenderedTradeSignature = ""
     private var lastRenderedRunningSignature = ""
+    private var lastOpenContractUiSyncMs = 0L
+    private var lastRateLimitToastMs = 0L
     private var marketFeedConnected = false
     private var accountConnected = false
     private var accountLabel = "Not connected"
@@ -439,6 +441,15 @@ class MainActivity : Activity() {
             .sortedBy { it.localId }
             .joinToString("|") { "${it.localId}:${it.status}:${it.contractId}:${it.canSell}:${it.basketClosePending}:${it.basketCloseAtMarket}:${it.basketTrailingActivated}:${it.basketFloorMissed}:${it.trailingFloorMissed}:${it.trailingClosePending}:${it.trailingCloseRejected}:${it.trailingCloseAttempts}:${it.lastSellError}" }
 
+    // Home rebuilds only when running basket identity changes,
+    // not on canSell, trailing attempts, or sell error changes.
+    private fun homeRunningSignature(): String =
+        positions.values.filter { isRunningDisplay(it) }
+            .sortedBy { it.localId }
+            .joinToString("|") {
+                "${it.localId}:${it.status}:${it.contractId}:${it.symbol}:${it.role}:${it.direction}"
+            } + "|" + accountLabel
+
     private fun tradeListSignature(): String {
         val running = runningTradeSignature()
         val history = positions.values.filter { isHistoryDisplay(it) }
@@ -598,7 +609,18 @@ class MainActivity : Activity() {
                     "broken pipe", "unreachable", "timeout", "timed out",
                     "520", "502", "503", "504"
                 ).any { message.contains(it, ignoreCase = true) }
-                if (isActivityVisible && !isConnectionMessage) {
+                val isRateLimitMessage =
+                    message.contains("rate limit", ignoreCase = true) ||
+                        message.contains("subscription closed", ignoreCase = true)
+                val nowMs = System.currentTimeMillis()
+                if (isRateLimitMessage) {
+                    if (isActivityVisible &&
+                        nowMs - lastRateLimitToastMs > 60_000L
+                    ) {
+                        lastRateLimitToastMs = nowMs
+                        toast(message)
+                    }
+                } else if (isActivityVisible && !isConnectionMessage) {
                     toast(message)
                 }
             }
@@ -606,11 +628,26 @@ class MainActivity : Activity() {
 
         override fun onTradeData(json: JSONObject) {
             runOnUiThread {
-                loadNotifications()
+                val isOpenContract =
+                    json.optString("msg_type") == "proposal_open_contract"
+                val openContractObj = json.optJSONObject("proposal_open_contract")
+                val openContractSold = openContractObj != null &&
+                    (openContractObj.optInt("is_sold", 0) == 1 ||
+                        openContractObj.optInt("is_expired", 0) == 1 ||
+                        openContractObj.optString("is_sold") == "1" ||
+                        openContractObj.optString("is_expired") == "1")
+                val nowMs = System.currentTimeMillis()
+                // Open-contract P/L updates: UI sync at most once
+                // per second. Sold/expired always syncs immediately.
+                val throttled = isOpenContract && !openContractSold &&
+                    nowMs - lastOpenContractUiSyncMs < 1_000L
+                if (!throttled) {
+                if (isOpenContract) lastOpenContractUiSyncMs = nowMs
+                if (!isOpenContract) loadNotifications()
                 syncFromService()
 
                 val newTradeSignature = tradeListSignature()
-                val newRunningSignature = runningTradeSignature()
+                val newRunningSignature = homeRunningSignature()
                 if (selectedTab == "Trade") {
                     // Rebuild only when the actual running/history list changes.
                     // Live P/L updates must not recreate the ScrollView.
@@ -626,6 +663,7 @@ class MainActivity : Activity() {
                     } else {
                         updateHomeAccountSummary()
                     }
+                }
                 }
             }
         }
@@ -2780,7 +2818,7 @@ render()
             }
             connectionService?.savePositions()
             lastRenderedTradeSignature = tradeListSignature()
-            lastRenderedRunningSignature = runningTradeSignature()
+            lastRenderedRunningSignature = homeRunningSignature()
             render()
             toast("Completed trade history cleared.")
         })
@@ -2938,7 +2976,7 @@ render()
         lastRenderedRunningCount = running.size
         lastRenderedClosedCount = closed.size
         lastRenderedTradeSignature = tradeListSignature()
-        lastRenderedRunningSignature = runningTradeSignature()
+        lastRenderedRunningSignature = homeRunningSignature()
 
         if (closed.isEmpty()) {
             val emptyHist = card()
@@ -4682,4 +4720,3 @@ return fmt.format(Date(epochSeconds * 1000L))
 }
                                  }
                                  
-
