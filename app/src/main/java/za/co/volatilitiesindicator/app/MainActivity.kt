@@ -86,6 +86,9 @@ class MainActivity : Activity() {
     private val chartTimeframes = HashMap(mapOf("R_10" to "H4")).apply { clear() }
     // Both lists start collapsed for every symbol. A symbol is present in a
     // set only after the user taps that list header to expand it.
+    // Index cards start collapsed: only index name, feed price and
+    // master decision show until the header is tapped.
+    private val expandedIndexCards = HashSet<String>()
     private val expandedOrderBlockLists = HashSet<String>()
     private val expandedLiquiditySweepLists = HashSet<String>()
     private val lastIndexHeavyUpdateMs = HashMap(mapOf("R_10" to 0L)).apply { clear() }
@@ -206,7 +209,7 @@ class MainActivity : Activity() {
     private val cardColor get() = if (darkInterface) Color.rgb(5, 25, 18) else Color.WHITE
     private val lineColor get() = Color.rgb(0, 200, 83)
     private val ink get() = if (darkInterface) Color.rgb(255, 214, 0) else Color.rgb(28, 39, 51)
-    private val muted get() = if (darkInterface) Color.rgb(166, 184, 175) else Color.rgb(69, 90, 100)
+    private val muted get() = 0x57FFEB3B.toInt() // #57FFEB3B
         override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -1344,21 +1347,30 @@ render()
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            topRow.addView(text(displayIndexName(symbol), 15f, indexColor(symbol), true), LinearLayout.LayoutParams(0, -2, 1f))
+            val nameView = text(displayIndexName(symbol) + " ▼", 15f, indexColor(symbol), true)
+            topRow.addView(nameView, LinearLayout.LayoutParams(0, -2, 1f))
             val priceView = text("--", 20f, blue, true)
             livePriceViews[symbol] = priceView
             topRow.addView(priceView)
             idxCard.addView(topRow)
 
+            val detailViews = mutableListOf<View>()
             val auditView = text("", 10.5f, cyan)
             auditViews[symbol] = auditView
             idxCard.addView(auditView)
+            detailViews.add(auditView)
 
             val levels = dailyLevels[symbol]
             if (levels != null) {
-                idxCard.addView(space(4))
-                idxCard.addView(text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, green, true))
-                idxCard.addView(text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, red, true))
+                val levelSpace = space(4)
+                val levelHigh = text("PREVIOUS DAY HIGH: ${formatPrice(symbol, levels.first)}", 11f, green, true)
+                val levelLow = text("PREVIOUS DAY LOW: ${formatPrice(symbol, levels.second)}", 11f, red, true)
+                idxCard.addView(levelSpace)
+                idxCard.addView(levelHigh)
+                idxCard.addView(levelLow)
+                detailViews.add(levelSpace)
+                detailViews.add(levelHigh)
+                detailViews.add(levelLow)
             }
 
             idxCard.addView(divider())
@@ -1370,6 +1382,7 @@ render()
             val qualView = text("", 11f, green, true)
             qualificationViews[symbol] = qualView
             idxCard.addView(qualView)
+            detailViews.add(qualView)
 
             val chkBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1377,6 +1390,7 @@ render()
             }
             checklistContainers[symbol] = chkBox
             idxCard.addView(chkBox)
+            detailViews.add(chkBox)
 
             val activeTf = chartTimeframes[symbol] ?: "H4"
             val chartView = SmcCandleChartView(this, symbol).apply {
@@ -1458,6 +1472,7 @@ render()
             tfRow.addView(spaceWidth(6))
             tfRow.addView(btnHide)
             idxCard.addView(tfRow)
+            detailViews.add(tfRow)
             idxCard.addView(chartView, LinearLayout.LayoutParams(-1, dp(235)).apply {
                 topMargin = dp(4)
             })
@@ -1489,6 +1504,23 @@ render()
             legendRow.addView(keysRow2)
             legendRow.addView(keysRow3)
             idxCard.addView(legendRow)
+            detailViews.add(legendRow)
+
+            fun applyIndexCardCollapsed() {
+                val expanded = symbol in expandedIndexCards
+                nameView.text = displayIndexName(symbol) + if (expanded) " ▲" else " ▼"
+                detailViews.forEach {
+                    it.visibility = if (expanded) View.VISIBLE else View.GONE
+                }
+                chartView.visibility =
+                    if (expanded && chartTimeframes[symbol] != "HIDE") View.VISIBLE else View.GONE
+            }
+            topRow.setOnClickListener {
+                if (symbol in expandedIndexCards) expandedIndexCards.remove(symbol)
+                else expandedIndexCards.add(symbol)
+                applyIndexCardCollapsed()
+            }
+            applyIndexCardCollapsed()
 
             body.addView(idxCard)
             updateIndexCardLive(symbol, forceHeavy = true)
