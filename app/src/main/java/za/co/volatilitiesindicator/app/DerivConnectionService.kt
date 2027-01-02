@@ -6985,8 +6985,6 @@ if (currentPercent > position.trailingPeakPercent) {
             fvgHigh = j.optDouble("fvgHigh", 0.0),
             fvgEpoch = j.optLong("fvgEpoch", 0L),
             fvgTimeframeSec = j.optLong("fvgTimeframeSec", 14400L),
-            m15SwingPrice = j.optDouble("m15SwingPrice", 0.0),
-            m15SwingEpoch = j.optLong("m15SwingEpoch", 0L),
             fvgMitigatedEpoch = j.optLong("fvgMitigatedEpoch", 0L),
             h1ValidCloseEpoch = j.optLong("h1ValidCloseEpoch", 0L),
             h1ValidClosePrice = j.optDouble("h1ValidClosePrice", 0.0),
