@@ -1698,7 +1698,12 @@ class DerivConnectionService : Service() {
     // A pyramid reaching its own floor or +90% closes that leg.
     // Legacy Ends Outside positions keep their previous stepped protection;
     // no new Ends Outside position is created by this rule.
-    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = if (isEndsOutside || role != "ORIGINAL") 30.0 else 20.0
+    private fun trailingActivationPercent(role: String, isEndsOutside: Boolean = false): Double = when {
+        isEndsOutside -> 30.0
+        role == "SECOND" -> 15.0
+        role == "THIRD" -> 25.0
+        else -> 30.0
+    }
     private fun trailingProtectionPercent(peakPercent: Double, role: String = "ORIGINAL", isEndsOutside: Boolean = false): Double {
         if (!peakPercent.isFinite()) return 0.0
         if (isEndsOutside) {
@@ -1706,11 +1711,25 @@ class DerivConnectionService : Service() {
             val completedSteps = floor((peakPercent - 30.0) / 10.0).toInt().coerceAtLeast(0)
             return 20.0 + (completedSteps * 10.0)
         }
-        return when {
-            peakPercent >= 90.0 -> 90.0
-            peakPercent >= 75.0 -> floor(peakPercent - 10.0)
-            peakPercent >= 30.0 || (role == "ORIGINAL" && peakPercent >= 20.0) -> floor(peakPercent - 15.0)
-            else -> 0.0
+        return when (role) {
+            // Original: trigger +30%, protects +30%, then floor trails
+            // 10 points behind peak.
+            "ORIGINAL" -> if (peakPercent < 30.0) 0.0
+                else maxOf(30.0, floor(peakPercent - 10.0))
+            // Second: trigger +15%, protects +10%, then floor trails
+            // 5 points behind peak.
+            "SECOND" -> if (peakPercent < 15.0) 0.0
+                else maxOf(10.0, floor(peakPercent - 5.0))
+            // Third: trigger +25%, protects +20%, then floor trails
+            // 5 points behind peak.
+            "THIRD" -> if (peakPercent < 25.0) 0.0
+                else maxOf(20.0, floor(peakPercent - 5.0))
+            else -> when {
+                peakPercent >= 90.0 -> 90.0
+                peakPercent >= 75.0 -> floor(peakPercent - 10.0)
+                peakPercent >= 30.0 -> floor(peakPercent - 15.0)
+                else -> 0.0
+            }
         }
     }
 
@@ -1950,6 +1969,8 @@ class DerivConnectionService : Service() {
         if (!currentPercent.isFinite()) return
 
         val isEndsOutside = isEndsOutsidePosition(position)
+        val isThreeLeg = position.role == "ORIGINAL" ||
+            position.role == "SECOND" || position.role == "THIRD"
         val hardTpTriggerPct = if (isEndsOutside) 57.0 else 90.0
         val hardTpFloorPct = if (isEndsOutside) 54.0 else 90.0
         val wasActivated = position.trailingActivated
@@ -1982,7 +2003,7 @@ if (currentPercent > position.trailingPeakPercent) {
             )
         }
 
-        val hardExit = peakPercent >= hardTpTriggerPct &&
+        val hardExit = !isThreeLeg && peakPercent >= hardTpTriggerPct &&
             (!isEndsOutside || position.profit > 0.0)
         if (hardExit) {
             position.trailingActivated = true
@@ -3131,33 +3152,37 @@ if (currentPercent > position.trailingPeakPercent) {
             }
 
             val today = utcDayKey(nowSec)
-            val stake = roundStake(dailyCapital * 0.03)
-            if (stake <= 0.0 || availableBalance + 0.000001 < stake + reservedStake()) return
+            // Three legs opened simultaneously, 2% each, 3-hour lifecycle.
+            val stake = roundStake(dailyCapital * 0.02)
+            if (stake <= 0.0 || availableBalance + 0.000001 < stake * 3.0 + reservedStake()) return
             val originalId = "SMC-H1-$today-$symbol-${UUID.randomUUID()}"
             val dirWord = if (ob.direction == "RISE") "BULLISH" else "BEARISH"
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.US)
             fun ts(epoch: Long): String = if (epoch > 0L) fmt.format(Date(epoch * 1000L)) else "N/A"
 
-            val submitted = openPosition(
-                symbol = symbol,
-                direction = ob.direction,
-                role = "ORIGINAL",
-                stake = stake,
-                originalId = originalId,
-                entryMssDirection = ob.marketStructure,
-                entryMssCloseEpoch = ob.originEpoch,
-                entryChochDirection = ob.direction,
-                entryChochCloseEpoch = ob.m15ObTouchEpoch,
-                entryMssPrice = ob.low,
-                entryChochPrice = if (ob.m15ObTouchPrice > 0.0) ob.m15ObTouchPrice else quote,
-                entryLastCandleClosePrice = quote,
-                entryLastCandleCloseEpoch = nowSec,
-                engineType = "SMC_DIRECTIONAL",
-                setupKey = setupKey
-            )
-            if (!submitted) return
+            val submittedLegs = listOf("ORIGINAL", "SECOND", "THIRD").map { legRole ->
+                openPosition(
+                    symbol = symbol,
+                    direction = ob.direction,
+                    role = legRole,
+                    stake = stake,
+                    originalId = originalId,
+                    entryMssDirection = ob.marketStructure,
+                    entryMssCloseEpoch = ob.originEpoch,
+                    entryChochDirection = ob.direction,
+                    entryChochCloseEpoch = ob.m15ObTouchEpoch,
+                    entryMssPrice = ob.low,
+                    entryChochPrice = if (ob.m15ObTouchPrice > 0.0) ob.m15ObTouchPrice else quote,
+                    entryLastCandleClosePrice = quote,
+                    entryLastCandleCloseEpoch = nowSec,
+                    engineType = "SMC_DIRECTIONAL",
+                    setupKey = if (legRole == "ORIGINAL") setupKey else "$setupKey|$legRole",
+                    durationSecondsOverride = 10800L
+                )
+            }
+            if (submittedLegs.none { it }) return
 
-            positions.values.firstOrNull { it.originalId == originalId }?.apply {
+            positions.values.filter { it.originalId == originalId }.forEach { leg -> leg.apply {
                 initialStake = stake
                 originalSignalDirection = ob.direction
                 auditStage1Text = "1. $dirWord H4 LIQUIDITY SWEEP @ ${ob.h1SweepPrice} (${ts(ob.h1SweepEpoch)})"
@@ -3166,7 +3191,7 @@ if (currentPercent > position.trailingPeakPercent) {
                 auditStage4Text = "4. $dirWord 4H OB TOUCHED (${ts(ob.touchedEpoch)}) · H4 CANDLE ENDED ${ts(h1TouchCandleEndEpoch(ob))}"
                 auditStage5Text = "5. $dirWord 1H OB IDENTIFIED ${ob.entryObLow}-${ob.entryObHigh} (origin ${ts(ob.entryObEpoch)}, identified ${ts(ob.entryObIdentifiedEpoch)})"
                 auditStage6Text = "6. $dirWord 1H CHoCH CANDLE ${ts(ob.m15ObTouchEpoch)} COMPLETED ${ts(ob.m15ConfirmationEpoch)} · CLOSE ${ob.m15ConfirmationClose} ${if (ob.direction == "RISE") "ABOVE" else "BELOW"} 1H OB"
-            }
+            } }
 
             ob.consumed = true
             consumedEngineSignals.add(setupKey)
@@ -3178,7 +3203,7 @@ if (currentPercent > position.trailingPeakPercent) {
             freshChochEpoch.remove(symbol)
             freshChochPrice.remove(symbol)
             syncPrimaryOrderBlock(symbol)
-            obStatus[symbol] = "STAGE 6 $dirWord SMC EXECUTED (${ob.direction}) · SCANNING NEXT SETUP"
+            obStatus[symbol] = "STAGE 6 $dirWord SMC EXECUTED 3 x 2% (${ob.direction}) · SCANNING NEXT SETUP"
             saveOrderBlockState(symbol)
             savePositions()
             return
